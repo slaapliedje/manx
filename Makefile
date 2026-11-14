@@ -129,7 +129,7 @@ BR_OBJ := $(BR_SRC:%.c=$(B)/%.o)
 BR_LIB := $(B)/libbearssl.a
 
 NET_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard net/*.c))
-# manxmail's: IMAP, SMTP, MIME
+# manxmail's: IMAP, SMTP, MIME, and the session over them (mail/manxmail.h)
 MAIL_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard mail/*.c))
 # crypt68k's X25519 (the key exchange), as a BearSSL br_ec_impl
 C68K_OBJ := $(B)/$(CRYPT68K)/src/x25519.o $(B)/$(CRYPT68K)/src/fe_m68k.o \
@@ -145,7 +145,7 @@ HTML_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard text/*.c html/*.c style/*.c layou
 IMG_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard image/*.c))
 
 SPIKES := $(B)/tlsbench
-TOOLS  := $(B)/manx $(B)/manxmail $(B)/ufetch $(B)/manxtrust $(B)/uparse $(B)/t425wipe
+TOOLS  := $(B)/manx $(B)/manxmail $(B)/libmanxmail.a $(B)/ufetch $(B)/manxtrust $(B)/uparse $(B)/t425wipe
 FRONT_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/*.c))
 # xmanx: the same browser in an X11 window (X11=0 to leave it out)
 X11 ?= 1
@@ -174,6 +174,17 @@ $(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(X11_OBJ) $(H
 # mail: IMAP on a terminal, each message through the page engine
 $(B)/manxmail: $(B)/src/manxmail.o $(FRONT_OBJ) $(HTML_OBJ) $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(TERMLIB) $(LDLIBS)
+
+# the mail library, for any front end: mail/manxmail.h, and this archive
+# alone to link (the network, TLS and BearSSL are in it)
+MAILLIB := $(B)/libmanxmail.a
+$(MAILLIB): $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(B)/text/utf8.o $(BR_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+# a front end with no screen, linked with the library alone (tests)
+$(B)/mailcli: $(B)/tests/mailcli.o $(MAILLIB)
+	$(LD) -o $@ $^ $(LDLIBS)
 
 $(B)/ufetch: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(LDLIBS)
@@ -260,13 +271,14 @@ build/test/test_snprintf: tests/test_snprintf.c os/sysv4/snprintf.c
 # stored/empty streams) when the corpus is there
 INFLATE_PAGES = $(wordlist 1,6,$(wildcard build/corpus/*.html))
 
-test: $(TESTS) build/test/test_snprintf $(B)/tlsbench
+test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli
 	@for t in $(filter-out build/test/test_inflate build/test/test_image,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
 	build/test/test_inflate $$(python3 tests/gen_deflate.py build/test/deflate $(INFLATE_PAGES))
 	@mkdir -p build/test/img
 	python3 tests/gen_images.py build/test/img > build/test/img/manifest
 	build/test/test_image build/test/img
 	$(B)/tlsbench 50 kat
+	python3 tests/test_maillib.py $(B)/mailcli
 
 # TARGET=no64: BearSSL's tests of its code for compilers without 64-bit
 # integers (tests/test_no64.c, then its certificate tests), and Manx's
@@ -296,7 +308,7 @@ build/fuzz/fuzz_image: tests/fuzz_image.c $(wildcard image/*.c) net/inflate.c os
 
 # manxmail's IMAP reader and MIME, a server's mutated transcripts through
 # a stand-in connection
-build/fuzz/fuzz_mail: tests/fuzz_mail.c $(wildcard mail/*.c) text/utf8.c os/mem.c
+build/fuzz/fuzz_mail: tests/fuzz_mail.c $(filter-out mail/session.c,$(wildcard mail/*.c)) text/utf8.c os/mem.c
 	@mkdir -p build/fuzz
 	cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-Ios -Inet -Itls -I$(BEARSSL)/inc -Itext -Imail -o $@ $^

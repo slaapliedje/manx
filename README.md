@@ -268,6 +268,29 @@ message, `r` replies, `a` replies to all and `f` forwards. Before it goes
 a message is shown to be sent, edited again, or kept: what isn't sent
 stays in `~/.manx/draft` and is offered next time.
 
+#### The mail library
+
+`manxmail` is a terminal in front of a library, so that other front ends
+can be: X11, GEM's AES, MUI, Qt, GTK. The library is C, with one header
+to include, `mail/manxmail.h` (it brings `compose.h` and `mime.h`; all
+three need only `<stddef.h>`, and C++ can include them), and one archive
+to link, `build/TARGET/libmanxmail.a`, which has the network, TLS and
+BearSSL in it. It keeps the account, the mailbox open and its list, the
+message read (its envelope, its parts, the text of the one to show,
+decoded to UTF-8) and builds, checks and sends a draft. It has no screen,
+no keys and no page engine: the front end shows HTML with what it has
+(the terminal with Manx's engine, Qt or GTK with their own).
+
+Its calls wait for the server. Before each wait it tells the front end
+what it is about to do, which is where a front end draws a status line
+and can run its own events; a toolkit with threads can keep a session on
+a worker thread instead (one thread at a time for all sessions, since
+they share the network layer).
+
+`tests/mailcli.c` is the smallest front end there is, with no screen: it
+links the archive alone, and `make test` runs it against
+`tests/mailserver.py`.
+
 ## Updating
 
 Manx asks once a day, in the background, whether there is a newer
