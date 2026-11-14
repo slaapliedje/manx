@@ -186,6 +186,11 @@ $(MAILLIB): $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(B)/text/utf8.o $(BR_OB
 $(B)/mailcli: $(B)/tests/mailcli.o $(MAILLIB)
 	$(LD) -o $@ $^ $(LDLIBS)
 
+# a local port relayed to another machine's: mail tested on the TT against
+# tests/mailserver.py on the development machine
+$(B)/tcprelay: $(B)/tests/tcprelay.o $(OS_OBJ)
+	$(LD) -o $@ $^ $(LDLIBS)
+
 $(B)/ufetch: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(LDLIBS)
 
