@@ -37,7 +37,7 @@ LDLIBS  :=
 TERMLIB := -ltinfo
 X11LIB  := -lX11
 else ifeq ($(TARGET),sysv4)
-AMIX_SYSROOT ?= $(HOME)/dev/OpenUA/data/work/asv/amix/sysroot
+AMIX_SYSROOT ?= $(HOME)/dev/asv/amix/sysroot
 export AMIX_SYSROOT
 ASV_CROSS ?= $(HOME)/opt/asv-cross
 CC      := toolchain/sysv4-cc

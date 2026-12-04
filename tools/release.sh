@@ -50,7 +50,7 @@ fi
 # the 68030: AMIX's static programs (Atari System V runs them too)
 if [ -n "$SYSV4_BUILD" ]; then
 	plats="$plats sysv4-m68k=$SYSV4_BUILD"
-elif [ -d "${AMIX_SYSROOT:-$HOME/dev/OpenUA/data/work/asv/amix/sysroot}" ] \
+elif [ -d "${AMIX_SYSROOT:-$HOME/dev/asv/amix/sysroot}" ] \
 	&& [ -d "${ASV_CROSS:-$HOME/opt/asv-cross}" ]; then
 	make -j8 TARGET=sysv4 B=build/rel-sysv4 build/rel-sysv4/manx \
 		build/rel-sysv4/xmanx build/rel-sysv4/manxtrust \
