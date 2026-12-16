@@ -4,7 +4,7 @@ A web browser for 68030 System V Unix: **Atari System V** on the TT030 and
 **Amiga UNIX** (AMIX). In a terminal (`manx`) or an X11 window with
 pictures (`xmanx`). It does HTTPS itself, and decodes its images, on the
 68030, in a few megabytes. It also runs on **IRIX 6.5**, SGI's System V,
-on its MIPS workstations.
+on its MIPS workstations, and `xmanx` runs on **Windows** 10 and 11.
 
 Named after Lynx's tailless cousin, and after Manx Software Systems, whose
 Aztec C built a good share of the Amiga's and the Atari ST's software.
@@ -160,6 +160,22 @@ those two are manxtrust and test_sigkat). `test_sig` checks the hashes
 and signature arithmetic on the T425. Helios reaches the network
 through its own TCP/IP; on the TT, through a DaynaPORT.
 
+For Windows 10 and 11 (x86-64), cross-built from Linux with mingw-w64
+(`mingw-w64-gcc` on Arch, `gcc-mingw-w64-x86-64` on Debian):
+
+```sh
+make TARGET=win32    # build/win32/xmanx.exe, ufetch.exe
+```
+
+`xmanx.exe` is the same browser in a window of Windows' own
+(`frontend/win32/wscreen.c`: Win32 and GDI, no toolkit): the page in
+Segoe UI and Consolas, the window's scrollbar, Windows' buttons, its
+clipboard (Ctrl+V pastes into the address field, Ctrl+C copies what a
+double click selected there), per-monitor DPI, and Windows' own root
+certificates in place of a PEM bundle. The network is Winsock behind
+`os/sock.h`, the random seed is Windows' own. The text browser `manx`
+and `manxmail` need a terminal and aren't built for Windows yet.
+
 ## Running
 
 Copy `manx`, `xmanx`, `manxmail`, `manxtrust` and `ufetch` to the
@@ -184,6 +200,16 @@ On IRIX, put the programs anywhere on `PATH` (`/usr/local/bin`, or
 `~/bin`). SGUG's bundle is found for the roots
 (`/usr/sgug/etc/pki/tls/certs/ca-bundle.crt`), and there is no need to
 seed: IRIX has `/dev/urandom`.
+
+On Windows, unpack `manx-VERSION-windows-x86_64.zip` from the release
+anywhere and run `xmanx.exe`. Its settings, cookies, cache and
+certificate store live in `%APPDATA%\Manx` (so `~/.manx/config` below is
+`%APPDATA%\Manx\config` there). The first HTTPS page builds the
+certificate store from Windows' own root certificates, without asking,
+and no seeding is needed. The program isn't signed, so SmartScreen stops
+it once: "More info", then "Run anyway". From a console (cmd or
+PowerShell) `xmanx.exe --version` and `xmanx.exe --update` print there;
+`xmanx.exe C:\path\page.html` opens a file, as does `file:///C:/path/page.html`.
 
 `xmanx` is the same browser in an X11 window, with controls in the OPEN
 LOOK manner of both systems' desktops (Back, Forward, Reload and Stop
@@ -330,6 +356,10 @@ the Quadra 800, in QEMU. It hasn't been tried on a real Amiga yet.
 
 On IRIX it is built and run on an SGI Octane (R10000, 195 MHz) with IRIX
 6.5.30, where Hacker News loads over HTTPS in about a second.
+
+The Windows `xmanx.exe` has so far been run under Wine 11 on Linux (pages
+over HTTPS, pictures, forms, the clipboard, resizing, the updater's
+check), not yet on Windows itself.
 
 ## Licence
 

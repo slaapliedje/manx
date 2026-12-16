@@ -99,9 +99,9 @@ LD      := $(CC)
 AR      := $(MINGW)-ar
 WINDRES := $(MINGW)-windres
 OS      := os/win32
-CFLAGS  := -DMANX_NO_C68K=1 -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+CFLAGS  := -DMANX_NO_C68K=1 -std=gnu99 -O2 $(G) -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
 	-D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN
-BRFLAGS := -O2 -g
+BRFLAGS := -O2 $(G)
 LDLIBS  := -lws2_32 -liphlpapi -lcrypt32 -ladvapi32
 TERMLIB :=
 X11LIB  :=

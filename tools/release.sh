@@ -14,6 +14,7 @@
 #               gendist runs where GENDIST_SH says (tools/mkinst.sh)
 #   sysv4-m68k  when AMIX_SYSROOT and ASV_CROSS are here; or SYSV4_BUILD,
 #               a directory of programs built elsewhere from this commit
+#   windows-x86_64  when mingw-w64 (x86_64-w64-mingw32-gcc) is here
 # The release key: ~/.config/manx-release/release-key.pem (MANX_KEY).
 set -e
 cd "$(dirname "$0")/.."
@@ -60,6 +61,14 @@ elif [ -d "${AMIX_SYSROOT:-$HOME/dev/asv/amix/sysroot}" ] \
 else
 	echo "release.sh: no 68030 toolchain here, nor SYSV4_BUILD: no sysv4-m68k" >&2
 fi
+# Windows: xmanx.exe, cross-built with mingw-w64
+if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+	make -j8 TARGET=win32 B=build/rel-win32 G= build/rel-win32/xmanx.exe \
+		> build/rel-win32.log 2>&1 || { tail -20 build/rel-win32.log; exit 1; }
+	plats="$plats windows-x86_64=build/rel-win32"
+else
+	echo "release.sh: no mingw-w64 here: no Windows program" >&2
+fi
 [ -n "$plats" ] || { echo "release.sh: nothing built" >&2; exit 1; }
 
 # the signed list, and the programs gzipped
@@ -77,6 +86,12 @@ if echo "$plats" | grep -q sysv4-m68k; then
 fi
 if [ -d build/rel-irix ]; then
 	tar cf - -C build/rel-irix $progs | gzip -9 > "$out/manx-$ver-irix-mips.tar.gz"
+fi
+# (Windows: a zip, as Windows opens one itself)
+if [ -d build/rel-win32 ]; then
+	rm -f "$out/manx-$ver-windows-x86_64.zip"
+	(cd build/rel-win32 && python3 -m zipfile -c \
+		"$OLDPWD/$out/manx-$ver-windows-x86_64.zip" xmanx.exe)
 fi
 ls -l "$out"
 

@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 
-PROGRAMS = ("manx", "xmanx", "manxmail", "manxtrust", "t425wipe")
+PROGRAMS = ("manx", "xmanx", "manxmail", "manxtrust", "t425wipe", "xmanx.exe")
 REPO = "https://github.com/slaapliedje/manx"
 
 
