@@ -446,6 +446,29 @@ historically assumed little-endian).
   step up from FrogFind: the same server-side fetch, plus the scripts,
   plus manx's own document form instead of stripped HTML.
 
+- *The cartridge* (the user, 2026-12-16: a cartridge-port device on the
+  TT with an ESP32; if it is the SidecarTridge, a Pico W's RP2040). The
+  ST cartridge port is a 128 KB read-only ROM window on the 68000 bus:
+  the machine reads data the device places there, and "writes" by
+  reading addresses that encode the bytes, so the device must answer
+  bus cycles in real time and throughput is some hundreds of KB/s at
+  best, about a DaynaPORT's. Two roles, in order of value: (1) a
+  *network coprocessor*: WiFi, DNS, TLS with the ESP32's AES and SHA
+  hardware (a handshake in tens of milliseconds against seconds on the
+  68030 even with crypt68k), gzip, plain HTTP handed to the TT; it
+  plugs in at os/sock.h, the seam the Windows port made, as a transport
+  whose sockets live on the cartridge, with tpoff.c's framed protocol
+  (sequence numbers, CRC-16) as the model; the TT then trusts the
+  cartridge's roots instead of running BearSSL. (2) a *script
+  coprocessor*: Moddable's XS runs complete ES2023 on an ESP32 in its
+  520 KB of SRAM plus PSRAM, some 50-100x the 68030 at integer work, so
+  small and medium scripts fit there and the TT stays self-contained
+  without the LAN; modern bundles still do not fit in 4-8 MB of PSRAM.
+  An RP2040 (264 KB, no crypto hardware) does role (1) slowly and role
+  (2) not usefully. To settle first: which device and MCU it is, how
+  Atari System V reaches the cartridge window (a driver like sp1's
+  driver-tlk, or a mapping of the ROM space), and the real byte rate.
+
 **Order.** (1) QuickJS-ng building in the host build with the
 big-endian check; (2) the mutable document and the DOM subset, measured
 on a dozen progressively-enhanced sites; (3) the remote-document mode
