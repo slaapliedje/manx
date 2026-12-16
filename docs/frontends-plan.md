@@ -430,7 +430,11 @@ historically assumed little-endian).
   Octane's R10000 at 195 MHz runs QuickJS perhaps 20-40x slower than a
   modern core: ample for a page's handlers, slow for a megabyte bundle.
   First the engine on the hosts; the remote-document protocol after
-  the library split, when the engine's interface is a fact.
+  the library split, when the engine's interface is a fact. The user
+  already runs an internet proxy for the retro machines on a Raspberry
+  Pi gateway (set up for RetroWP): always on, on the retro LAN, and a
+  Pi 4 or 5 runs QuickJS far faster than the Octane, so that gateway is
+  the natural home for the remote-document service, beside the proxy.
 
 **Order.** (1) QuickJS-ng building in the host build with the
 big-endian check; (2) the mutable document and the DOM subset, measured
