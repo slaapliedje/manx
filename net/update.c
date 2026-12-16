@@ -1,7 +1,7 @@
 /*
  * update.c - see update.h.
  */
-#if !defined(MANX_SYSV4) && !defined(__sgi) && !defined(_XOPEN_SOURCE)
+#if !defined(MANX_SYSV4) && !defined(__sgi) && !defined(_WIN32) && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 600	/* (lstat, readlink, nice under -std=c99) */
 #endif
 #include <stdio.h>
@@ -26,13 +26,20 @@ int chmod(const char *, mode_t);
 #define WNOHANG	0100
 #define W_OK	2
 #define X_OK	1
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #ifndef MANX_HELIOS
 #include <sys/wait.h>
 #endif
 #endif
-#ifndef S_ISLNK
+#if !defined(S_ISLNK) && !defined(_WIN32)
 #define S_ISLNK(m)	(((m) & S_IFMT) == S_IFLNK)
 #endif
 #include "bearssl.h"
@@ -322,7 +329,19 @@ void update_init(const char *argv0)
 	if (argv0 == NULL || !argv0[0])
 		return;
 	snprintf(p, sizeof p, "%s", argv0);
-#ifndef MANX_HELIOS
+#ifdef _WIN32
+	/* (the system knows where: no $PATH to search, no links to follow) */
+	{
+		DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
+		char *q;
+
+		if (n == 0 || n >= sizeof p)
+			return;
+		for (q = p; *q; q++)
+			if (*q == '\\')
+				*q = '/';
+	}
+#elif !defined(MANX_HELIOS)
 	if (!strchr(argv0, '/')) {
 		/* a name found on $PATH, as the shell did */
 		const char *path = getenv("PATH"), *d = path;
@@ -615,8 +634,14 @@ int update_install(const struct update_info *u, char *msg, size_t n,
 			continue;
 		snprintf(old, sizeof old, "%.640s.old", dst[i]);
 		unlink(old);
+#ifdef _WIN32
+		/* (a running program can be renamed, not written over) */
+		if (rename(dst[i], old) < 0)
+			kept = 0;
+#else
 		if (link(dst[i], old) < 0)
 			kept = 0;
+#endif
 		if (rename(tmp[i], dst[i]) < 0) {
 			snprintf(msg, n, "Can't put the new %s in place in %.300s.",
 				u->files[i].name, dir);
@@ -634,7 +659,11 @@ int update_install(const struct update_info *u, char *msg, size_t n,
 
 /* --- the daily check --- */
 
+#ifdef _WIN32
+static HANDLE g_bg_proc;		/* the check, as a process of its own */
+#else
 static pid_t g_bg_pid;
+#endif
 static char g_known[32];
 static int g_known_read;
 
@@ -687,11 +716,11 @@ const char *update_known(void)
 
 void update_bg_start(void)
 {
-	static struct update_info u;
 	long checked, now = (long)time(NULL);
-	char v[32], err[300];
+	char v[32];
+#ifndef _WIN32
 	pid_t pid;
-	int r;
+#endif
 
 	/* (mogrix's copy: its repository has a release when it has it, so
 	 * news of GitHub's would only puzzle) */
@@ -703,6 +732,27 @@ void update_bg_start(void)
 	/* stamped now: a check that fails (no network) waits a day too,
 	 * and two Manxes started together don't both ask */
 	write_state(now, v);
+#ifdef _WIN32
+	/* no fork: the program again, told to check (manx.c: --update-bg),
+	 * without a window, behind whatever the user is doing */
+	{
+		STARTUPINFOA si;
+		PROCESS_INFORMATION pi;
+		char cmd[700];
+
+		if (!g_self[0])
+			return;
+		snprintf(cmd, sizeof cmd, "\"%s\" --update-bg", g_self);
+		memset(&si, 0, sizeof si);
+		si.cb = sizeof si;
+		if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE,
+				CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+				NULL, NULL, &si, &pi)) {
+			CloseHandle(pi.hThread);
+			g_bg_proc = pi.hProcess;
+		}
+	}
+#else
 	if ((pid = fork()) != 0) {
 		g_bg_pid = pid > 0 ? pid : 0;
 		return;
@@ -718,23 +768,43 @@ void update_bg_start(void)
 	}
 	tpoff_config(NULL, NULL, 1);
 	nice(10);
-	r = update_check(NULL, &u, err, sizeof err, NULL, NULL);
+	_exit(update_bg_child());
+#endif
+}
+
+int update_bg_child(void)
+{
+	static struct update_info u;
+	char err[300];
+	int r = update_check(NULL, &u, err, sizeof err, NULL, NULL);
+
 	if (r >= 0)
-		write_state(now, r > 0 ? u.version : "");
-	_exit(r > 0 ? 3 : 0);
+		write_state((long)time(NULL), r > 0 ? u.version : "");
+	return r > 0 ? 3 : 0;	/* (exit status 3: a newer one) */
 }
 
 int update_bg_poll(void)
 {
+#ifdef _WIN32
+	DWORD code = 0;
+
+	if (g_bg_proc == NULL || WaitForSingleObject(g_bg_proc, 0) != WAIT_OBJECT_0)
+		return 0;
+	GetExitCodeProcess(g_bg_proc, &code);
+	CloseHandle(g_bg_proc);
+	g_bg_proc = NULL;
+	g_known_read = 0;
+	return code == 3 && update_known()[0] != '\0';
+#else
 	int st;
 
 	if (g_bg_pid <= 0 || waitpid(g_bg_pid, &st, WNOHANG) != g_bg_pid)
 		return 0;
 	g_bg_pid = 0;
 	g_known_read = 0;
-	/* (exit status 3: a newer one) */
 	return (st & 0x7f) == 0 && ((st >> 8) & 0xff) == 3
 		&& update_known()[0] != '\0';
+#endif
 }
 
 #else	/* MANX_HELIOS: no processes to spare, no links */
@@ -748,6 +818,11 @@ int update_install(const struct update_info *u, char *msg, size_t n,
 
 void update_bg_start(void)
 {
+}
+
+int update_bg_child(void)
+{
+	return 0;
 }
 
 int update_bg_poll(void)

@@ -368,6 +368,11 @@ static int rebuild_all(void)
 
 const char *tls_find_bundle(void)
 {
+#ifdef _WIN32
+	/* Windows keeps its roots in a store, not a file: a bundle of them
+	 * is written beside the browser's own files (os/win32/roots.c) */
+	return os_root_bundle();
+#else
 	static const char *const bundles[] = {
 		"/usr/local/share/manx/cacert.pem",	/* sp1's card image */
 		"/usr/share/manx/cacert.pem",
@@ -384,6 +389,7 @@ const char *tls_find_bundle(void)
 		if (os_file_info(bundles[i], &size, &mtime) == 0 && size > 0)
 			return bundles[i];
 	return NULL;
+#endif
 }
 
 int tls_build_roots(const char *pem_path)
@@ -475,14 +481,14 @@ static int low_read(void *ctx, unsigned char *buf, size_t len)
 		pfd.events = POLLIN;
 		pfd.revents = 0;
 		t0 = os_msec();
-		n = poll(&pfd, 1, READ_TIMEOUT_MS);
+		n = sock_poll(&pfd, 1, READ_TIMEOUT_MS);
 		s_t_net += os_msec() - t0;
 		s_reads++;
 		if (n < 0 && SOCK_RETRY(errno))
 			continue;
 		if (n <= 0)
 			return -1;
-		n = read(fd, (char *)buf, (unsigned)len);
+		n = sock_read(fd, (char *)buf, (unsigned)len);
 		if (n < 0 && SOCK_RETRY(errno))
 			continue;
 		if (n > 0)
@@ -496,7 +502,7 @@ static int low_write(void *ctx, const unsigned char *buf, size_t len)
 	int fd = *(int *)ctx;
 
 	for (;;) {
-		int n = write(fd, (const char *)buf, (unsigned)len);
+		int n = sock_write(fd, (const char *)buf, (unsigned)len);
 
 		if (n < 0 && SOCK_RETRY(errno))
 			continue;

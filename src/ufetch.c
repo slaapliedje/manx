@@ -109,7 +109,9 @@ int main(int argc, char **argv)
 	}
 	if (a >= argc)
 		usage();
+#ifdef SIGPIPE
 	signal(SIGPIPE, SIG_IGN);
+#endif
 
 	entropy_init(os_datapath(seed_path, sizeof seed_path, "seed"));
 	dns_cache_init(os_datapath(dns_path, sizeof dns_path, "dns"));

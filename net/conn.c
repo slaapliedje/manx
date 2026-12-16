@@ -39,7 +39,7 @@ static int still_alive(struct conn *c)
 	pfd.fd = c->fd;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	return poll(&pfd, 1, 0) == 0;
+	return sock_poll(&pfd, 1, 0) == 0;
 }
 
 static struct conn *from_pool(const char *host, unsigned port, int is_tls)

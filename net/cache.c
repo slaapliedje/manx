@@ -12,6 +12,10 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(p, m)	_mkdir(p)
+#endif
 #include "os.h"
 #include "cookie.h"
 #include "cache.h"
@@ -263,9 +267,10 @@ void cache_commit(const struct cache_meta *m)
 		if (fclose(f) != 0)
 			ok = 0;
 		remove(s_wtmp);
-#ifdef MANX_HELIOS
+#if defined(MANX_HELIOS) || defined(_WIN32)
 		if (ok)
-			remove(s_wkey_path);	/* GEMDOS's rename won't replace a file */
+			remove(s_wkey_path);	/* (GEMDOS's and Windows' rename won't
+					 * replace a file) */
 #endif
 		if (!ok || rename(final_tmp, s_wkey_path) != 0) {
 			remove(final_tmp);

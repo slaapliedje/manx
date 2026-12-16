@@ -90,6 +90,21 @@ else
 TERMLIB := -ltinfo
 X11LIB  := -L/usr/lib32 -lX11
 endif
+else ifeq ($(TARGET),win32)
+# Windows 10 and 11 on x86-64, cross-built with mingw-w64 (tested under
+# Wine): xmanx in a window of its own (frontend/win32), and ufetch
+MINGW   ?= x86_64-w64-mingw32
+CC      := $(MINGW)-gcc
+LD      := $(CC)
+AR      := $(MINGW)-ar
+WINDRES := $(MINGW)-windres
+OS      := os/win32
+CFLAGS  := -DMANX_NO_C68K=1 -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+	-D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN
+BRFLAGS := -O2 -g
+LDLIBS  := -lws2_32 -liphlpapi -lcrypt32 -ladvapi32
+TERMLIB :=
+X11LIB  :=
 else ifeq ($(TARGET),no64)
 # the host, compiling as Helios C does for the transputer: no 64-bit
 # integer type (tests/no_u64.h), so BearSSL's 32-bit code (BR_NO_U64)
@@ -105,7 +120,7 @@ LDLIBS  :=
 TERMLIB := -ltinfo
 X11LIB  := -lX11
 else
-$(error TARGET must be host, sysv4, irix or no64)
+$(error TARGET must be host, sysv4, irix, win32 or no64)
 endif
 
 # the updater's name for the platform: AMIX's binary is Atari System V's
@@ -113,6 +128,8 @@ ifeq ($(TARGET),sysv4)
 PLATFORM := sysv4-m68k
 else ifeq ($(TARGET),irix)
 PLATFORM := irix-mips
+else ifeq ($(TARGET),win32)
+PLATFORM := windows-x86_64
 else
 PLATFORM := $(shell uname -s | tr A-Z a-z)-$(shell uname -m)
 endif
@@ -140,6 +157,9 @@ endif
 ifeq ($(TARGET),irix)
 C68K_OBJ :=		# (not a 68k: BearSSL's X25519 instead)
 endif
+ifeq ($(TARGET),win32)
+C68K_OBJ :=
+endif
 TLS_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard tls/*.c)) $(C68K_OBJ)
 HTML_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard text/*.c html/*.c style/*.c layout/*.c))
 IMG_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard image/*.c))
@@ -156,6 +176,13 @@ endif
 BENCH  := $(B)/bench_parse $(B)/bench_micro $(B)/bench_loops $(B)/bench_mem \
 	$(B)/bench_inflate $(B)/bench_image $(B)/imgconv $(B)/xkeys $(B)/tp_check
 
+ifeq ($(TARGET),win32)
+# (no terminal programs: frontend/screen.c is terminfo's)
+SPIKES :=
+BENCH  :=
+TOOLS  := $(B)/ufetch.exe $(B)/xmanx.exe
+endif
+
 all: $(SPIKES) $(TOOLS) $(BENCH)
 
 $(B)/tlsbench: $(B)/spikes/tlsbench.o $(B)/tls/rsavrfy.o $(B)/tls/ecvrfy.o $(B)/tls/sigmath.o $(B)/tls/mont.o $(B)/tls/sigpre.o $(B)/tls/tpoff.o $(B)/tls/tpwipe.o $(B)/tls/tpjob.o $(C68K_OBJ) $(OS_OBJ) $(BR_LIB)
@@ -170,6 +197,20 @@ $(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg_none.o $(FRONT_OB
 
 $(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(X11LIB) $(LDLIBS)
+
+# Windows: the same browser in a window of its own (frontend/win32), a
+# GUI program (-mwindows: no console), with its resources (icon, version,
+# the manifest for themed controls and high DPI)
+WIN32_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/win32/*.c)) $(B)/frontend/win32/manx.res.o
+$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+	$(LD) -mwindows -o $@ $^ -lgdi32 -luser32 -lcomctl32 -luxtheme -lmsimg32 -lshell32 $(LDLIBS)
+
+$(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+	$(LD) -o $@ $^ $(LDLIBS)
+
+$(B)/%.res.o: %.rc
+	@mkdir -p $(dir $@)
+	$(WINDRES) -I $(dir $<) $< $@
 
 # mail: IMAP on a terminal, each message through the page engine
 $(B)/manxmail: $(B)/src/manxmail.o $(FRONT_OBJ) $(HTML_OBJ) $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)

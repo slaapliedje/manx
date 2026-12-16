@@ -28,6 +28,29 @@
 #define HOSTS_FILE	"/etc/hosts"
 #define RESOLV_FILE	"/etc/resolv.conf"
 #endif
+#ifdef _WIN32
+/* Windows: the hosts file under its system directory (win_hosts), the
+ * nameservers from its network settings (iphlpapi), no resolv.conf */
+#include <iphlpapi.h>
+#undef HOSTS_FILE
+#undef RESOLV_FILE
+#define HOSTS_FILE	""
+#define RESOLV_FILE	"the network settings"
+
+static const char *win_hosts(void)
+{
+	static char p[300];
+
+	if (!p[0]) {
+		UINT n = GetSystemDirectoryA(p, 260);
+
+		if (n == 0 || n >= 260)
+			strcpy(p, "C:\\Windows\\System32");
+		strcat(p, "\\drivers\\etc\\hosts");
+	}
+	return p;
+}
+#endif
 
 #define MAXNS		3
 #define TRY_MS		1000	/* the first wait for an answer, then doubled */
@@ -96,11 +119,16 @@ static int name_eq(const char *a, const char *b)
 /* /etc/hosts: "address name aliases..." with # comments */
 static int from_hosts(const char *name, unsigned char ip[4])
 {
-	FILE *f = fopen(s_hosts, "r");
+	const char *hp = s_hosts;
+	FILE *f;
 	char line[256];
 	int found = 0;
 
-	if (f == NULL)
+#ifdef _WIN32
+	if (!*hp)
+		hp = win_hosts();
+#endif
+	if ((f = fopen(hp, "r")) == NULL)
 		return 0;
 	while (!found && fgets(line, sizeof line, f)) {
 		char *p = strchr(line, '#'), *tok, *addr;
@@ -126,15 +154,34 @@ static int nameservers(unsigned char ns[MAXNS][4])
 	char line[256];
 	int n = 0;
 
-	if (f == NULL)
-		return 0;
-	while (n < MAXNS && fgets(line, sizeof line, f)) {
-		char *k = strtok(line, " \t\r\n"), *v = strtok(NULL, " \t\r\n");
+	if (f != NULL) {
+		while (n < MAXNS && fgets(line, sizeof line, f)) {
+			char *k = strtok(line, " \t\r\n"), *v = strtok(NULL, " \t\r\n");
 
-		if (k && v && strcmp(k, "nameserver") == 0 && parse_quad(v, ns[n]))
-			n++;
+			if (k && v && strcmp(k, "nameserver") == 0 && parse_quad(v, ns[n]))
+				n++;
+		}
+		fclose(f);
 	}
-	fclose(f);
+#ifdef _WIN32
+	if (n == 0) {
+		/* the network settings' servers (IPv4), as iphlpapi lists them */
+		ULONG len = 0;
+		FIXED_INFO *fi;
+
+		if (GetNetworkParams(NULL, &len) == ERROR_BUFFER_OVERFLOW
+			&& (fi = xmalloc(len)) != NULL) {
+			if (GetNetworkParams(fi, &len) == NO_ERROR) {
+				const IP_ADDR_STRING *a;
+
+				for (a = &fi->DnsServerList; a && n < MAXNS; a = a->Next)
+					if (parse_quad(a->IpAddress.String, ns[n]))
+						n++;
+			}
+			xfree(fi);
+		}
+	}
+#endif
 	return n;
 }
 
@@ -285,7 +332,7 @@ static int query(const unsigned char ns[4], const char *name,
 
 	if (qlen == 0)
 		return 0;
-	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	fd = sock_socket(AF_INET, SOCK_DGRAM, 0);
 	if (fd < 0)
 		return -1;
 	memset(&sa, 0, sizeof sa);
@@ -296,7 +343,7 @@ static int query(const unsigned char ns[4], const char *name,
 	 * again soon, on the same socket under the same id: whichever answer
 	 * comes first will do */
 	for (sends = 0, wait = TRY_MS; sends < SENDS && rc < 0; sends++, wait *= 2) {
-		if (sendto(fd, (char *)q, (int)qlen, 0, (struct sockaddr *)&sa,
+		if (sock_sendto(fd, (char *)q, (int)qlen, 0, (struct sockaddr *)&sa,
 				sizeof sa) < 0)
 			break;
 		t0 = os_msec();
@@ -311,14 +358,14 @@ static int query(const unsigned char ns[4], const char *name,
 			pfd.fd = fd;
 			pfd.events = POLLIN;
 			pfd.revents = 0;
-			n = poll(&pfd, 1, (int)left);
+			n = sock_poll(&pfd, 1, (int)left);
 			if (n < 0 && SOCK_RETRY(errno))
 				continue;
 			if (n == 0)
 				break;		/* (send again) */
 			if (n < 0)
 				goto out;
-			n = recvfrom(fd, (char *)r, sizeof r, 0, (struct sockaddr *)&from,
+			n = sock_recvfrom(fd, (char *)r, sizeof r, 0, (struct sockaddr *)&from,
 				(void *)&fromlen);
 			if (n < 0) {
 				if (SOCK_RETRY(errno))
@@ -334,7 +381,7 @@ static int query(const unsigned char ns[4], const char *name,
 		}
 	}
 out:
-	close(fd);
+	sock_close(fd);
 	return rc;
 }
 
@@ -447,6 +494,24 @@ int dns_resolve(const char *host, unsigned char ip[4])
 		return DNS_OK;
 	}
 	nns = nameservers(ns);
+#ifdef _WIN32
+	if (nns == 0) {
+		/* no IPv4 server to ask (an IPv6-only network, say): the
+		 * system's own resolver, which has what it has */
+		struct addrinfo hint, *res;
+
+		memset(&hint, 0, sizeof hint);
+		hint.ai_family = AF_INET;
+		hint.ai_socktype = SOCK_STREAM;
+		sock_start();
+		if (getaddrinfo(host, NULL, &hint, &res) != 0)
+			return e ? (memcpy(ip, e->ip, 4), DNS_OK) : DNS_NOTFOUND;
+		memcpy(ip, &((struct sockaddr_in *)res->ai_addr)->sin_addr, 4);
+		freeaddrinfo(res);
+		cache_put(host, ip, now + TTL_MIN);
+		return DNS_OK;
+	}
+#endif
 	if (strlen(host) >= sizeof name)
 		return DNS_NOTFOUND;
 	strcpy(name, host);

@@ -98,5 +98,9 @@ int update_install(const struct update_info *u, char *msg, size_t n,
 void update_bg_start(void);
 int update_bg_poll(void);
 const char *update_known(void);
+/* The check itself, as the child does it (Windows has no fork: manx
+ * --update-bg runs this): its exit status, 3 when a newer release is
+ * out, which update_bg_poll then reports. */
+int update_bg_child(void);
 
 #endif /* MANX_UPDATE_H */

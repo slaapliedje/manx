@@ -3,7 +3,18 @@
  */
 #include <stddef.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <errno.h>
+/* (no transputer link on Windows: every ioctl fails, the device stays down) */
+static int ioctl(int fd, int req, int arg)
+{
+	(void)fd; (void)req; (void)arg;
+	errno = ENOTTY;
+	return -1;
+}
+#else
 #include <sys/ioctl.h>
+#endif
 #include "tpwipe.h"
 
 #define TLK_IOC		('L' << 8)	/* sp1 driver-tlk/tlk.h */

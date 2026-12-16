@@ -19,6 +19,13 @@ int chmod(const char *, mode_t);
 #endif
 #if defined(__sgi)
 #include <sys/systeminfo.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <direct.h>
+#define mkdir(p, m)	_mkdir(p)
 #elif !defined(MANX_SYSV4) && !defined(MANX_HELIOS)
 #include <sys/utsname.h>
 #endif
@@ -40,6 +47,16 @@ const char *os_cpu(void)
 			strcpy(cpu, "MIPS");
 	}
 	return cpu;
+#elif defined(_WIN32)
+	SYSTEM_INFO si;
+
+	GetNativeSystemInfo(&si);
+	switch (si.wProcessorArchitecture) {
+	case PROCESSOR_ARCHITECTURE_AMD64: return "x86_64";
+	case PROCESSOR_ARCHITECTURE_INTEL: return "x86";
+	case 12: return "ARM64";	/* (PROCESSOR_ARCHITECTURE_ARM64) */
+	}
+	return "this computer's";
 #else
 	static struct utsname u;
 
@@ -60,14 +77,33 @@ const char *os_datadir(void)
 	done = 1;
 	if ((e = getenv("MANX_HOME")) != NULL && *e && strlen(e) < sizeof dir)
 		strcpy(dir, e);
+#ifdef _WIN32
+	/* Windows: %APPDATA%\Manx, where programs keep their own files */
+	else if ((e = getenv("APPDATA")) != NULL && *e && strlen(e) + sizeof "/Manx" < sizeof dir)
+		sprintf(dir, "%s/Manx", e);
+	else if ((e = getenv("USERPROFILE")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
+		sprintf(dir, "%s/.manx", e);
+#else
 	else if ((e = getenv("HOME")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
 #ifdef MANX_HELIOS
 		sprintf(dir, "%s/manx", e);	/* (GEMDOS: no names starting '.') */
 #else
 		sprintf(dir, "%s/.manx", strcmp(e, "/") == 0 ? "" : e);
 #endif
+#endif
 	else
 		return NULL;
+#ifdef _WIN32
+	{
+		/* (forward slashes throughout: Windows takes them, and the
+		 * code splits paths on them) */
+		char *q;
+
+		for (q = dir; *q; q++)
+			if (*q == '\\')
+				*q = '/';
+	}
+#endif
 	mkdir(dir, 0700);		/* fails harmlessly if it exists */
 	{
 		struct stat st;
@@ -130,9 +166,9 @@ int os_write_file(const char *path, const void *data, size_t len, int mode)
 	chmod(tmp, (mode_t)mode);
 	ok = fwrite(data, 1, len, f) == len;
 	ok = (fclose(f) == 0) && ok;
-#ifdef MANX_HELIOS
+#if defined(MANX_HELIOS) || defined(_WIN32)
 	if (ok)
-		unlink(path);	/* GEMDOS's rename won't replace a file */
+		unlink(path);	/* (GEMDOS's and Windows' rename won't replace a file) */
 #endif
 	if (!ok || rename(tmp, path) < 0) {
 		unlink(tmp);

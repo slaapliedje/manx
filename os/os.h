@@ -52,6 +52,11 @@ unsigned char *os_read_file(const char *path, size_t *len);
  * the day, now (UTC): BearSSL's X.509 time scale. */
 void os_x509_now(unsigned long *days, unsigned long *seconds);
 
+#ifdef _WIN32
+/* The roots Windows trusts (its ROOT store), as a PEM bundle roots.pem in
+ * the browser's directory (os/win32/roots.c): its path, or NULL. */
+const char *os_root_bundle(void);
+#endif
 /* --- memory (os/mem.c, all targets) --- */
 
 /* malloc/realloc/free with a global cap (mem_set_cap) and statistics:

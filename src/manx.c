@@ -2234,7 +2234,11 @@ static void edit_area(struct field *f)
 	if (ed == NULL || !*ed)
 		ed = getenv("EDITOR");
 	if (ed == NULL || !*ed)
+#ifdef _WIN32
+		ed = "notepad";
+#else
 		ed = "vi";
+#endif
 	if (os_datapath(path, sizeof path, "textarea.txt") == NULL
 		|| os_write_file(path, f->value ? f->value : "",
 		f->value ? strlen(f->value) : 0, 0600) < 0) {
@@ -3313,7 +3317,9 @@ int main(int argc, char **argv)
 	const char *start, *geometry = NULL, *err = NULL;
 	int quit = 0, a = 1;
 
+#ifdef SIGPIPE
 	signal(SIGPIPE, SIG_IGN);
+#endif
 	update_init(argv[0]);
 	if (argc == 2 && (strcmp(argv[1], "--version") == 0
 			|| strcmp(argv[1], "-version") == 0)) {
@@ -3376,6 +3382,9 @@ int main(int argc, char **argv)
 		return update_cli();
 	}
 	g_tls_ok = tls_init(have_store() ? g_cafile : NULL, tls_note) == 0;
+	/* (the daily check's child where there is no fork: Windows) */
+	if (argc == 2 && strcmp(argv[1], "--update-bg") == 0)
+		return update_bg_child();
 	/* (before the screen: the child has none of it) */
 	update_bg_start();
 	if (doc_init(&g_doc, 0) < 0 || scr_open(config_str("charset", NULL)) < 0) {

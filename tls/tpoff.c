@@ -27,7 +27,18 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <errno.h>
+/* (no transputer link on Windows: every ioctl fails, the device stays down) */
+static int ioctl(int fd, int req, int arg)
+{
+	(void)fd; (void)req; (void)arg;
+	errno = ENOTTY;
+	return -1;
+}
+#else
 #include <sys/ioctl.h>
+#endif
 #include "os.h"
 #include "config.h"
 #include "tpproto.h"
@@ -248,7 +259,9 @@ static int boot(void)
 		g_dirty = 1;
 		if (!caught++) {
 			atexit(at_exit);
+#ifdef SIGHUP
 			catch_signal(SIGHUP);
+#endif
 			catch_signal(SIGINT);
 			catch_signal(SIGTERM);
 		}

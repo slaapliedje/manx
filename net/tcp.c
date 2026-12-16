@@ -13,7 +13,7 @@ int tcp_connect(const unsigned char ip[4], unsigned port)
 	struct sockaddr_in sa;
 	int fd, rc;
 
-	fd = socket(AF_INET, SOCK_STREAM, 0);
+	fd = sock_socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
 		return -1;
 	memset(&sa, 0, sizeof sa);
@@ -21,12 +21,12 @@ int tcp_connect(const unsigned char ip[4], unsigned port)
 	sa.sin_port = htons((unsigned short)port);
 	memcpy(&sa.sin_addr, ip, 4);
 	do
-		rc = connect(fd, (struct sockaddr *)&sa, sizeof sa);
+		rc = sock_connect(fd, (struct sockaddr *)&sa, sizeof sa);
 	while (rc < 0 && (errno == EINTR || errno == ERESTART));
 	if (rc < 0) {
 		int e = errno;
 
-		close(fd);
+		sock_close(fd);
 		errno = e;
 		return -1;
 	}
@@ -42,12 +42,12 @@ int tcp_read(int fd, void *buf, size_t len, int timeout_ms)
 		pfd.fd = fd;
 		pfd.events = POLLIN;
 		pfd.revents = 0;
-		n = poll(&pfd, 1, timeout_ms);
+		n = sock_poll(&pfd, 1, timeout_ms);
 		if (n < 0 && SOCK_RETRY(errno))
 			continue;
 		if (n <= 0)
 			return -1;
-		n = read(fd, buf, (unsigned)len);
+		n = sock_read(fd, buf, (unsigned)len);
 		if (n < 0 && SOCK_RETRY(errno))
 			continue;
 		return n;
@@ -59,7 +59,7 @@ int tcp_write_all(int fd, const void *buf, size_t len)
 	const unsigned char *p = buf;
 
 	while (len > 0) {
-		int n = write(fd, (const char *)p, (unsigned)len);
+		int n = sock_write(fd, (const char *)p, (unsigned)len);
 
 		if (n < 0) {
 			if (SOCK_RETRY(errno))
@@ -74,5 +74,5 @@ int tcp_write_all(int fd, const void *buf, size_t len)
 
 void tcp_close(int fd)
 {
-	close(fd);
+	sock_close(fd);
 }

@@ -5,7 +5,16 @@
 #include <string.h>
 #include <time.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+/* RtlGenRandom (advapi32): the system's random bytes, its /dev/urandom */
+BOOLEAN WINAPI SystemFunction036(PVOID buf, ULONG len);
+#else
 #include <sys/times.h>
+#endif
 #include "bearssl.h"
 #include "os.h"
 #include "entropy.h"
@@ -88,11 +97,17 @@ static void jitter(void)
 void entropy_init(const char *seed_path)
 {
 	unsigned char buf[32];
-	struct tms tm;
 	long v;
+#ifndef _WIN32
+	struct tms tm;
+#endif
 
 	entropy_add("manx entropy", 12, 0);
+#ifdef _WIN32
+	if (SystemFunction036(buf, sizeof buf)) {
+#else
 	if (read_exact("/dev/urandom", buf, sizeof buf)) {
+#endif
 		s_rep.urandom = 1;
 		entropy_add(buf, sizeof buf, 256);
 	}
@@ -107,9 +122,20 @@ void entropy_init(const char *seed_path)
 	entropy_add(&v, sizeof v, 0);
 	v = (long)getpid();
 	entropy_add(&v, sizeof v, 0);
+#ifdef _WIN32
+	{
+		LARGE_INTEGER q;
+		ULONGLONG up = GetTickCount64();
+
+		QueryPerformanceCounter(&q);
+		entropy_add(&q, sizeof q, 0);
+		entropy_add(&up, sizeof up, 0);
+	}
+#else
 	v = (long)times(&tm);
 	entropy_add(&v, sizeof v, 0);
 	entropy_add(&tm, sizeof tm, 0);
+#endif
 	jitter();
 	memset(buf, 0, sizeof buf);
 }
