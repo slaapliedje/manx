@@ -484,6 +484,32 @@ historically assumed little-endian).
   behind os/sock.h either way. To settle: how ASV reaches the window,
   and the byte rate on a TT's bus rather than an 8 MHz ST's.
 
+- *The TT's serial port to the Pi* (the user, 2026-12-16). The gateway
+  is RetroWP's: a Raspberry Pi 5 with an RS-232 HAT, serving real serial
+  lines today at 19200 to 115200 with a framed request/response protocol
+  (`docs/formats/offload-protocol.md` in `~/dev/retrowp`, GPL-2.0-or-later,
+  so usable in manx): magic, version, 12-byte header, CRC-16, resync on
+  noise, HELLO/CAPS, requests and responses in 32 KB parts; ops today
+  are spell, grammar, thesaurus, document conversion, chat and images.
+  manx would add one op, FETCH (URL, method, headers, body in; status,
+  headers, body in parts out): the Pi does DNS, TLS and gzip, the TT
+  keeps cookies, HTML, CSS, layout and pictures, so pages look as they
+  do now; later the Pi can send pictures pre-scaled to the TT's screen
+  and depth, and later still the document after the scripts (the
+  remote-document step). On the manx side it is a fetch-level transport
+  (net/fetch.c's seam, above sockets) chosen by a `gateway =
+  serial:/dev/ttyX:BAUD` setting, with RetroWP's wire.c as the frame
+  code. Rates: Atari System V's termios stops at B38400 (EXTB), so about
+  3.5 KB/s net today; the TT's SCC ports (SCCIO, 0xFFFF8C80, in the
+  stock kernel's device table) run 115200 and more on TOS with
+  HSMODEM-class drivers, so a service-pack change to the SCC driver for
+  115200 with RTS/CTS gives about 11 KB/s: a text page in 2-10 s, a
+  picture in a few seconds once the Pi scales it. Ten to fifty times
+  slower than the DaynaPORT or an MD/Net cartridge, but no new device,
+  no new kernel protocol beyond the baud rate, and the Pi's TLS and
+  scripts come with it. The transport is the choice (serial now, MD/Net
+  WiFi later); the Pi service is the same either way.
+
 **Order.** (1) QuickJS-ng building in the host build with the
 big-endian check; (2) the mutable document and the DOM subset, measured
 on a dozen progressively-enhanced sites; (3) the remote-document mode
