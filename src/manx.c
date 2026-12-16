@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -70,6 +71,8 @@ static char g_find[128];
 static long g_find_line = -1, g_find_off;
 static char g_msg[300];			/* the status line's message */
 static int g_msg_sticky;		/* ... kept until the next key */
+static long g_hover = -1;		/* xmanx: the link under the pointer */
+static const char *g_downloads;		/* the downloads setting (NULL: the OS's) */
 static char g_info[200];		/* how the page came (TLS etc.) */
 static struct forms g_forms;		/* its form fields */
 static int g_have_forms;
@@ -109,6 +112,7 @@ static const char *g_fchosen;
 
 struct hist {
 	char *url;
+	char *title;			/* what the page called itself */
 	long top, sel;
 	/* the answer to a form sent with POST: what was sent */
 	char *post_body;
@@ -131,6 +135,12 @@ static int g_tls_ok, g_https_asked;
 #define PM_URL		2	/* in the window's URL field, if there is one */
 
 static int prompt(const char *label, char *buf, size_t n);
+static int stop_asked(void);
+static void reload_entry(struct hist *h, int mode);
+static int source_page(const char *target, const char *url);
+static void history_page(const char *url);
+static void image_page(const char *url);
+static void hover_moved(void);
 static int prompt_mask(const char *label, char *buf, size_t n, int flags);
 static int confirm(const char *question);
 static void https_setup(void);
@@ -519,6 +529,24 @@ static void describe_field(nodeid node, char *buf, size_t n)
 	}
 }
 
+/* what the status line says of link k: its URL, or the field it is */
+static void link_status(long k, char *buf, size_t n)
+{
+	const struct llink *l = &g_page.links[k];
+	const char *h = l->kind == LK_HREF ?
+		doc_attr(&g_doc, l->node, l->node
+			&& g_doc.nodes[l->node].tag == TAG_FRAME ?
+			ATTR_SRC : ATTR_HREF) : NULL;
+	struct url *u = xmalloc(sizeof *u);
+
+	buf[0] = '\0';
+	if (h && u && url_resolve(&g_base, h, u) == URL_OK)
+		url_format(u, buf, n, 1);
+	else if (l->kind == LK_FIELD)
+		describe_field(l->node, buf, n);
+	xfree(u);
+}
+
 static void draw_status(void)
 {
 	char buf[512];
@@ -527,25 +555,15 @@ static void draw_status(void)
 	scr_fill(r, 0, scr_cols, ' ', 0);
 	if (g_msg[0])
 		to_term(g_msg, buf, sizeof buf);
+	else if (g_hover >= 0 && (unsigned long)g_hover < g_page.nlinks)
+		link_status(g_hover, buf, sizeof buf);	/* (under the pointer) */
 	else if (g_sel >= 0 && (unsigned long)g_sel < g_page.nlinks
-		&& (g_sel_shown || !(g_css_busy || g_img_busy))) {
+		&& (g_sel_shown || !(g_css_busy || g_img_busy)))
 		/* the selected link's URL (in a window, while the page's
 		 * pictures are coming and no key has moved among the links:
 		 * how far they are instead) */
-		const struct llink *k = &g_page.links[g_sel];
-		const char *h = k->kind == LK_HREF ?
-			doc_attr(&g_doc, k->node, k->node
-				&& g_doc.nodes[k->node].tag == TAG_FRAME ?
-				ATTR_SRC : ATTR_HREF) : NULL;
-		struct url *u = xmalloc(sizeof *u);
-
-		buf[0] = '\0';
-		if (h && u && url_resolve(&g_base, h, u) == URL_OK)
-			url_format(u, buf, sizeof buf, 1);
-		else if (k->kind == LK_FIELD)
-			describe_field(k->node, buf, sizeof buf);
-		xfree(u);
-	} else if (g_css_busy || g_img_busy) {
+		link_status(g_sel, buf, sizeof buf);
+	else if (g_css_busy || g_img_busy) {
 		/* (and how much of the one being fetched is in: on a slow
 		 * link a fetch is minutes, and this shows it moving) */
 		unsigned long b = g_css_busy ? pcss_fetching() : pimg_fetching();
@@ -818,6 +836,247 @@ static int is_html(const char *ct)
 		|| strcmp(ct, "application/xhtml+xml") == 0;
 }
 
+/* --- downloads ------------------------------------------------------------ */
+
+static char h_cdisp[300];		/* the response's Content-Disposition */
+
+/* a file being saved: what a link points at that isn't a page (d, or
+ * followed), or the page itself (s) */
+static struct {
+	FILE *f;
+	char path[700];			/* where it goes */
+	char name[160];			/* its name there */
+	unsigned long bytes, shown;	/* so far; when the status last said */
+	int failed, stopped;		/* an HTTP error; z or Esc */
+} g_dl;
+
+static const char *downloads_dir(void)
+{
+	return g_downloads && g_downloads[0] ? g_downloads : os_downloads_dir();
+}
+
+/* the extension a type's files have, or "" */
+static const char *type_ext(const char *ct)
+{
+	static const struct { const char *type, *ext; } t[] = {
+		{ "text/html", ".html" }, { "application/xhtml+xml", ".html" },
+		{ "text/plain", ".txt" }, { "text/css", ".css" },
+		{ "application/pdf", ".pdf" }, { "application/zip", ".zip" },
+		{ "application/gzip", ".gz" }, { "application/x-gzip", ".gz" },
+		{ "application/x-tar", ".tar" }, { "application/x-bzip2", ".bz2" },
+		{ "application/x-xz", ".xz" }, { "application/json", ".json" },
+		{ "application/javascript", ".js" }, { "text/javascript", ".js" },
+		{ "image/png", ".png" }, { "image/jpeg", ".jpg" },
+		{ "image/gif", ".gif" }, { "image/webp", ".webp" },
+		{ "image/svg+xml", ".svg" }, { "image/avif", ".avif" },
+		{ "audio/mpeg", ".mp3" }, { "video/mp4", ".mp4" },
+		{ "application/rss+xml", ".xml" }, { "application/atom+xml", ".xml" },
+		{ "text/xml", ".xml" }, { "application/xml", ".xml" },
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof t / sizeof t[0]; i++)
+		if (strcmp(ct, t[i].type) == 0)
+			return t[i].ext;
+	return "";
+}
+
+/* a name for the file url sends (type ct; cd its Content-Disposition, or
+ * ""): the header's, else the URL's last part, made safe for a directory */
+static void dl_name(const char *url, const char *ct, const char *cd, char *out,
+	size_t n)
+{
+	char raw[300];
+	const char *p, *e;
+	size_t i, o = 0;
+
+	raw[0] = '\0';
+	if ((p = strstr(cd, "filename*=")) != NULL) {
+		/* RFC 5987: charset'language'percent-encoded */
+		p += 10;
+		if ((e = strstr(p, "''")) != NULL)
+			p = e + 2;
+		snprintf(raw, sizeof raw, "%.*s", (int)strcspn(p, ";"), p);
+	} else if ((p = strstr(cd, "filename=")) != NULL) {
+		p += 9;
+		if (*p == '"')
+			snprintf(raw, sizeof raw, "%.*s", (int)strcspn(p + 1, "\""), p + 1);
+		else
+			snprintf(raw, sizeof raw, "%.*s", (int)strcspn(p, "; "), p);
+	}
+	if (!raw[0]) {
+		/* the URL's path's last part */
+		p = strstr(url, "://");
+		p = p ? strchr(p + 3, '/') : NULL;
+		if (p) {
+			e = p + strcspn(p, "?#");
+			while (e > p && e[-1] == '/')
+				e--;
+			for (i = (size_t)(e - p); i > 0 && p[i - 1] != '/'; i--)
+				;
+			snprintf(raw, sizeof raw, "%.*s", (int)(e - (p + i)), p + i);
+		}
+	}
+	/* percent-decoded, then no path parts or oddities */
+	for (i = 0; raw[i] && o + 1 < n && o < 120; i++) {
+		unsigned char c = (unsigned char)raw[i];
+
+		if (c == '%' && isxdigit((unsigned char)raw[i + 1])
+			&& isxdigit((unsigned char)raw[i + 2])) {
+			char h[3] = { raw[i + 1], raw[i + 2], 0 };
+
+			c = (unsigned char)strtol(h, NULL, 16);
+			i += 2;
+		}
+		if (c < 32 || c == 127 || strchr("/\\:*?\"<>|", c))
+			c = '_';
+		out[o++] = (char)c;
+	}
+	while (o > 0 && ((unsigned char)out[o - 1] & 0xC0) == 0x80)
+		o--;			/* (not inside a UTF-8 character) */
+	out[o] = '\0';
+	while (out[0] == '.' || out[0] == ' ')
+		memmove(out, out + 1, strlen(out));
+	while ((o = strlen(out)) > 0 && (out[o - 1] == ' ' || out[o - 1] == '.'))
+		out[o - 1] = '\0';
+	if (!out[0])
+		snprintf(out, n, "download");
+	if (strrchr(out, '.') == NULL && strlen(out) + strlen(type_ext(ct)) + 1 <= n)
+		strcat(out, type_ext(ct));
+}
+
+/* open the file url's (type ct) bytes go to: 0, or -1 with a message */
+static int dl_open(const char *url, const char *ct, const char *cd)
+{
+	const char *dir = downloads_dir();
+	char *dot;
+	int k;
+	long sz, mt;
+
+	if (dir == NULL) {
+		message("No place for downloads (the downloads setting).", NULL);
+		return -1;
+	}
+	dl_name(url, ct, cd, g_dl.name, sizeof g_dl.name);
+	/* a name not taken: "name (2).ext" ... */
+	for (k = 1; k < 100; k++) {
+		char stem[160], ext[40];
+
+		snprintf(stem, sizeof stem, "%s", g_dl.name);
+		ext[0] = '\0';
+		if ((dot = strrchr(stem, '.')) != NULL && dot > stem) {
+			snprintf(ext, sizeof ext, "%.39s", dot);
+			*dot = '\0';
+		}
+		if (k == 1)
+			snprintf(g_dl.path, sizeof g_dl.path, "%s/%s%s", dir, stem, ext);
+		else
+			snprintf(g_dl.path, sizeof g_dl.path, "%s/%s (%d)%s", dir, stem,
+				k, ext);
+		if (os_file_info(g_dl.path, &sz, &mt) != 0)
+			break;
+	}
+	if ((g_dl.f = fopen(g_dl.path, "wb")) == NULL) {
+		snprintf(g_msg, sizeof g_msg, "Can't write in %.200s.", dir);
+		return -1;
+	}
+	snprintf(g_dl.name, sizeof g_dl.name, "%.159s", strrchr(g_dl.path, '/') + 1);
+	g_dl.bytes = 0;
+	g_dl.shown = os_msec();
+	return 0;
+}
+
+/* a download's head (d): the file is opened, or an error noted */
+static void dl_head(void *ctx, int status, const char *ctype,
+	const char *charset, const char *url)
+{
+	(void)ctx;
+	(void)charset;
+	if (status >= 400) {
+		snprintf(g_msg, sizeof g_msg, "HTTP %d: nothing saved.", status);
+		g_dl.failed = 1;
+		return;
+	}
+	dl_open(url && *url ? url : "download", ctype, h_cdisp);
+}
+
+/* bytes of the file: written; the status line says how far it is */
+static int dl_body(void *ctx, const unsigned char *d, size_t n)
+{
+	unsigned long now;
+
+	(void)ctx;
+	if (g_dl.f == NULL)
+		return -1;
+	if (fwrite(d, 1, n, g_dl.f) != n) {
+		g_dl.failed = 1;
+		return -1;
+	}
+	g_dl.bytes += n;
+	now = os_msec();
+	if (now - g_dl.shown > 500) {
+		g_dl.shown = now;
+		snprintf(g_msg, sizeof g_msg, "Saving %.100s  %lu KB  (z: stop)",
+			g_dl.name, g_dl.bytes / 1024);
+		draw(0);
+	}
+	if (stop_asked()) {
+		g_dl.stopped = 1;
+		return -1;
+	}
+	return 0;
+}
+
+/* the transfer starts over (a broken one retried): from the top */
+static void dl_reset(void *ctx)
+{
+	(void)ctx;
+	if (g_dl.f) {
+		fclose(g_dl.f);
+		g_dl.f = fopen(g_dl.path, "wb");
+		g_dl.bytes = 0;
+	}
+}
+
+/* the file is complete (ok), or not: then it is removed. err: the
+ * fetch's error, or NULL. The message says what happened. */
+static void dl_finish(int ok, const char *err)
+{
+	const char *dir = downloads_dir();
+
+	if (g_dl.f == NULL) {
+		if (err && *err)
+			message("%s", err);
+		else if (!g_msg[0])
+			message("Nothing saved.", NULL);
+		return;
+	}
+	if (fclose(g_dl.f) != 0)
+		ok = 0;
+	g_dl.f = NULL;
+	if (ok) {
+		snprintf(g_msg, sizeof g_msg, "Saved %.100s (%lu KB) in %.150s",
+			g_dl.name, (g_dl.bytes + 1023) / 1024, dir ? dir : "");
+		g_msg_sticky = 1;
+	} else {
+		remove(g_dl.path);
+		if (g_dl.stopped)
+			message("Stopped: %.100s not kept.", g_dl.name);
+		else if (err && *err)
+			message("%s", err);
+		else
+			message("Can't save %.100s.", g_dl.name);
+	}
+}
+
+/* a picture Manx's decoders take: shown on a page of its own instead */
+static int image_type(const char *ct)
+{
+	return strcmp(ct, "image/gif") == 0 || strcmp(ct, "image/png") == 0
+		|| strcmp(ct, "image/jpeg") == 0 || strcmp(ct, "image/jpg") == 0
+		|| strcmp(ct, "image/pjpeg") == 0;
+}
+
 /* the response's cache headers (of the final response) */
 static char h_cc[200], h_expires[64], h_date[64], h_etag[128], h_lastmod[64];
 static char h_refresh[URL_MAX + 40];
@@ -845,6 +1104,8 @@ static void on_header(void *ctx, const char *name, const char *value)
 		dst = h_lastmod, n = sizeof h_lastmod;
 	else if (strcmp(low, "refresh") == 0)
 		dst = h_refresh, n = sizeof h_refresh;
+	else if (strcmp(low, "content-disposition") == 0)
+		dst = h_cdisp, n = sizeof h_cdisp;
 	if (dst)
 		snprintf(dst, n, "%s", value);
 }
@@ -876,8 +1137,17 @@ static void on_head(void *ctx, int status, const char *ctype,
 	g_feed = !g_gopher && feed_type(ctype);
 	g_unsupported = !g_gopher && !g_feed && !is_html(ctype)
 		&& strncmp(ctype, "text/", 5) != 0;
-	if (g_unsupported)
+	/* (sent as a file to keep, whatever it is: Content-Disposition) */
+	if (!g_unsupported && status < 400 && strncmp(h_cdisp, "attachment", 10) == 0
+		&& (h_cdisp[10] == '\0' || h_cdisp[10] == ';' || h_cdisp[10] == ' '))
+		g_unsupported = 1;
+	if (g_unsupported) {
+		/* not a page: a picture gets a page of its own (load);
+		 * anything else is saved as it comes */
+		if (status < 400 && (!image_type(ctype) || h_cdisp[0]))
+			dl_open(url && *url ? url : g_url, ctype, h_cdisp);
 		return;
+	}
 	g_doc.img_w = scr_pixels() ? scr_pane_w() : 0;	/* (srcset) */
 	html_load_begin(&g_load, &g_doc, charset,
 		!g_gopher && !g_feed && !is_html(ctype));
@@ -901,7 +1171,7 @@ static int stop_asked(void)
 		if (k == 'z' || k == 27 || k == 3 || k == 7 || k == 'q'
 			|| k == K_CLOSE)
 			return 1;
-		if (k != K_MOUSE && k != K_SCROLL
+		if (k != K_MOUSE && k != K_SCROLL && k != K_HOVER && k != K_MOUSE2
 			&& g_nkeyq < (int)(sizeof g_keyq / sizeof g_keyq[0]))
 			g_keyq[g_nkeyq++] = k;
 	}
@@ -922,7 +1192,9 @@ static int on_body(void *ctx, const unsigned char *d, size_t n)
 {
 	unsigned long now;
 
-	if (!g_started)
+	if (g_dl.f)
+		return dl_body(ctx, d, n);
+	if (!g_started && !g_unsupported)
 		on_head(ctx, 200, "text/html", "", NULL);
 	if (g_unsupported)
 		return -1;
@@ -978,7 +1250,8 @@ static void make_forms(void)
 }
 
 /* show a page made here (errors, help) */
-static void load_string(const char *html, const char *url)
+static void load_text(const unsigned char *s, size_t n, const char *url,
+	const char *charset, int plain)
 {
 	drop_forms();
 	if (g_have_page) {
@@ -989,13 +1262,15 @@ static void load_string(const char *html, const char *url)
 	pcss_end();
 	g_img_busy = g_css_busy = 0;
 	g_refresh_url[0] = '\0';
+	g_hover = -1;
+	scr_pointer(0);
 	xfree(g_frames);
 	g_frames = NULL;
 	doc_free(&g_doc);
 	doc_init(&g_doc, 0);
 	g_doc.img_w = scr_pixels() ? scr_pane_w() : 0;	/* (srcset) */
-	html_load_begin(&g_load, &g_doc, "utf-8", 0);
-	html_load_feed(&g_load, (const unsigned char *)html, strlen(html));
+	html_load_begin(&g_load, &g_doc, charset, plain);
+	html_load_feed(&g_load, s, n);
 	html_load_end(&g_load);
 	snprintf(g_url, sizeof g_url, "%s", url);
 	url_parse(url, &g_base);
@@ -1007,6 +1282,11 @@ static void load_string(const char *html, const char *url)
 	relayout(0);
 	g_top = 0;
 	g_sel = first_visible();
+}
+
+static void load_string(const char *html, const char *url)
+{
+	load_text((const unsigned char *)html, strlen(html), url, "utf-8", 0);
 }
 
 static const char help_html[] =
@@ -1024,12 +1304,24 @@ static const char help_html[] =
 	"=              page and link information\n"
 	"r              reload           ^L        redraw\n"
 	"a              bookmark this page  v      the bookmarks\n"
+	"H              the pages of this run (history)\n"
 	"F              the page's feed (or the site's, when its pages are\n"
 	"               walled off or need JavaScript)\n"
+	"\\              the page's source   s      save the page\n"
+	"d              save the link's file (a file that isn't a page is\n"
+	"               saved when followed: PDFs, archives...)\n"
+	"w              xmanx: the link in a new window (also the middle\n"
+	"               button, or Shift and a click)\n"
 	"z, Esc         stop loading, or stay when a page would go on\n"
 	"q              quit\n"
 	"Z              xmanx: the window fills the screen, or back\n"
-	"</pre><h1>Forms</h1><p>Select a field (Up/Down, Tab) and press Enter: "
+	"</pre><p>In xmanx, a desktop browser's keys work too: F5 or ^R "
+	"reloads, ^L or F6 edits the URL, ^F finds and F3 finds again, "
+	"Alt-Left and Alt-Right (or the mouse's back and forward buttons) "
+	"go back and forward, ^D bookmarks, ^H is the history, ^U the "
+	"source, ^S saves, ^+ and ^- change the text's size (^0: as it "
+	"was), ^Q quits. The pointer over a link shows where it goes.</p>"
+	"<h1>Forms</h1><p>Select a field (Up/Down, Tab) and press Enter: "
 	"type in a text field (Enter moves to the next; in the last one it "
 	"sends the form), tick a checkbox, choose from a list, or press a "
 	"button. A text area opens in $EDITOR (vi).</p>"
@@ -1045,6 +1337,8 @@ static const char help_html[] =
 	"geometry = 120x40+0+0  xmanx: the window's columns, rows (and place;\n"
 	"                       or: xmanx -geometry 120x40 URL)\n"
 	"images = off           xmanx: no pictures, only their alt text\n"
+	"downloads = DIR        where d and s save files (~/Downloads, or\n"
+	"                       ~/.manx/downloads)\n"
 	"image_kb = 8192        xmanx: pictures the X server holds at once; the\n"
 	"                       farthest off the screen go first (0: all)\n"
 	"stylesheets = off      ignore pages' &lt;style&gt; (what they hide shows)\n"
@@ -1129,6 +1423,8 @@ static void doc_reset(void)
 	g_bytes = 0;
 	g_top = 0;
 	g_sel = -1;
+	g_hover = -1;
+	scr_pointer(0);
 	g_sel_shown = scr_pixels() == NULL;
 	g_info[0] = '\0';
 }
@@ -1467,6 +1763,12 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 		update_page(url);
 		return 0;
 	}
+	if (strcmp(url, "about:history") == 0) {
+		history_page(url);
+		return 0;
+	}
+	if (strncmp(url, "view-source:", 12) == 0)
+		return source_page(url + 12, url);
 	/* the first https page of a run without the trust store or the seed
 	 * offers to make them */
 	if (strncmp(url, "https:", 6) == 0)
@@ -1507,6 +1809,8 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 	g_last_draw = os_msec();
 	g_status = 0;
 	h_cc[0] = h_expires[0] = h_date[0] = h_etag[0] = h_lastmod[0] = '\0';
+	h_cdisp[0] = '\0';
+	memset(&g_dl, 0, sizeof g_dl);
 	memset(&cb, 0, sizeof cb);
 	cb.status = on_status;
 	cb.head = on_head;
@@ -1527,9 +1831,33 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 	}
 	cache_finish(rc == 0 && !g_aborted && !g_unsupported,
 		res.url[0] ? res.url : url);
+	if (g_dl.f || g_dl.bytes || g_dl.stopped) {
+		/* a file, saved: the page that was here comes back, with
+		 * the word on the file (1: no history entry) */
+		char said[sizeof g_msg];
+
+		dl_finish(rc == 0 && !g_dl.stopped && !g_dl.failed, res.error);
+		snprintf(said, sizeof said, "%s", g_msg);
+		if (g_hpos >= 0) {
+			struct hist *h = &g_hist[g_hpos];
+
+			reload_entry(h, L_HISTORY);
+			scroll_to(h->top);
+			if (link_visible(h->sel))
+				g_sel = h->sel;
+		} else
+			load("about:start", NULL, L_NORMAL, NULL);
+		snprintf(g_msg, sizeof g_msg, "%s", said);
+		g_msg_sticky = 1;
+		return 1;
+	}
 	if (g_unsupported) {
 		static char why[300];
 
+		if (image_type(g_ctype) && g_status < 400) {
+			image_page(res.url[0] ? res.url : url);
+			return 0;
+		}
 		snprintf(why, sizeof why, "It is %s, which Manx can't show yet.",
 			g_ctype);
 		error_page(res.url[0] ? res.url : url, why);
@@ -1577,28 +1905,31 @@ static void hist_save_pos(void)
 	}
 }
 
+static void hist_free(struct hist *h)
+{
+	xfree(h->url);
+	xfree(h->title);
+	xfree(h->post_body);
+	xfree(h->post_key);
+	xfree(h->frames);
+}
+
 static void hist_push(const char *url)
 {
 	int i;
 
 	/* forward history is dropped when a new page is visited */
-	for (i = g_hpos + 1; i < g_nhist; i++) {
-		xfree(g_hist[i].url);
-		xfree(g_hist[i].post_body);
-		xfree(g_hist[i].post_key);
-		xfree(g_hist[i].frames);
-	}
+	for (i = g_hpos + 1; i < g_nhist; i++)
+		hist_free(&g_hist[i]);
 	g_nhist = g_hpos + 1;
 	if (g_nhist == HIST_MAX) {
-		xfree(g_hist[0].url);
-		xfree(g_hist[0].post_body);
-		xfree(g_hist[0].post_key);
-		xfree(g_hist[0].frames);
+		hist_free(&g_hist[0]);
 		memmove(g_hist, g_hist + 1, (HIST_MAX - 1) * sizeof g_hist[0]);
 		g_nhist--;
 	}
 	memset(&g_hist[g_nhist], 0, sizeof g_hist[0]);
 	g_hist[g_nhist].url = xstrdup(url);
+	g_hist[g_nhist].title = xstrdup(g_have_page ? doc_title(&g_doc) : "");
 	g_hist[g_nhist].frames = g_frames ? xstrdup(g_frames) : NULL;
 	g_hist[g_nhist].sel = -1;
 	g_hpos = g_nhist++;
@@ -1608,7 +1939,8 @@ static void hist_push(const char *url)
 static void visit(const char *url)
 {
 	hist_save_pos();
-	load(url, NULL, L_NORMAL, NULL);
+	if (load(url, NULL, L_NORMAL, NULL) == 1)
+		return;			/* (a file, saved: the page stays) */
 	hist_push(g_url);
 }
 
@@ -1618,15 +1950,18 @@ static void visit_frame(const char *name, const char *url)
 {
 	char *chosen = frames_choose(g_frames, name, url);
 	static char page[URL_MAX];
+	int rc;
 
 	if (chosen == NULL)
 		return;
 	snprintf(page, sizeof page, "%.*s", (int)strcspn(g_url, "#"), g_url);
 	hist_save_pos();
 	g_fchosen = chosen;
-	load(page, NULL, L_NORMAL, NULL);
+	rc = load(page, NULL, L_NORMAL, NULL);
 	g_fchosen = NULL;
 	xfree(chosen);
+	if (rc == 1)
+		return;
 	hist_push(g_url);
 }
 
@@ -1649,7 +1984,10 @@ static void visit_post(const char *url, char *body, size_t len,
 	o.body_type = type;
 	o.referer = ref;
 	hist_save_pos();
-	load(url, &o, L_NORMAL, key);
+	if (load(url, &o, L_NORMAL, key) == 1) {
+		xfree(body);		/* (the answer was a file, saved) */
+		return;
+	}
 	hist_push(g_url);
 	g_hist[g_hpos].post_key = xstrdup(key);
 	g_hist[g_hpos].post_body = body;	/* the history keeps it */
@@ -1865,12 +2203,10 @@ static void do_refresh(void)
 		return;
 	}
 	h = &g_hist[g_hpos];
-	xfree(h->url);
-	xfree(h->post_body);
-	xfree(h->post_key);
-	xfree(h->frames);
+	hist_free(h);
 	memset(h, 0, sizeof *h);
 	h->url = xstrdup(g_url);
+	h->title = xstrdup(g_have_page ? doc_title(&g_doc) : "");
 	h->frames = g_frames ? xstrdup(g_frames) : NULL;
 	h->sel = -1;
 }
@@ -2314,11 +2650,30 @@ static void field_action(nodeid node)
 	}
 }
 
+/* link k's URL, resolved, in buf: 0, or -1 (not a link, or unusable) */
+static int link_url(long k, char *buf, size_t n)
+{
+	const struct llink *l;
+	const char *h;
+	static struct url u;
+
+	if (k < 0 || (unsigned long)k >= g_page.nlinks)
+		return -1;
+	l = &g_page.links[k];
+	if (l->kind != LK_HREF)
+		return -1;
+	h = doc_attr(&g_doc, l->node, g_doc.nodes[l->node].tag == TAG_FRAME ?
+		ATTR_SRC : ATTR_HREF);
+	if (h == NULL || url_resolve(&g_base, h, &u) != URL_OK
+		|| url_format(&u, buf, n, 1) != URL_OK)
+		return -1;
+	return 0;
+}
+
 static void follow(void)
 {
 	const struct llink *k;
 	const char *h;
-	static struct url u;
 	static char buf[URL_MAX];
 
 	if (!link_visible(g_sel)) {
@@ -2330,10 +2685,7 @@ static void follow(void)
 		field_action(k->node);
 		return;
 	}
-	h = doc_attr(&g_doc, k->node, g_doc.nodes[k->node].tag == TAG_FRAME ?
-		ATTR_SRC : ATTR_HREF);
-	if (h == NULL || url_resolve(&g_base, h, &u) != URL_OK
-		|| url_format(&u, buf, sizeof buf, 1) != URL_OK) {
+	if (link_url(g_sel, buf, sizeof buf) < 0) {
 		message("That link's URL is not usable.", NULL);
 		return;
 	}
@@ -2760,6 +3112,14 @@ static int prompt_mask(const char *label, char *buf, size_t n, int flags)
 		}
 		scr_flush(0);
 		k = scr_getkey(-1);
+		switch (k) {
+		case K_HOVER: case K_MOUSE2:	/* (the pointer: nothing here) */
+			continue;
+		case K_FIND: k = 6; break;	/* a window's chords, as the
+		case K_BOOKMARK: k = 4; break;	 * editing keys they are here */
+		case K_SOURCE: k = 21; break;
+		case K_HISTORY: k = 8; break;
+		}
 		/* a selection: typing, pasting or deleting replaces it; any
 		 * other key lets it go */
 		if (sa < sb && k >= 0) {
@@ -2967,6 +3327,265 @@ static void typed(const char *in, char *out, size_t n)
 		}
 		*o = '\0';
 	}
+}
+
+/* --- the pointer, new windows, saving, the source, the history ----------- */
+
+/* the pointer has moved (K_HOVER): the link under it, shown in the
+ * status line, and the pointer a hand over it */
+static void hover_moved(void)
+{
+	long k = -1;
+
+	if (scr_mouse_x >= 0 && g_have_page)
+		k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+			: link_at(scr_mouse_row, scr_mouse_col);
+	if (k == g_hover)
+		return;
+	g_hover = k;
+	scr_pointer(k >= 0);
+}
+
+/* link k in a new window: xmanx again, with its URL (w, the middle
+ * button, Shift and a click) */
+static void link_new_window(long k)
+{
+	static char buf[URL_MAX];
+	const char *prog;
+
+	if (k < 0 || (unsigned long)k >= g_page.nlinks
+		|| g_page.links[k].kind != LK_HREF) {
+		message("No link selected (w opens the link in a new window).", NULL);
+		return;
+	}
+	if (link_url(k, buf, sizeof buf) < 0) {
+		message("That link's URL is not usable.", NULL);
+		return;
+	}
+	if (scr_metrics() == NULL) {
+		message("New windows are xmanx's.", NULL);
+		return;
+	}
+	prog = update_self();
+	if (prog == NULL || !prog[0])
+		prog = "xmanx";
+	if (os_spawn(prog, buf) < 0)
+		message("Can't start another xmanx.", NULL);
+	else
+		message("In a new window: %.200s", buf);
+}
+
+/* the middle button, or Shift and a click: the link there in a new window */
+static void click2(void)
+{
+	long k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+		: link_at(scr_mouse_row, scr_mouse_col);
+
+	if (k >= 0)
+		link_new_window(k);
+}
+
+/* save what url sends as a file, whatever it is (the page stays) */
+static void download(const char *url)
+{
+	static struct fetch_result res;
+	struct fetch_cb cb;
+	int rc;
+
+	if (strncmp(url, "about:", 6) == 0 || strncmp(url, "view-source:", 12) == 0) {
+		message("That is Manx's own page.", NULL);
+		return;
+	}
+	memset(&g_dl, 0, sizeof g_dl);
+	h_cdisp[0] = '\0';
+	memset(&cb, 0, sizeof cb);
+	cb.status = on_status;
+	cb.header = on_header;
+	cb.head = dl_head;
+	cb.body = dl_body;
+	cb.reset = dl_reset;
+	message("Fetching %.250s", url);
+	draw(0);
+	rc = fetch(url, "GET", &cb, &res);
+	dl_finish(rc == 0 && !g_dl.stopped && !g_dl.failed, res.error);
+	memset(&g_dl, 0, sizeof g_dl);
+}
+
+/* d: the selected link's file */
+static void download_link(void)
+{
+	static char buf[URL_MAX];
+
+	if (!link_visible(g_sel) || g_page.links[g_sel].kind != LK_HREF) {
+		message("No link selected (d saves a link's file; s saves this page).",
+			NULL);
+		return;
+	}
+	if (link_url(g_sel, buf, sizeof buf) < 0) {
+		message("That link's URL is not usable.", NULL);
+		return;
+	}
+	download(buf);
+}
+
+/* s: the page's source as a file, from the cache when it is there */
+static void save_page(void)
+{
+	static struct cache_meta m;
+
+	if (strncmp(g_url, "about:", 6) == 0 || strncmp(g_url, "view-source:", 12) == 0) {
+		message("This page is Manx's own.", NULL);
+		return;
+	}
+	if (g_ckey[0] && cache_lookup(g_ckey, &m)) {
+		memset(&g_dl, 0, sizeof g_dl);
+		if (dl_open(g_url, m.type, "") < 0)
+			return;
+		g_dl.shown = os_msec() + 100000UL;	/* (no progress: it's quick) */
+		dl_finish(cache_read(g_ckey, &m, dl_body, NULL) == 0, NULL);
+		memset(&g_dl, 0, sizeof g_dl);
+		return;
+	}
+	download(g_url);
+}
+
+/* \: the page's source, as a page of text (view-source:URL) */
+static void view_source(void)
+{
+	static char buf[URL_MAX + 16];
+
+	if (strncmp(g_url, "about:", 6) == 0 || strncmp(g_url, "view-source:", 12) == 0) {
+		message("This page is Manx's own.", NULL);
+		return;
+	}
+	snprintf(buf, sizeof buf, "view-source:%.*s", (int)strcspn(g_url, "#"), g_url);
+	go_url(buf);
+}
+
+/* the source collected for view-source: */
+#define SRC_MAX		(512UL * 1024)
+struct srcbuf {
+	unsigned char *d;
+	size_t n, cap;
+	int trunc;
+	char charset[32];
+};
+
+static int src_body(void *ctx, const unsigned char *d, size_t n)
+{
+	struct srcbuf *b = ctx;
+
+	if (b->n + n > SRC_MAX) {
+		n = SRC_MAX - b->n;
+		b->trunc = 1;
+	}
+	if (b->n + n > b->cap) {
+		b->cap = b->cap ? b->cap * 2 : 16384;
+		while (b->cap < b->n + n)
+			b->cap *= 2;
+		b->d = xrealloc(b->d, b->cap);
+	}
+	memcpy(b->d + b->n, d, n);
+	b->n += n;
+	return b->trunc || stop_asked() ? -1 : 0;
+}
+
+static void src_head(void *ctx, int status, const char *ctype,
+	const char *charset, const char *url)
+{
+	struct srcbuf *b = ctx;
+
+	(void)status;
+	(void)ctype;
+	(void)url;
+	snprintf(b->charset, sizeof b->charset, "%s", charset ? charset : "");
+}
+
+/* the source of target, as text, under url (view-source:target): from
+ * the cache, else fetched. 0, or -1 with an error page. */
+static int source_page(const char *target, const char *url)
+{
+	static struct cache_meta m;
+	static struct fetch_result res;
+	struct srcbuf b;
+	struct fetch_cb cb;
+	const char *key = g_ckey[0] && strcmp(target, g_url) == 0 ? g_ckey : target;
+	static const char note[] = "\n[Manx shows the first 512 KB of the source.]\n";
+
+	memset(&b, 0, sizeof b);
+	if (cache_lookup(key, &m)) {
+		cache_read(key, &m, src_body, &b);
+		snprintf(b.charset, sizeof b.charset, "%s", m.charset);
+	}
+	if (b.n == 0) {
+		memset(&cb, 0, sizeof cb);
+		cb.ctx = &b;
+		cb.status = on_status;
+		cb.head = src_head;
+		cb.body = src_body;
+		message("Loading %.250s", target);
+		draw(0);
+		if (fetch(target, "GET", &cb, &res) < 0 && b.n == 0) {
+			error_page(url, res.error);
+			xfree(b.d);
+			return -1;
+		}
+	}
+	if (b.trunc)
+		src_body(&b, (const unsigned char *)note, sizeof note - 1);
+	load_text(b.d ? b.d : (const unsigned char *)"", b.n, url,
+		b.charset[0] ? b.charset : "utf-8", 1);
+	xfree(b.d);
+	return 0;
+}
+
+/* about:history: the pages of this run, the latest first */
+static void history_page(const char *url)
+{
+	size_t n = 400, o = 0;
+	char *html, *eu, *et;
+	int i;
+
+	for (i = 0; i < g_nhist; i++)
+		n += 6 * (strlen(g_hist[i].url) + (g_hist[i].title ?
+			strlen(g_hist[i].title) : 0)) + 120;
+	html = xmalloc(n);
+	eu = xmalloc(6 * URL_MAX + 8);
+	et = xmalloc(6 * URL_MAX + 8);
+	o += (size_t)sprintf(html + o, "<title>History</title><h1>History</h1>"
+		"<p>The pages of this run, the latest first.</p><ol>");
+	for (i = g_nhist - 1; i >= 0; i--) {
+		const struct hist *h = &g_hist[i];
+		const char *t = h->title && h->title[0] ? h->title : h->url;
+
+		html_escape(h->url, eu, 6 * URL_MAX + 8);
+		html_escape(t, et, 6 * URL_MAX + 8);
+		o += (size_t)sprintf(html + o, "<li><a href=\"%s\">%s</a>%s<br>"
+			"<small>%s</small></li>", eu, et,
+			i == g_hpos ? " (this page)" : "", eu);
+	}
+	sprintf(html + o, "</ol>");
+	load_string(html, url);
+	xfree(et);
+	xfree(eu);
+	xfree(html);
+}
+
+/* a picture that was asked for by itself: a page with it on */
+static void image_page(const char *url)
+{
+	static char html[URL_MAX * 2 + 400], eu[URL_MAX + 200], en[400];
+	char name[160];
+	const char *b = strrchr(url, '/');
+
+	snprintf(name, sizeof name, "%.*s", (int)strcspn(b && b[1] ? b + 1 : url,
+		"?#"), b && b[1] ? b + 1 : url);
+	html_escape(url, eu, sizeof eu);
+	html_escape(name, en, sizeof en);
+	snprintf(html, sizeof html, "<title>%s</title><p><img src=\"%s\" "
+		"alt=\"%s\"></p>", en, eu, en);
+	load_string(html, url);
+	g_msg[0] = '\0';		/* (not the fetch's last word) */
 }
 
 /* --- bookmarks ------------------------------------------------------- */
@@ -3211,6 +3830,12 @@ static int img_poll(void *ctx, int shown)
 
 	(void)ctx;
 	while ((k = scr_getkey(0)) >= 0) {
+		if (k == K_HOVER) {
+			hover_moved();
+			draw_status();
+			scr_flush(0);
+			continue;
+		}
 		if (view_key(k)) {
 			draw(0);
 			g_img_framed = 1;
@@ -3379,6 +4004,7 @@ int main(int argc, char **argv)
 	scr_geometry = geometry ? geometry : config_str("geometry", NULL);
 	scr_proportional = config_bool("proportional", 1);
 	g_images = config_bool("images", 1);
+	g_downloads = config_str("downloads", NULL);
 	/* (what a long page's pictures may take in the X server; a 16 MB
 	 * server holds the default twice over) */
 	pimg_limit((unsigned long)config_long("image_kb", 8192) * 1024UL);
@@ -3461,6 +4087,13 @@ int main(int argc, char **argv)
 			}
 		} else
 			k = next_key(refresh_left());	/* (-1: no refresh, wait) */
+		/* the pointer moving: the link under it, no key */
+		while (k == K_HOVER) {
+			hover_moved();
+			draw_status();
+			scr_flush(0);
+			k = next_key(refresh_left());
+		}
 		if (!g_msg_sticky)
 			g_msg[0] = '\0';
 		g_msg_sticky = 0;
@@ -3482,18 +4115,21 @@ int main(int argc, char **argv)
 		case K_MOUSE:
 			click(scr_mouse_row, scr_mouse_col);
 			break;
+		case K_MOUSE2:
+			click2();
+			break;
 		case K_RIGHT: case '\r':
 			follow();
 			break;
-		case K_LEFT: case 'u': case 8: case 127:
+		case K_LEFT: case 'u': case 8: case 127: case K_BACK:
 			back();
 			break;
-		case 'f':
+		case 'f': case K_FORWARD:
 			forward();
 			break;
-		case 'g': case 'G':
+		case 'g': case 'G': case K_URL:
 			in[0] = '\0';
-			if (k == 'G')
+			if (k != 'g')
 				snprintf(in, sizeof in, "%s", g_url);
 			if (prompt_mask("URL or search: ", in, sizeof in, PM_URL)
 				&& in[0]) {
@@ -3501,19 +4137,19 @@ int main(int argc, char **argv)
 				go_url(go);
 			}
 			break;
-		case '/':
+		case '/': case K_FIND:
 			if (prompt("Find: ", g_find, sizeof g_find)) {
 				g_find_line = -1;
 				find(1);
 			}
 			break;
-		case 'n':
+		case 'n': case K_FINDNEXT:
 			find(1);
 			break;
-		case 'N':
+		case 'N': case K_FINDPREV:
 			find(-1);
 			break;
-		case 'r':
+		case 'r': case K_RELOAD:
 			hist_save_pos();
 			{
 				long t = g_top;
@@ -3528,8 +4164,31 @@ int main(int argc, char **argv)
 		case '=':
 			show_info();
 			break;
-		case 'a':
+		case 'a': case K_BOOKMARK:
 			add_bookmark();
+			break;
+		case 'H': case K_HISTORY:
+			go_url("about:history");
+			break;
+		case '\\': case K_SOURCE:
+			view_source();
+			break;
+		case 's': case K_SAVE:
+			save_page();
+			break;
+		case 'd':
+			download_link();
+			break;
+		case 'w':
+			link_new_window(link_visible(g_sel) ? g_sel : -1);
+			break;
+		case K_ZOOMIN: case K_ZOOMOUT: case K_ZOOM0:
+			if (scr_zoom_text(k == K_ZOOMIN ? 1 : k == K_ZOOMOUT ? -1 : 0) == 0) {
+				relayout_same_text();
+				draw(1);
+			} else
+				message(scr_metrics() ? "The text is at the end of its sizes."
+					: "Text sizes are xmanx's (^+, ^-).", NULL);
 			break;
 		case 'F':
 			if (g_feed)

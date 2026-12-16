@@ -39,6 +39,14 @@ const char *os_datadir(void);
 char *os_datapath(char *buf, size_t n, const char *name);
 
 /* Size and modification time of a file: 0, or -1 if it can't be read. */
+/* where downloads go: the user's Downloads directory when there is one,
+ * else one of Manx's own (made); NULL: none */
+const char *os_downloads_dir(void);
+
+/* run prog with one argument, apart from this program (not waited for):
+ * 0, or -1 where it can't (Helios) or fails to start */
+int os_spawn(const char *prog, const char *arg);
+
 int os_file_info(const char *path, long *size, long *mtime);
 
 /* Write a whole file safely: to path.tmp, then renamed over path.

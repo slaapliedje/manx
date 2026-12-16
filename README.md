@@ -214,9 +214,24 @@ PowerShell) `xmanx.exe --version` and `xmanx.exe --update` print there;
 `xmanx` is the same browser in an X11 window, with controls in the OPEN
 LOOK manner of both systems' desktops (Back, Forward, Reload and Stop
 buttons, a URL field, a scrollbar with an elevator) and the mouse: a click
-follows a link, the wheel scrolls, the keys are the same. The page is set
+follows a link, the wheel scrolls, the keys are the same. The pointer
+over a link shows where it goes and becomes a hand; the middle button
+(or Shift and a click) opens the link in a new window, and a mouse's
+back and forward buttons go back and forward. A desktop browser's keys
+work beside Lynx's: F5 or Ctrl-R reloads, Ctrl-L or F6 edits the URL,
+Ctrl-F finds and F3 finds again, Alt-Left and Alt-Right go back and
+forward, Ctrl-D bookmarks, Ctrl-H shows the history, Ctrl-U the source,
+Ctrl-S saves the page, Ctrl-plus and Ctrl-minus change the text's size
+(Ctrl-0 puts it back), Ctrl-Q quits. The page is set
 in the server's Helvetica and Courier (the 75 dpi fonts of X11R5 and
-R6.3), headings bigger, italics italic. On Atari System V
+R6.3), headings bigger, italics italic.
+
+A link to something that isn't a page (a PDF, an archive, a program)
+saves it in your Downloads directory when followed, as does `d` on any
+link and `s` on the page itself; a picture asked for by itself gets a
+page of its own. `\` shows a page's source, `H` the pages of this run.
+
+On Atari System V
 it opens `$DISPLAY` over TCP (`:0` becomes `thishost:0`), because AMIX's
 X11R5 library and ASV's X11R6.3 server have no local transport in common.
 
@@ -235,6 +250,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `cookies` | `off` for none |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048; 0 for none) |
+| `downloads` | where `d`, `s` and followed files go (`~/Downloads` where there is one, else `~/.manx/downloads`; `%USERPROFILE%\Downloads` on Windows) |
 | `cafile` | a PEM bundle to build the roots from |
 | `early_requests` | `off`: send nothing before the certificate is checked |
 | `transputer` | `off`: certificate checks on the 68030 alone, not shared with the ATW800/2's T425 (whose program runs in the T425's own memory, above the card's that a 32-bit desktop shows) |

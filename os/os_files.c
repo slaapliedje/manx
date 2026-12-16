@@ -14,6 +14,9 @@
 int rename(const char *, const char *);
 int unlink(const char *);
 int chmod(const char *, mode_t);
+pid_t fork(void);
+int execlp(const char *, const char *, ...);
+void _exit(int);
 #else
 #include <unistd.h>
 #endif
@@ -28,6 +31,9 @@ int chmod(const char *, mode_t);
 #define mkdir(p, m)	_mkdir(p)
 #elif !defined(MANX_SYSV4) && !defined(MANX_HELIOS)
 #include <sys/utsname.h>
+#endif
+#if !defined(_WIN32) && !defined(MANX_HELIOS)
+#include <sys/wait.h>
 #endif
 
 const char *os_cpu(void)
@@ -124,6 +130,87 @@ char *os_datapath(char *buf, size_t n, const char *name)
 		return NULL;
 	sprintf(buf, "%s/%s", d, name);
 	return buf;
+}
+
+const char *os_downloads_dir(void)
+{
+	static char dir[512];
+	static int done;
+	struct stat st;
+	const char *e;
+
+	if (done)
+		return dir[0] ? dir : NULL;
+	done = 1;
+	/* the user's Downloads, where there is one */
+#ifdef _WIN32
+	e = getenv("USERPROFILE");
+#elif defined(MANX_HELIOS)
+	e = NULL;
+#else
+	e = getenv("HOME");
+#endif
+	if (e && *e && strlen(e) + sizeof "/Downloads" < sizeof dir) {
+		sprintf(dir, "%s/Downloads", e);
+		if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+			return dir;
+	}
+	/* else one of Manx's own */
+	if (os_datapath(dir, sizeof dir, "downloads") == NULL) {
+		dir[0] = '\0';
+		return NULL;
+	}
+	mkdir(dir, 0755);
+	if (stat(dir, &st) < 0 || !S_ISDIR(st.st_mode)) {
+		dir[0] = '\0';
+		return NULL;
+	}
+	return dir;
+}
+
+int os_spawn(const char *prog, const char *arg)
+{
+#ifdef _WIN32
+	STARTUPINFOA si;
+	PROCESS_INFORMATION pi;
+	char cmd[1400];
+
+	if (strlen(prog) + strlen(arg) + 8 > sizeof cmd || strchr(arg, '"'))
+		return -1;
+	strcpy(cmd, "\"");
+	strcat(cmd, prog);
+	strcat(cmd, "\" \"");
+	strcat(cmd, arg);
+	strcat(cmd, "\"");
+	memset(&si, 0, sizeof si);
+	si.cb = sizeof si;
+	if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+		return -1;
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return 0;
+#elif defined(MANX_HELIOS)
+	(void)prog;
+	(void)arg;
+	return -1;
+#else
+	pid_t pid = fork();
+	int st;
+
+	if (pid < 0)
+		return -1;
+	if (pid == 0) {
+		/* a grandchild, so that no one has to wait for it */
+		if (fork() == 0) {
+			execlp(prog, prog, arg, (char *)0);
+			_exit(127);
+		}
+		_exit(0);
+	}
+	while (waitpid(pid, &st, 0) < 0)
+		;
+	return 0;
+#endif
 }
 
 int os_file_info(const char *path, long *size, long *mtime)

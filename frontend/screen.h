@@ -21,7 +21,24 @@ enum {
 	K_SCROLL,		/* the scrollbar: show from line scr_scroll_target */
 	K_FIELD,		/* xmanx: button 1 in the URL field being edited,
 				 * at scr_field_pos; scr_field_clicks 2: double */
-	K_PASTE			/* xmanx: text to insert, scr_paste */
+	K_PASTE,		/* xmanx: text to insert, scr_paste */
+	/* a window's keys a desktop browser has (the letters do the same),
+	 * and its mouse */
+	K_RELOAD,		/* F5, ^R */
+	K_URL,			/* ^L, Alt-D, F6: edit the URL */
+	K_FIND,			/* ^F */
+	K_FINDNEXT, K_FINDPREV,	/* F3, Shift-F3 */
+	K_BACK, K_FORWARD,	/* Alt-Left/Right, the mouse's back and forward */
+	K_BOOKMARK,		/* ^D */
+	K_HISTORY,		/* ^H */
+	K_SOURCE,		/* ^U */
+	K_SAVE,			/* ^S */
+	K_ZOOMIN, K_ZOOMOUT, K_ZOOM0,	/* ^+, ^-, ^0: the text's size */
+	K_HOVER,		/* the pointer moved: it is over the pane at
+				 * scr_mouse_x/y (and row/col), or scr_mouse_x
+				 * is -1: it left */
+	K_MOUSE2		/* the middle button, or Shift and button 1, at
+				 * scr_mouse_row/col: a link in a new window */
 };
 
 /* cell attributes */
@@ -63,6 +80,15 @@ int scr_check_size(void);
 /* xmanx: fill the screen with the window, or (zoomed) put it back as it
  * was. 0, or -1 where there is no window to zoom. */
 int scr_zoom(void);
+
+/* the pointer over the pane: a hand (1) over a link, else the arrow.
+ * Nothing on a terminal. */
+void scr_pointer(int hand);
+
+/* the page's text bigger (dir 1), smaller (-1) or as it was (0): the
+ * metrics change, and the caller lays the page out again. -1 when it
+ * can't (a terminal, the end of the range). */
+int scr_zoom_text(int dir);
 
 /*
  * The page's text colours, 0xRRGGBB, for CA_FG(1..n): each screen shows

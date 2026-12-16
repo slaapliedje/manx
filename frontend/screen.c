@@ -873,6 +873,17 @@ void scr_url_sel(int from, int to)
 }
 
 /* (a terminal is all cells) */
+void scr_pointer(int hand)
+{
+	(void)hand;
+}
+
+int scr_zoom_text(int dir)
+{
+	(void)dir;
+	return -1;
+}
+
 const struct lmetrics *scr_metrics(void)
 {
 	return NULL;

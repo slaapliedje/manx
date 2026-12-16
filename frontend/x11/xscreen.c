@@ -22,6 +22,7 @@
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
+#include <X11/cursorfont.h>
 #include "os.h"
 #include "entropy.h"
 #include "style.h"
@@ -411,7 +412,8 @@ int scr_open(const char *cs_env)
 	wa.background_pixel = px_bg;
 	wa.border_pixel = px_fg;
 	wa.event_mask = KeyPressMask | ButtonPressMask | ButtonReleaseMask
-		| ButtonMotionMask | ExposureMask | StructureNotifyMask;
+		| ButtonMotionMask | PointerMotionMask | LeaveWindowMask
+		| ExposureMask | StructureNotifyMask;
 	wa.colormap = vcmap;
 	win = XCreateWindow(dpy, RootWindow(dpy, scr), gx_at > 0 ? gx_at : 0,
 		gy_at > 0 ? gy_at : 0,
@@ -1061,6 +1063,9 @@ static XFontStruct *find_font(const char *family, int bold, int slant, int px)
 	return NULL;
 }
 
+/* the page's text size, in percent of the look's own (scr_zoom_text) */
+static int zoom_pct = 100;
+
 static XFontStruct *face_font(int attr, int face)
 {
 	int b = (attr & CA_BOLD) != 0, k = face & ~LF_IMAGE & 0xFF, h = face & LF_HMASK;
@@ -1079,6 +1084,7 @@ static XFontStruct *face_font(int attr, int face)
 		int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
 		const char *fam = (face & LF_MONO) ? "courier" : "helvetica";
 
+		px = (px * zoom_pct + 50) / 100;	/* (^+, ^-) */
 		face_tried[b][k] = 1;
 		f = find_font(fam, bold, slant, px);
 		if (f == NULL && slant)
@@ -1192,6 +1198,47 @@ static int m_height(void *ctx, int attr, int face, int *ascent)
 const struct lmetrics *scr_metrics(void)
 {
 	return px_mode ? &metrics : NULL;
+}
+
+int scr_zoom_text(int dir)
+{
+	static const int steps[] = { 50, 67, 80, 90, 100, 110, 125, 150, 175, 200 };
+	int i, b, k, was = zoom_pct;
+
+	if (!px_mode)
+		return -1;
+	for (i = 0; i < (int)(sizeof steps / sizeof steps[0]) && steps[i] != zoom_pct; i++)
+		;
+	if (dir == 0)
+		zoom_pct = 100;
+	else if (i + dir >= 0 && i + dir < (int)(sizeof steps / sizeof steps[0]))
+		zoom_pct = steps[i + dir];
+	if (zoom_pct == was)
+		return -1;
+	/* the looks' fonts go, to be found again at the new size (their
+	 * width tables with them: a new font may get a freed one's
+	 * address) */
+	for (b = 0; b < 2; b++)
+		for (k = 0; k < 256; k++) {
+			XFontStruct *f = faces[b][k];
+
+			if (f && f != font && f != bold) {
+				int b2, k2;
+
+				/* (one font may serve several looks) */
+				for (b2 = 0; b2 < 2; b2++)
+					for (k2 = 0; k2 < 256; k2++)
+						if (faces[b2][k2] == f && (b2 != b || k2 != k))
+							faces[b2][k2] = NULL;
+				XFreeFont(dpy, f);
+			}
+			faces[b][k] = NULL;
+			face_tried[b][k] = 0;
+			facew[b][k] = NULL;
+		}
+	nwtabs = 0;
+	metrics.em = XTextWidth(face_font(0, 0), "0", 1);
+	return 0;
 }
 
 int scr_pane_w(void)
@@ -3040,6 +3087,51 @@ void scr_bell(void)
 
 /* --- input --------------------------------------------------------------- */
 
+/* the pointer at x, y in the window (or gone, -1): K_HOVER when that
+ * is news for the page, else -1 */
+static int hover_at(int x, int y)
+{
+	static int last_x = -2, last_y = -2;
+	int in = x >= gx && y >= gy && x < sb_x
+		&& (y - gy) / ch < scr_rows && (x - gx) / cw < scr_cols;
+
+	if (!in) {
+		x = y = -1;
+		if (last_x == -1)
+			return -1;
+	} else if (x == last_x && y == last_y)
+		return -1;
+	last_x = x;
+	last_y = y;
+	if (!in) {
+		scr_mouse_x = scr_mouse_y = -1;
+		scr_mouse_row = scr_mouse_col = -1;
+		return K_HOVER;
+	}
+	scr_mouse_row = (y - gy) / ch;
+	scr_mouse_col = (x - gx) / cw;
+	scr_mouse_x = x - pane_x() - PANE_IN;
+	scr_mouse_y = y - pane_y();
+	return K_HOVER;
+}
+
+static Cursor hand_cursor;
+static int hand_on;
+
+void scr_pointer(int hand)
+{
+	if (dpy == NULL || hand == hand_on)
+		return;
+	hand_on = hand;
+	if (hand) {
+		if (hand_cursor == None)
+			hand_cursor = XCreateFontCursor(dpy, XC_hand2);
+		XDefineCursor(dpy, win, hand_cursor);
+	} else
+		XUndefineCursor(dpy, win);
+	XFlush(dpy);
+}
+
 static int key_of(XKeyEvent *e)
 {
 	char b[8];
@@ -3076,7 +3168,38 @@ static int key_of(XKeyEvent *e)
 	case XK_Tab:
 		return (e->state & ShiftMask) ? K_BTAB : '\t';
 	case XK_Return: case XK_KP_Enter: return '\r';
+	case XK_F3:
+		return (e->state & ShiftMask) ? K_FINDPREV : K_FINDNEXT;
+	case XK_F5: return K_RELOAD;
+	case XK_F6: return K_URL;
+	case XK_F11: return 'Z';
 	}
+	/* a desktop browser's chords (the field, being edited, gets some
+	 * back as its editing keys: manx.c) */
+	if (e->state & ControlMask)
+		switch (ks) {
+		case XK_r: case XK_R: return K_RELOAD;
+		case XK_l: case XK_L: return K_URL;
+		case XK_f: case XK_F: return K_FIND;
+		case XK_g: case XK_G: return (e->state & ShiftMask) ? K_FINDPREV : K_FINDNEXT;
+		case XK_d: case XK_D: return K_BOOKMARK;
+		case XK_h: case XK_H: return K_HISTORY;
+		case XK_u: case XK_U: return K_SOURCE;
+		case XK_s: case XK_S: return K_SAVE;
+		case XK_q: case XK_Q: return K_CLOSE;
+		case XK_plus: case XK_equal: case XK_KP_Add: return K_ZOOMIN;
+		case XK_minus: case XK_KP_Subtract: return K_ZOOMOUT;
+		case XK_0: case XK_KP_0: return K_ZOOM0;
+#ifdef XK_KP_Insert		/* (R6) */
+		case XK_KP_Insert: return K_ZOOM0;
+#endif
+		}
+	if (e->state & Mod1Mask)
+		switch (ks) {
+		case XK_Left: return K_BACK;
+		case XK_Right: return K_FORWARD;
+		case XK_d: case XK_D: return K_URL;
+		}
 	if (n == 1)
 		return (unsigned char)b[0];
 	return -1;			/* a modifier, or nothing we use */
@@ -3212,16 +3335,32 @@ static int event(void)
 			return K_WHEELUP;
 		if (ev.xbutton.button == Button5)
 			return K_WHEELDN;
+		if (ev.xbutton.button == 8)	/* a mouse's back and forward */
+			return K_BACK;
+		if (ev.xbutton.button == 9)
+			return K_FORWARD;
+		x = ev.xbutton.x;
+		y = ev.xbutton.y;
 		if (ev.xbutton.button == Button2 && editing
-			&& ev.xbutton.y < ctrl_h && ev.xbutton.x >= url_x) {
+			&& y < ctrl_h && x >= url_x) {
 			XConvertSelection(dpy, XA_PRIMARY, XA_STRING, a_paste,
 				win, ev.xbutton.time);
 			return -1;
 		}
+		/* the middle button, or Shift and the first, on the page: a
+		 * link in a new window */
+		if ((ev.xbutton.button == Button2 || (ev.xbutton.button == Button1
+				&& (ev.xbutton.state & ShiftMask)))
+			&& y >= gy && x >= gx && x < sb_x) {
+			scr_mouse_row = (y - gy) / ch;
+			scr_mouse_col = (x - gx) / cw;
+			scr_mouse_x = x - pane_x() - PANE_IN;
+			scr_mouse_y = y - pane_y();
+			return scr_mouse_row < scr_rows && scr_mouse_col < scr_cols
+				? K_MOUSE2 : -1;
+		}
 		if (ev.xbutton.button != Button1)
 			return -1;
-		x = ev.xbutton.x;
-		y = ev.xbutton.y;
 		if (y < ctrl_h) {
 			/* a button acts when it is let go over it */
 			if ((b = button_at(x, y)) >= 0 && buttons[b].on) {
@@ -3276,13 +3415,18 @@ static int event(void)
 		}
 		return -1;
 	case MotionNotify:
-		if (!dragging)
-			return -1;
 		/* only where the pointer is now */
 		while (XCheckTypedWindowEvent(dpy, win, MotionNotify, &ev))
 			;
-		scr_scroll_target = drag_target(ev.xmotion.y);
-		return scr_scroll_target != sc_top ? K_SCROLL : -1;
+		if (dragging) {
+			scr_scroll_target = drag_target(ev.xmotion.y);
+			return scr_scroll_target != sc_top ? K_SCROLL : -1;
+		}
+		if (ev.xmotion.state & (Button1Mask | Button2Mask | Button3Mask))
+			return -1;
+		return hover_at(ev.xmotion.x, ev.xmotion.y);
+	case LeaveNotify:
+		return hover_at(-1, -1);
 	case Expose:
 		expose_add(&ev.xexpose);
 		if (ev.xexpose.count == 0) {

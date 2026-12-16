@@ -194,6 +194,9 @@ static int font_width(struct wfont *f, const char *s, int n)
 static const wchar_t *sans_face = L"Segoe UI";
 static const wchar_t *mono_face = L"Consolas";	/* (or the cells' face) */
 
+/* the page's text size, in percent of the look's own (scr_zoom_text) */
+static int zoom_pct = 100;
+
 static struct wfont *face_font(int attr, int face)
 {
 	int b = (attr & CA_BOLD) != 0, k = face & ~LF_IMAGE & 0xFF, h = face & LF_HMASK;
@@ -207,7 +210,7 @@ static struct wfont *face_font(int attr, int face)
 		int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
 
 		faces[b][k] = get_font(face & LF_MONO ? mono_face : sans_face,
-			scale(px), b, (face & LF_ITALIC) != 0);
+			(scale(px) * zoom_pct + 50) / 100, b, (face & LF_ITALIC) != 0);
 		if (faces[b][k] == NULL)
 			faces[b][k] = cellf;
 	}
@@ -881,6 +884,28 @@ static int nrdraws, rdraws_cap;
 const struct lmetrics *scr_metrics(void)
 {
 	return px_mode ? &metrics : NULL;
+}
+
+int scr_zoom_text(int dir)
+{
+	static const int steps[] = { 50, 67, 80, 90, 100, 110, 125, 150, 175, 200 };
+	int i, was = zoom_pct;
+
+	if (!px_mode)
+		return -1;
+	for (i = 0; i < (int)(sizeof steps / sizeof steps[0]) && steps[i] != zoom_pct; i++)
+		;
+	if (dir == 0)
+		zoom_pct = 100;
+	else if (i + dir >= 0 && i + dir < (int)(sizeof steps / sizeof steps[0]))
+		zoom_pct = steps[i + dir];
+	if (zoom_pct == was)
+		return -1;
+	/* the looks find their fonts again at the new size (the fonts made
+	 * so far stay in the cache, for a size come back to) */
+	memset(faces, 0, sizeof faces);
+	metrics.em = font_width(face_font(0, 0), "0", 1);
+	return 0;
 }
 
 int scr_pane_w(void)
@@ -1921,27 +1946,62 @@ void scr_resume(void)
 static int wheel_acc;
 static wchar_t hi_surrogate;
 
-static void on_key(WPARAM vk)
-{
-	int k = -1;
+static int eat_char;		/* a chord was taken: its WM_CHAR isn't */
 
-	switch (vk) {
-	case VK_UP: k = K_UP; break;
-	case VK_DOWN: k = K_DOWN; break;
-	case VK_LEFT: k = K_LEFT; break;
-	case VK_RIGHT: k = K_RIGHT; break;
-	case VK_PRIOR: k = K_PGUP; break;
-	case VK_NEXT: k = K_PGDN; break;
-	case VK_HOME: k = K_HOME; break;
-	case VK_END: k = K_END; break;
-	case VK_DELETE: k = K_DEL; break;
-	case VK_INSERT: k = K_INS; break;
-	case VK_F1: k = K_F1; break;
+/* a key down (alt: with Alt, from WM_SYSKEYDOWN): the keys that aren't
+ * characters, and a desktop browser's chords. Returns 1 when taken. */
+static int on_key(WPARAM vk, int alt)
+{
+	int k = -1, ctrl = GetKeyState(VK_CONTROL) < 0,
+		shift = GetKeyState(VK_SHIFT) < 0;
+
+	if (alt) {
+		switch (vk) {
+		case VK_LEFT: k = K_BACK; break;
+		case VK_RIGHT: k = K_FORWARD; break;
+		case 'D': k = K_URL; break;
+		}
+	} else if (ctrl) {
+		switch (vk) {
+		case 'R': k = K_RELOAD; break;
+		case 'L': k = K_URL; break;
+		case 'F': k = K_FIND; break;
+		case 'G': k = shift ? K_FINDPREV : K_FINDNEXT; break;
+		case 'D': k = K_BOOKMARK; break;
+		case 'H': k = K_HISTORY; break;
+		case 'U': k = K_SOURCE; break;
+		case 'S': k = K_SAVE; break;
+		case 'Q': k = K_CLOSE; break;
+		case VK_OEM_PLUS: case VK_ADD: k = K_ZOOMIN; break;
+		case VK_OEM_MINUS: case VK_SUBTRACT: k = K_ZOOMOUT; break;
+		case '0': case VK_NUMPAD0: k = K_ZOOM0; break;
+		}
+		if (k >= 0)
+			eat_char = 1;	/* (the control character it also makes) */
 	}
-	if (k >= 0) {
-		entropy_event();
-		push_key(k);
-	}
+	if (k < 0)
+		switch (vk) {
+		case VK_UP: k = K_UP; break;
+		case VK_DOWN: k = K_DOWN; break;
+		case VK_LEFT: k = K_LEFT; break;
+		case VK_RIGHT: k = K_RIGHT; break;
+		case VK_PRIOR: k = K_PGUP; break;
+		case VK_NEXT: k = K_PGDN; break;
+		case VK_HOME: k = K_HOME; break;
+		case VK_END: k = K_END; break;
+		case VK_DELETE: k = K_DEL; break;
+		case VK_INSERT: k = K_INS; break;
+		case VK_F1: k = K_F1; break;
+		case VK_F3: k = shift ? K_FINDPREV : K_FINDNEXT; break;
+		case VK_F5: k = K_RELOAD; break;
+		case VK_F6: k = K_URL; break;
+		case VK_F11: k = 'Z'; break;
+		}
+	if (k < 0)
+		return 0;
+	entropy_event();
+	push_key(k);
+	return 1;
 }
 
 static void on_char(wchar_t wc)
@@ -1949,6 +2009,11 @@ static void on_char(wchar_t wc)
 	unsigned long cp;
 
 	entropy_event();
+	if (eat_char) {
+		eat_char = 0;
+		if (wc < 32)
+			return;
+	}
 	if (wc >= 0xD800 && wc < 0xDC00) {
 		hi_surrogate = wc;
 		return;
@@ -2007,6 +2072,53 @@ static void on_vscroll(WPARAM wp)
 		scr_scroll_target = t;
 		push_key(K_SCROLL);
 	}
+}
+
+/* x, y in the window: on the page's pane? Then scr_mouse_* say where. */
+static int pane_point(int x, int y)
+{
+	if (y < gy || x < gx)
+		return 0;
+	scr_mouse_row = (y - gy) / ch;
+	scr_mouse_col = (x - gx) / cw;
+	scr_mouse_x = x - pane_x() - PANE_IN;
+	scr_mouse_y = y - pane_y();
+	return scr_mouse_row < scr_rows && scr_mouse_col < scr_cols;
+}
+
+static int tracking;		/* WM_MOUSELEAVE asked for */
+static int hand_on;		/* scr_pointer: a hand over the pane */
+
+/* the pointer at x, y (or gone: -1): K_HOVER queued when that is news
+ * for the page (one at a time: a move's events melt into the last) */
+static void hover_at(int x, int y)
+{
+	static int last_x = -2, last_y = -2;
+	int in = x >= 0 && pane_point(x, y);
+
+	if (!in) {
+		x = y = -1;
+		if (last_x == -1)
+			return;
+		scr_mouse_x = scr_mouse_y = -1;
+		scr_mouse_row = scr_mouse_col = -1;
+	} else if (x == last_x && y == last_y)
+		return;
+	last_x = x;
+	last_y = y;
+	if (kq_n && keyq[(kq_head + kq_n - 1) % (int)(sizeof keyq / sizeof keyq[0])]
+			== K_HOVER)
+		return;		/* (the one waiting reads the new place) */
+	push_key(K_HOVER);
+}
+
+void scr_pointer(int hand)
+{
+	if (hand == hand_on)
+		return;
+	hand_on = hand;
+	if (hwnd)
+		SendMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 }
 
 static void on_button(int x, int y)
@@ -2091,20 +2203,65 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	case WM_KEYDOWN:
-		on_key(wp);
+		on_key(wp, 0);
+		break;
+	case WM_SYSKEYDOWN:
+		if (on_key(wp, 1))
+			return 0;
 		break;
 	case WM_CHAR:
 		on_char((wchar_t)wp);
 		return 0;
 	case WM_LBUTTONDOWN:
+		if (GetKeyState(VK_SHIFT) < 0 && GET_Y_LPARAM(lp) >= gy) {
+			if (pane_point(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)))
+				push_key(K_MOUSE2);
+			return 0;
+		}
 		on_button(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
 		return 0;
 	case WM_MBUTTONDOWN:
-		/* a middle click in the field pastes, as under X */
+		/* a middle click in the field pastes, as under X; on the
+		 * page it opens a link in a new window */
 		if (editing && GET_Y_LPARAM(lp) < ctrl_h && GET_X_LPARAM(lp) >= url_x
 			&& clipboard_get())
 			push_key(K_PASTE);
+		else if (pane_point(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)))
+			push_key(K_MOUSE2);
 		return 0;
+	case WM_XBUTTONDOWN:
+		/* a mouse's back and forward buttons */
+		push_key(GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? K_BACK : K_FORWARD);
+		return TRUE;
+	case WM_MOUSEMOVE:
+		if (!tracking) {
+			TRACKMOUSEEVENT tme;
+
+			tme.cbSize = sizeof tme;
+			tme.dwFlags = TME_LEAVE;
+			tme.hwndTrack = h;
+			tme.dwHoverTime = 0;
+			tracking = TrackMouseEvent(&tme);
+		}
+		if (!(wp & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON)))
+			hover_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+		return 0;
+	case WM_MOUSELEAVE:
+		tracking = 0;
+		hover_at(-1, -1);
+		return 0;
+	case WM_SETCURSOR:
+		if (LOWORD(lp) == HTCLIENT && hand_on) {
+			POINT pt;
+
+			GetCursorPos(&pt);
+			ScreenToClient(h, &pt);
+			if (pane_point(pt.x, pt.y)) {
+				SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_HAND));
+				return TRUE;
+			}
+		}
+		break;
 	case WM_MOUSEWHEEL:
 		entropy_event();
 		wheel_acc += GET_WHEEL_DELTA_WPARAM(wp);
