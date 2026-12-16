@@ -378,3 +378,63 @@ as everywhere); IME composition windows (WM_IME_*: text arrives through
 WM_CHAR, untested with an IME); printing; a file dropped on the window;
 ARM64 (llvm-mingw's aarch64-w64-mingw32 with `MINGW=` should do);
 and a run on Windows 11 itself, which the user can do from the zip.
+
+## 9. JavaScript (the user, 2026-12-16)
+
+The user's direction, after v0.9.1: QuickJS-ng in the Linux, Mac and
+Windows builds; the retro machines get *off-load options* instead of an
+engine of their own, the transputers on the TT030 and the IRIX machines
+named as candidates.
+
+**What the document needs first, engine or not.** html/doc.h is a
+compact, write-once tree: 16-byte nodes, 16-bit ids, text and attributes
+in pools, freed with the page. Scripts need a mutable tree with node
+identity, attribute and text changes, insertion and removal, events,
+timers, fetch, JSON, cookies, location and history, and a relayout after
+a batch of changes. That DOM layer, not the interpreter, is the bulk of
+the work (a few hundred properties and methods for the useful subset:
+querySelector on the selector engine that exists, classList, dataset,
+style, innerHTML through the parser, value on fields, addEventListener,
+setTimeout, XMLHttpRequest and fetch with Promise, JSON, console,
+location, history.pushState, document.cookie, localStorage, URL,
+TextEncoder, atob). Scripts run after the parse, in document order, as
+`defer` would; no document.write.
+
+**Engine.** QuickJS-ng (MIT, C, maintained fork of QuickJS): complete
+modern syntax, which decides it, since nearly all site code is ES2015+
+and Duktape and mujs parse ES5 only. A build option (`JS=1`), on for
+the host, Mac and win32 targets, off for sysv4, no64 and helios. To
+check before anything else: QuickJS-ng on big-endian 32-bit (IRIX n32
+and the 68030 are both big-endian; its NaN-boxing on 32-bit has
+historically assumed little-endian).
+
+**Off-load, not an engine, on the retro machines.** Two kinds:
+
+- *The transputer* (tls/tpoff.c): the ATW800/2's T425 at 40 MHz, 1 MB of
+  the card's memory for the program, INMOS C without 64-bit integers, a
+  byte link through sp1's driver-tlk. It is about the 68030's own speed;
+  what it buys is parallelism, which is why it pays for the certificate
+  arithmetic. It cannot hold QuickJS (64-bit integers, memory) and would
+  not make scripts fast if it could. Not the JavaScript offload.
+- *A machine on the network* (an IRIX box, a Linux box, a Mac): the
+  Opera Mini shape. The server runs manx's own engine with QuickJS-ng,
+  fetches the page, runs its scripts, and sends the retro client the
+  document *after* the scripts, in the compact doc.h form it already
+  lays out and paints in its own fonts; a click or a form goes back and
+  the server runs the handler and sends the changed document. The
+  client keeps its layout, fonts, pictures and keys, so pages look as
+  they do today, and a 68030 does no script work. This reuses the
+  library split of §2 and §3 (the engine behind a fetch/document
+  interface, the front end behind screen.h): the network sits at that
+  seam. Privacy is the user's own machine, not a company's proxy. An
+  Octane's R10000 at 195 MHz runs QuickJS perhaps 20-40x slower than a
+  modern core: ample for a page's handlers, slow for a megabyte bundle.
+  First the engine on the hosts; the remote-document protocol after
+  the library split, when the engine's interface is a fact.
+
+**Order.** (1) QuickJS-ng building in the host build with the
+big-endian check; (2) the mutable document and the DOM subset, measured
+on a dozen progressively-enhanced sites; (3) the remote-document mode
+for the retro clients once §3's library split exists. The DuckDuckGo
+lite and html endpoints, and the feed route (F), remain the no-script
+path and stay the defaults on the retro builds.
