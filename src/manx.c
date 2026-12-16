@@ -2877,19 +2877,51 @@ static int prompt_mask(const char *label, char *buf, size_t n, int flags)
 
 /* a path on this machine as a file: URL in out: 1, or 0 when in isn't
  * one (~ is $HOME; a relative path must exist, being otherwise a host) */
+/* a full path as a file: URL (Windows: file:///C:/dir/file) */
+static void file_url(const char *path, char *out, size_t n)
+{
+#ifdef _WIN32
+	size_t i;
+
+	snprintf(out, n, "file:///%s", path);
+	for (i = 0; out[i]; i++)
+		if (out[i] == '\\')
+			out[i] = '/';
+#else
+	snprintf(out, n, "file://%s", path);
+#endif
+}
+
 static int local_url(const char *in, char *out, size_t n)
 {
 	char cwd[URL_MAX / 2];
 	const char *home;
 	long sz, mt;
 
+#ifdef _WIN32
+	/* C:\dir\file, \dir\file, ~\file, or a file here */
+	if ((in[0] == '~' && (in[1] == '/' || in[1] == '\\' || in[1] == '\0'))
+		&& (home = getenv("USERPROFILE")) != NULL) {
+		snprintf(cwd, sizeof cwd, "%s%s", home, in + 1);
+		file_url(cwd, out, n);
+		return 1;
+	}
+	if (!(((in[0] | 0x20) >= 'a' && (in[0] | 0x20) <= 'z' && in[1] == ':')
+		|| in[0] == '\\' || in[0] == '/' || strncmp(in, "./", 2) == 0
+		|| strncmp(in, ".\\", 2) == 0) && os_file_info(in, &sz, &mt) != 0)
+		return 0;
+	if (_fullpath(cwd, in, sizeof cwd) == NULL)
+		return 0;
+	file_url(cwd, out, n);
+	return 1;
+#else
 	if ((in[0] == '~' && (in[1] == '/' || in[1] == '\0'))
 		&& (home = getenv("HOME")) != NULL) {
 		snprintf(out, n, "file://%s%s", strcmp(home, "/") ? home : "", in + 1);
 		return 1;
 	}
 	if (in[0] == '/') {
-		snprintf(out, n, "file://%s", in);
+		file_url(in, out, n);
 		return 1;
 	}
 	if (strncmp(in, "./", 2) != 0 && os_file_info(in, &sz, &mt) != 0)
@@ -2900,6 +2932,7 @@ static int local_url(const char *in, char *out, size_t n)
 		in += 2;
 	snprintf(out, n, "file://%s/%s", strcmp(cwd, "/") ? cwd : "", in);
 	return 1;
+#endif
 }
 
 /* what was typed at g: a URL, a file, or words to search for */
@@ -2996,7 +3029,7 @@ static void show_bookmarks(void)
 		message("No bookmarks yet (a adds this page).", NULL);
 		return;
 	}
-	snprintf(url, sizeof url, "file://%s", path);
+	file_url(path, url, sizeof url);
 	visit(url);
 }
 
@@ -3317,6 +3350,9 @@ int main(int argc, char **argv)
 	const char *start, *geometry = NULL, *err = NULL;
 	int quit = 0, a = 1;
 
+#ifdef _WIN32
+	os_console_attach();
+#endif
 #ifdef SIGPIPE
 	signal(SIGPIPE, SIG_IGN);
 #endif

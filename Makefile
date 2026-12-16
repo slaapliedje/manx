@@ -208,9 +208,11 @@ $(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(WIN32_OB
 $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(LDLIBS)
 
-$(B)/%.res.o: %.rc
+comma := ,
+$(B)/%.res.o: %.rc VERSION
 	@mkdir -p $(dir $@)
-	$(WINDRES) -I $(dir $<) $< $@
+	$(WINDRES) -I $(dir $<) -DMANX_VERSION_STR='\"$(VERSION)\"' \
+		-DMANX_VERSION_RC=$(subst .,$(comma),$(VERSION)),0 $< $@
 
 # mail: IMAP on a terminal, each message through the page engine
 $(B)/manxmail: $(B)/src/manxmail.o $(FRONT_OBJ) $(HTML_OBJ) $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)

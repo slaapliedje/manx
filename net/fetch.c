@@ -715,6 +715,11 @@ static int file_fetch(const struct url *u, const struct fetch_cb *cb,
 			path[n++] = *p;
 	}
 	path[n] = '\0';
+#ifdef _WIN32
+	/* file:///C:/dir/file: the path is C:/dir/file */
+	if (path[0] == '/' && isalpha((unsigned char)path[1]) && path[2] == ':')
+		memmove(path, path + 1, n--);
+#endif
 #ifndef MANX_HELIOS
 	{
 		struct stat st;

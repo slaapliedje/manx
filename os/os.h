@@ -56,6 +56,9 @@ void os_x509_now(unsigned long *days, unsigned long *seconds);
 /* The roots Windows trusts (its ROOT store), as a PEM bundle roots.pem in
  * the browser's directory (os/win32/roots.c): its path, or NULL. */
 const char *os_root_bundle(void);
+/* A GUI program started from a console prints to that console
+ * (os/win32/console.c); call first thing. */
+void os_console_attach(void);
 #endif
 /* --- memory (os/mem.c, all targets) --- */
 

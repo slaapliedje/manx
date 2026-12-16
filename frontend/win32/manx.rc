@@ -1,0 +1,38 @@
+/* manx.rc - xmanx.exe's resources: its icon, the manifest (themed
+ * controls, per-monitor DPI, UTF-8 as the process's code page), and
+ * the version Explorer shows. MANX_VERSION_STR and MANX_VERSION_RC come
+ * from the Makefile (VERSION). */
+#include <windows.h>
+
+#ifndef MANX_VERSION_STR
+#define MANX_VERSION_STR "0"
+#define MANX_VERSION_RC 0,0,0,0
+#endif
+
+1 ICON "manx.ico"
+1 RT_MANIFEST "manx.manifest"
+
+1 VERSIONINFO
+FILEVERSION MANX_VERSION_RC
+PRODUCTVERSION MANX_VERSION_RC
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Manx web browser"
+      VALUE "FileVersion", MANX_VERSION_STR
+      VALUE "InternalName", "xmanx"
+      VALUE "OriginalFilename", "xmanx.exe"
+      VALUE "ProductName", "Manx"
+      VALUE "ProductVersion", MANX_VERSION_STR
+      VALUE "LegalCopyright", "GPL-2.0-only; BearSSL MIT"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
