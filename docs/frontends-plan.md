@@ -1,0 +1,380 @@
+# Manx — the browser as a library, native front ends (Phase 8 plan)
+
+Status: plan, not started (written 2026-11-22 against `main` a21cf0d, from
+a reading of the code, target order set the same day; the user asked for this work after asking how tied
+xmanx is to OPEN LOOK).
+
+## 0. What the user wants
+
+One light browser engine that runs on old machines, with a front end that
+feels native wherever it goes: a terminal, an X11 desktop, GTK and Qt
+desktops, Windows, the Mac, an Atari ST/TT/Falcon under GEM, an Amiga, and
+terminals that can show pictures. The point of the retro targets is to put
+rescued 68k and PowerPC machines (e-waste finds) back on the web. The
+browser stays what PLAN.md §1 made it: C89, single-threaded, no signals,
+a few MB, statically linked where the system needs it.
+
+The user again, 2026-11-28, as 0.9.0 went out: "Eventually we want a modern
+build with different toolkits too." So the GTK, Qt, Windows and Mac front
+ends stay in this plan beside the retro targets; Step 4 (GTK first) stands.
+
+## 1. Where the code stands
+
+**The engine is already screen-free.** `net/`, `tls/`, `html/`, `style/`,
+`layout/`, `image/`, `text/` and `os/` (about 25,000 lines) never name a
+screen. Nothing outside `frontend/` includes an X header or names an X type.
+
+**The front-end contract is `frontend/screen.h`.** It is a screen of
+character cells with two implementations and one extension:
+
+| Part | Calls | Who implements it |
+|---|---|---|
+| cells | `scr_put`, `scr_fill`, `scr_cursor`, `scr_flush`, `scr_getkey`, `scr_rows`/`scr_cols`, `scr_palette`, `scr_erase` | `frontend/screen.c` (terminfo, 981 lines) and `frontend/x11/xscreen.c` |
+| pane (proportional fonts, pixels) | `scr_metrics` → `struct lmetrics` (layout.h: `width`, `height`, `image` callbacks, `em`, `view_h`), `scr_text`, `scr_rect`, `scr_side`, `scr_tile`, `scr_pixels`, `scr_image_new/row/draw/free/alpha/bytes/size`, `scr_pane_w/h` | `xscreen.c` only; a terminal returns NULL from `scr_metrics` |
+| window controls | `scr_url`, `scr_scroll`, `scr_state`, `scr_url_edit`, `scr_url_sel`, `scr_title`, `scr_zoom` | `xscreen.c`; no-ops on a terminal |
+
+The layout engine measures text only through `struct lmetrics`, so any
+toolkit's fonts work: the layout asks for widths, heights and image sizes
+and never sees a font. The pane primitives (text at x, y with an ascent;
+filled rectangles; border sides; tiled pictures; images delivered a row at
+a time in the pixel format the screen asks for) are what every drawing API
+has. The text arrives in the character set the screen declares
+(`enum term_cs`: ASCII, Latin-1, UTF-8); X core fonts are 8-bit, so xmanx
+is Latin-1, and a GTK or Qt front end would declare UTF-8.
+
+**xmanx and OPEN LOOK.** `xscreen.c` (3,356 lines) is raw Xlib held to
+X11R5, with no toolkit (OLIT is AMIX's only, XView too big), and draws the
+Back, Forward, Reload and Stop buttons, the URL field and the elevator
+scrollbar itself in the OPEN LOOK manner, because ASV's olvwm and AMIX's
+olwm are what those desktops look like. That is native there and stays.
+
+**What is not a back end yet: `src/manx.c` (3,527 lines).** It is the
+browser's state machine and its user interface in one file. The main loop
+pulls keys with `scr_getkey` and dispatches 43 key cases. It draws its own
+chrome in cells: the title row, the status row (`draw_status`), a popup
+list (`menu`), line prompts (`prompt`, `prompt_mask`), form-field editing
+(`edit_text`, `edit_area`), `find`, bookmarks (`add_bookmark`,
+`show_bookmarks`) and `show_info`. The X controls work by pretending to be
+keys: Back sends `u`, Forward `f`, Reload `r`, Stop `z`, the URL field `G`,
+the scrollbar `K_SCROLL`, a click in the field `K_FIELD`, a paste
+`K_PASTE`. A GTK menu or an AES dialog has no cells to draw in, so this is
+the part a native front end cannot reuse.
+
+**Waiting.** The front end owns the loop. A fetch is synchronous
+(`net/fetch.h`: `fetch_ex` with `struct fetch_cb` — `status`, `head`,
+`body`, `header`, `reset`), and the UI runs inside those callbacks
+(`stop_asked`, `img_poll`, `next_key` in manx.c). Every wait is a `poll`
+with a timeout: `frontend/screen.c`, `xscreen.c`, `net/tcp.c`, `net/dns.c`,
+`net/conn.c`, `tls/tls.c`.
+
+**The precedent: the mail library** (5309b1e, 2026-11-13). `mail/manxmail.h`
+has no screen, no keys and no page engine; its calls block and call
+`mail_progress` before each wait, where a front end draws progress and may
+run its own events; the headers need only `<stddef.h>` and are C++-safe;
+the terminal program is 1,090 lines over it and `tests/mailcli.c` is a
+screenless front end. The browser gets the same treatment.
+
+## 2. The shape to reach
+
+```
+ engine     net/ tls/ html/ style/ layout/ image/ text/ os/   (as now)
+ browser/   the browser as a library: session, history, the page, forms,
+            bookmarks, find, the cache — commands in, events out, no drawing
+ frontend/  paint.c (cells) and paintpx.c (pane): the page painted over the
+            primitives, shared by every front end
+            screen.c (terminal) | x11/ | gtk/ | qt/ | win32/ | mac/ | gem/ |
+            amiga/ | a picture-capable terminal
+```
+
+Two rendering contracts, as now: cells, which every target can do, and the
+pane, for targets with fonts. A front end implements the primitives of one
+or both and its own chrome; the library never draws. The library hands the
+front end the laid-out page (`struct page`, layout.h) and the shared
+painters put it on the screen the way `draw_line` and `draw_line_px` do
+today, so a new front end writes primitives and chrome only.
+
+## 3. Steps, in order
+
+**Step 1 — the browser library** (`src/manx.c` → `browser/*.c`,
+`browser/manx.h`; the terminal program becomes `src/manx.c` over it, as
+`src/manxmail.c` is over the mail library).
+
+- Commands: open a URL, back, forward, reload, stop, follow link *n* or
+  the link at a line and column (cells) or x and y (pane), scroll to a
+  line, find forward and back, add and list bookmarks, begin and commit a
+  field edit (a textarea's text handed over whole), submit a form, list
+  history, the info page, zoom.
+- Events, as a callback struct in the manner of `fetch_cb`: page changed
+  (a new `struct page`), status text, progress (bytes, images n of m),
+  title, navigation state (can go back, can go forward, loading), the URL
+  to show.
+- Prompts become front-end duties. A command that needs text takes the text
+  as an argument; the front end collects it its own way (a cell prompt, a
+  GtkEntry, an AES form). Where the engine needs an answer in the middle of
+  an operation (an HTTP authentication challenge, the first-https offer of
+  4c84dcb, a certificate question), the library asks through a blocking
+  callback that returns the answer, as the mail library's progress callback
+  does. Policy stays in the library, presentation in the front end.
+- Checks: the terminal `manx` must behave screen for screen as before. The
+  mail split was verified with `tools/uidrive.py` (needs the `pyte` module)
+  against a fake server; do the same here against the test corpus, and run
+  `make check`. Measure `mem_peak` and the sysv4 binary size on the corpus
+  before and after: the 4 MB budget holds.
+
+**Step 2 — the loop.** Keep blocking calls with a progress callback as the
+first form, since that is how manx.c already runs its UI inside fetches.
+Name it (`browser_progress(ctx)` before each wait; the front end pumps its
+own events and may return "stop"). Then, for toolkits that own their main
+loop (GTK, Qt, Windows, Cocoa), add a non-blocking form: the library gives
+the descriptors to watch and a timeout, the loop calls a step function on
+readiness. GEM (`evnt_multi` with a timer) and Intuition (`Wait` on signals
+with a timer) can live with the pump. No threads: the network layer is
+process-global and the 68030 targets have none.
+
+**Step 3 — the painters.** Move `draw_line`, `draw_line_px`, `draw_layers`,
+`draw_images` and `draw_bg_pic` out of manx.c into `frontend/paint.c`
+(cells) and `frontend/paintpx.c` (pane) over the `scr_` primitives. The X11
+front end becomes primitives plus controls with no change in behaviour;
+compare screenshots on the corpus before and after.
+
+**Step 4 — the first new front end: GTK**, in C, which fits the C89 engine
+and is the user's GNOME target. A `GtkDrawingArea` with cairo implements
+the pane, Pango metrics fill `struct lmetrics`, UTF-8 to the layout; a
+toolbar, a `GtkEntry` for the URL, a scrollbar, native dialogs for the
+prompts. This is the front end that proves the command and event API on a
+push-model toolkit. Qt follows as a C++ shim over the same header, which is
+why the header must stay C++-safe like `manxmail.h`.
+
+**Step 5 — the retro targets.** Each needs an `os/<target>/` (the `os.h`
+contract is small: time, files, memory, plus `os/sock.h` and a poll) and a
+front end. Order: the PowerPC Macs first. The user (2026-11-22): the ST and
+the Amiga have had browser releases this year and the PowerPC Macs are the
+worst off; what each machine has today is in §6.
+
+- *PowerPC Mac OS X* (10.4 Tiger and 10.5 Leopard on G3, G4 and G5): a
+  Unix, so the terminal `manx` and `xmanx` (Apple's X11 is raw Xlib) should
+  build over the existing POSIX `os/` nearly as they are, with the gcc 4.0
+  of Xcode 2.5 (Tiger) or 3.1 (Leopard). Try that before any new front
+  end: it puts a browser with current TLS on the machine for the cost of a
+  build. Check `poll` on a tty there first (Tiger's was known not to work
+  on devices; Python's configure has a test for it) and fall back to
+  `select` in the terminal screen if so. The native front end is then
+  Cocoa or Carbon over the pane, Objective-C or C over the C header, and
+  the same code serves Intel Macs.
+- *Classic Mac OS* (8 and 9 on PowerPC, 7 on 68k, if a machine turns up):
+  QuickDraw for the pane, the Toolbox for the chrome, Open Transport for
+  the network (no `poll`; the OT notifier or polling the endpoints),
+  Retro68 as the cross toolchain. The hardest `os/` of the set.
+- *GEM* (Atari ST, TT, Falcon; TOS and MiNT; 68000 up): VDI text and
+  rectangles and `vro_cpyfm` for images implement the pane, an AES window
+  with its sliders and a menu bar are the chrome. The mint GCC that
+  `toolchain/sysv4-cc` already uses builds it. Sockets through MiNTnet or
+  STinG are the open question for plain TOS.
+- *Amiga* (68k AmigaOS 3.x first; AmigaOS 4 and MorphOS on PowerPC later):
+  Intuition and graphics.library for the pane, MUI for the chrome (the
+  user named MUI for mail), bsdsocket.library for the network.
+- The console on a target without terminfo follows the Helios precedent
+  (`os/helios/conin.c`, ANSI).
+
+**Step 6 — picture-capable terminals.** A variant of `frontend/screen.c`
+that implements `scr_pixels` and the `scr_image_*` calls with sixel or the
+kitty graphics protocol, images placed over the cell grid; the page itself
+stays in cells.
+
+## 4. Rules that hold throughout
+
+- C89 in the engine and the library; headers C++-safe; no threads, no
+  signals; every wait a `poll` with a timeout; loop on `EINTR` and
+  `ERESTART` (PLAN.md §1).
+- The footprint is the target: measure `mem_peak` and binary size on the
+  sysv4 build after each step; the TT and the MiSTer TT030 core are the
+  judges (`manx-tt030-elsewhere`).
+- Terminal `manx` and `xmanx` behave identically after each step
+  (`tools/uidrive.py` and screenshots on the corpus, `make check`).
+- The small X11 front end stays raw Xlib at X11R5 with no toolkit and its
+  OPEN LOOK look, for the 4 MB machine and any X server; the Motif front
+  end (§7) is the desktop one on ASV, AMIX and IRIX.
+- The IRIX build (`TARGET=irix`), the `no64` build and the Helios bits keep
+  building.
+- Nothing from a toolkit leaks into the engine or the library: the test is
+  `grep` for toolkit headers outside `frontend/`.
+
+## 5. Questions for the user
+
+- GTK first or GEM first? GTK proves the API on a push-model loop; GEM is
+  the first true retro port. Recommendation (revised 2026-12-06): Motif
+  first (§7), then GTK, then GEM.
+- Motif: replace the OPEN LOOK chrome, or keep both X front ends on one
+  shared pane module? Recommendation: both (§7).
+- Amiga chrome: MUI (named for mail), ReAction or GadTools. Recommendation:
+  MUI, as named.
+- Should the library hand out `struct page` for the front end to paint (no
+  copy, least change, fits 4 MB) or a display list of drawing commands?
+  Recommendation: `struct page` plus the shared painters.
+- Which rescued machines are actually coming, so their targets go first?
+  (So far: the PowerPC Macs lead, see Step 5.)
+
+## 6. What those machines have today (checked 2026-11-22)
+
+The point of this list is where a light browser is still wanted.
+
+- *PowerPC Mac OS X*: PowerFox, a beta built on the Basilisk (Gecko)
+  engine; a July 2026 update added G3 and Tiger support; no JavaScript JIT;
+  crashes reported on Leopard; MachFox is a Tiger fork. Before it there was
+  only TenFourFox and its InterWebPPC rebrand, and Leopard WebKit, all
+  stale. A Gecko engine on a G3 with 256 MB is heavy: a small C89 browser
+  with current TLS is open ground here. Sources: lowendmac.com (2026,
+  "finally a properly modern browser for powerpc macs" and "PowerFox
+  mid-summer update"), forums.macrumors.com (PowerFox and MachFox threads).
+- *Amiga*: AWeb 3.6 beta 8 (May 2026, amigazen project; 68020, AmigaOS 3.2
+  recommended, 8 MB of Fast RAM recommended for real sites), Amelinium
+  0.5.1 (May 2026, a new lightweight browser with JavaScript), and iBrowse
+  and NetSurf as before. Manx's 4 MB budget sits below AWeb's floor; that
+  is its place on a 68k Amiga. Sources: generationamiga.com (2026-05-06,
+  -09, -18), aminet comm/www/AWeb36b8.readme.
+- *Atari ST*: EWeb's ST edition (EWEBST.PRG, github.com/whomper/EWeb) is
+  being optimised for an 8 MHz ST (0.50: a news page 94 to 62 seconds on
+  an ST, 16 to 14 on a Falcon); NetSurf's Atari port as before. Manx on
+  the TT030 is the comparison to make.
+
+## 7. Motif for the X11 chrome (the user, 2026-12-06)
+
+The user: "We should probably change the xmanx gui to motif over openlook
+for the ASV/AMIX port", and asked whether Motif is right on IRIX. Checked
+2026-12-06:
+
+**What each target has.**
+- *IRIX 6.5*: Motif is the system toolkit. 4Dwm, the Toolchest, the
+  Software Manager and SGI's desktop are Motif 1.2 with SGI's look (sgiMode,
+  schemes); `/usr/lib32/libXm.so.1` is 1.2 and `libXm.so.2` is 2.1. Mosaic
+  and Netscape on IRIX were Motif programs. Our sysroot has the libraries
+  but not the headers: `/usr/include/Xm` is a link into `/usr/Motif-1.2`,
+  which was not copied; copy `/usr/Motif-1.2/include` off the Octane first.
+- *AMIX 2.1 stock*: X11R5 with static `libX11.a`, `libXt.a`, `libXaw.a`
+  (our sysroot), OPEN LOOK (olcore) and Motif 1.1.1's mwm; no libXm in the
+  sysroot.
+- *pkg.amigaux.org, 1.1 tree*: `x11r6.3 6.3-15.s` and `motif 2.3.8-3.s`,
+  shared libraries only (`/opt/amix/X11R6/lib/libXm.so.4`, headers in
+  `/opt/amix/X11R6/include/Xm`; the one static library in x11r6.3 is
+  `libXtInherit.a`); `cde 2.5.3-4.s` depends on them. The service pack took
+  them up this week: builder features `cde` (2026-12-03) and `motif`
+  (2026-12-05) install them through apkg's hook, and mwm and dtwm are in
+  xdm's chooser. A TT on sp1 with those features already runs Motif 2.3.8
+  programs through amx and amixrt.
+- *ASV stock*: OSF/Motif 1.1.1's mwm; the 1.1 API is too old to target.
+- *Linux host*: openmotif 2.3.8 (`/usr/include/Xm`, `libXm.so.4`): the
+  front end can be written and tested here.
+
+**What changes in xmanx.** The chrome in `xscreen.c` (buttons, the URL
+field, the scrollbar with its elevator, drawn by hand in OPEN LOOK's
+manner) becomes Motif widgets: an XmMainWindow with a menu bar, an
+XmTextField for the URL, XmPushButtons, an XmScrollBar, an XmDrawingArea
+for the page, and Motif's dialogs (file selection for Save, message boxes,
+a bookmarks menu) for free, with keyboard traversal and resources
+(`xmanx*fontList`). The pane painting (cells, images, fonts, the ATW800
+2D scrolling) stays Xlib on the drawing area's window: factor it out of
+`xscreen.c` as `frontend/x11/pane.c`, shared by both X front ends. The
+main loop: Xt owns it; the engine's sockets through `XtAppAddInput`, its
+timeouts through `XtAppAddTimeOut` (Step 3's form for toolkits that own
+their loop), or Xt driven from manx's loop with `XtAppProcessEvent`. API
+level: Motif 1.2's calls only, which IRIX's `libXm.so.1` and `.2`, Motif
+2.3.8 on the 68030 and on Linux all have.
+
+**Linking.** On IRIX, dynamic against the system libXm, as every IRIX
+program is (xmanx is dynamic there already). On the 68030 there is no
+static libXm: a Motif xmanx is a dynamically linked AMIX program against
+`/opt/amix/X11R6`'s `libXm.so.4`, `libXt.so.6`, `libX11.so.6`, like mwm and
+dtwm, installed by apkg with `motif>=2.3.8-3.s` as its dependency and run
+on ASV through amx and amixrt. The sysv4 toolchain needs those packages'
+libraries and headers in the AMIX sysroot (`mksysroot.sh` fetches from
+the 1.1 tree already) and a dynamic link against SVR4 `.so` files, which
+it has not done yet: the first thing to try. Size and speed: Motif 2.3.8
+is resident on a machine running mwm or CDE, so the cost is what xmanx
+adds; Xt startup on a 32 MHz 68030 is what mwm and dtwm cost there today.
+
+**Keep or replace the OPEN LOOK chrome?** Replacing outright loses the
+one static 745 KB program that runs on a 4 MB machine with X11R5
+libraries alone, on an X server with no Motif, and on the PowerPC Mac's
+X11 (Apple's has no Motif). Keeping both costs one chrome module each
+once the pane is shared. Recommendation: keep `xscreen.c`'s chrome as the
+small X11 front end; the Motif one is the desktop front end, default on
+ASV cards with the motif feature, on AMIX with the 1.1 tree, and on IRIX.
+The user's call (§5).
+
+**Order.** Motif ahead of GTK as the first new front end: it proves the
+library API on a toolkit-owned loop as GTK would, reuses the X11 pane
+code, and serves all three shipping targets at once. GTK next, then GEM.
+
+## 8. Windows (the user, 2026-12-16)
+
+The user asked for a port of xmanx to Windows 11. Done from the
+irix-update session on branch `win32` of `~/dev/manx` (no manx session
+was running), in three commits, the first already in: 675c761 "the
+engine and the network on Windows (mingw-w64)".
+
+**The engine and the network.** The page engine, BearSSL and the image
+decoders compiled unchanged. What Windows lacked went behind the OS
+layer: `os/sock.h` names the socket calls (`sock_socket`, `sock_poll`,
+...), macros to the real ones on Unix and wrappers over Winsock in
+`os/win32/sock.c`, with WSA errors mapped to errno; `os/win32/roots.c`
+writes Windows' ROOT certificate store as the PEM bundle `tls_find_bundle`
+looks for; `os/win32/os_time.c` is QueryPerformanceCounter; entropy is
+RtlGenRandom (SystemFunction036) in place of /dev/urandom; the name
+servers come from GetNetworkParams, and getaddrinfo answers when there
+are none; the daily update check is a second `xmanx.exe --update-bg`
+process (CreateProcess) rather than a fork, and the installer renames
+the running program aside (Windows allows that) in place of link().
+`os_datadir` is `%APPDATA%/Manx`. Verified first with `ufetch.exe` under
+Wine: example.com over TLS, 200.
+
+**The window** (`frontend/win32/wscreen.c`, ~2250 lines, the second
+commit). Win32 and GDI, no toolkit: the cells of screen.h in a
+fixed-pitch font (Consolas, else the first of Cascadia Mono, Lucida
+Console, Courier New, DejaVu Sans Mono that is there and fixed-pitch:
+GDI substitutes silently, so the face that came is checked), the pane
+in Segoe UI and the cells' face, sizes LF_SIZE_PX scaled to the
+monitor's DPI (PerMonitorV2 in the manifest, fonts remade on
+WM_DPICHANGED). Four BUTTON children (Back, Forward, Reload, Stop) and a
+real window scrollbar (WS_VSCROLL: WM_VSCROLL to scr_scroll_target and
+K_SCROLL); the address field is drawn by the front end with the theme's
+edit border, manx.c owning the editing as under X (scr_url_edit,
+K_FIELD, K_PASTE), Ctrl+V and a middle click paste CF_UNICODETEXT,
+Ctrl+C copies a double click's selection. Everything is painted into a
+32-bit DIB section the size of the window and BitBlt'ed where it
+changed; pictures (BGRX rows, 1-bit masks, RGBA blend rows up to 16
+Mpixels) are composited in C straight into its pixels after GdiFlush.
+Text is UTF-8 (TCS_UTF8) to UTF-16 for ExtTextOutW, cells drawn per run
+with a dx array (two cells for a wide character, combining marks on
+their base). Keys through WM_KEYDOWN (the K_ set) and WM_CHAR (UTF-16
+surrogates joined); the message pump is MsgWaitForMultipleObjectsEx with
+a timeout, so scr_getkey's timeouts and the image work between keys
+are as before. `manx.rc` carries the icon, the manifest (Common Controls
+6, PerMonitorV2, UTF-8 code page) and a VERSIONINFO from VERSION.
+`os/win32/console.c` attaches to the parent console, so `--version` and
+`--update` print in cmd under `-mwindows`. File URLs take drive letters
+(`file:///C:/...`, `C:\...` on the command line, `~\` from USERPROFILE).
+
+**Checked under Wine 11.23 on Xvfb with xfwm4** (not Windows itself):
+about:start, gnu.org over HTTPS with pictures, backgrounds and borders,
+the help page's cells over the pane, a form page (DuckDuckGo lite),
+PgDn, wheel, the scrollbar's arrow and thumb, a click on a link, the
+Back button, window resizing with re-layout, Z (maximise), typing a URL,
+Ctrl+V and middle-click paste, double-click selection and Ctrl+C, Esc,
+a file: URL, `--version` from the shell, and the updater's manifest name
+`xmanx.exe` (tools/mkrelease.py lists it, tools/release.sh builds it
+and zips it when mingw-w64 is there). Measured widths from the font's
+advance table matched GetTextExtentPoint32W exactly.
+
+**What it showed about the plan.** The screen.h contract held: Windows
+is one front-end file and an OS layer, no engine change. The pane
+painter (runs, rects, mitred sides, tiles, masked and blended images,
+checkbox and radio toggles) was ported from xscreen.c by hand for the
+third time: the shared pane module of step 3.4 is overdue.
+
+**Not done, for later:** `manx` and `manxmail` on Windows (a console
+front end on the Console API or ConPTY); a signed program (SmartScreen
+warns once until then); dark mode and high contrast (the page is white
+as everywhere); IME composition windows (WM_IME_*: text arrives through
+WM_CHAR, untested with an IME); printing; a file dropped on the window;
+ARM64 (llvm-mingw's aarch64-w64-mingw32 with `MINGW=` should do);
+and a run on Windows 11 itself, which the user can do from the zip.

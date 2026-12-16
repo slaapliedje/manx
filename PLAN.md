@@ -165,6 +165,16 @@ shares the checks, see `docs/phase0-results.md`). Images stay on the
 (`display:none`, `visibility:hidden`) from `<style>`, then from linked
 sheets; tables laid out as grids. Done; see `docs/phase7-results.md`. ✔
 
+**Phase 8 — the browser as a library, native front ends:** lift
+`src/manx.c`'s state machine into a library with commands in and events
+out, as the mail client was (5309b1e); the page painters shared; then
+front ends that feel native where they run: GTK and Qt, Windows and the
+Mac, GEM on the Atari ST/TT/Falcon, the Amiga, and picture-capable
+terminals, each over the two rendering contracts the engine already has
+(cells, and the pane of `struct lmetrics`). The retro constraints of §1
+hold throughout. Plan and the reading of the code it rests on:
+`docs/frontends-plan.md`. Not started (2026-11-22).
+
 ## 6. Risks
 
 | Risk | Mitigation |
