@@ -435,6 +435,16 @@ historically assumed little-endian).
   Pi gateway (set up for RetroWP): always on, on the retro LAN, and a
   Pi 4 or 5 runs QuickJS far faster than the Octane, so that gateway is
   the natural home for the remote-document service, beside the proxy.
+  The proxy there is probably FrogFind (ActionRetro's, self-hosted):
+  it fetches a page server-side, strips it to plain HTML over plain
+  HTTP for 1990s browsers, and fronts a search. It runs no scripts, so
+  it is not the off-load; manx needs neither its TLS relief nor its
+  stripping. What it can give manx cheaply is a *reader route* for
+  pages too big for a 4 MB machine (doc.h truncates past its limits):
+  a `reader = URL` setting and a key that sends the current page
+  through it, like F for feeds. The remote-document service is the
+  step up from FrogFind: the same server-side fetch, plus the scripts,
+  plus manx's own document form instead of stripped HTML.
 
 **Order.** (1) QuickJS-ng building in the host build with the
 big-endian check; (2) the mutable document and the DOM subset, measured
