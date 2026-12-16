@@ -481,8 +481,18 @@ historically assumed little-endian).
   driver-tlk): WiFi without the DaynaPORT, manx unchanged. The TLS and
   script coprocessor needs TheHulk-class hardware and new firmware on
   it (a socket-and-TLS service over the same mailbox), with manx's side
-  behind os/sock.h either way. To settle: how ASV reaches the window,
-  and the byte rate on a TT's bus rather than an 8 MHz ST's.
+  behind os/sock.h either way. The ASV session's assessment (2026-12-16,
+  asked at the user's request): feasible, no Unix driver for MD/Net
+  exists anywhere findable, and sp1's driver-nu (the NetUSBee module)
+  already reaches the same two cartridge windows from the kernel, polls
+  from the clock tick and has the DLPI/STREAMS Ethernet front end, so
+  an MD/Net driver is that skeleton with the mailbox in place of the
+  NE2000 layer, a few hundred lines, written from the protocol document
+  to keep GPL-3 code out of a GPL-2 tree. Open: the TT's bus timing on
+  ROM3 reads (unmeasured by anyone; a probe on the real TT first), one
+  cartridge at a time with the NetUSBee, the Atari taking its IP from
+  the Pico's config block rather than DHCP. Noted on that side as a
+  later project, not started.
 
 - *The TT's serial port to the Pi* (the user, 2026-12-16). The gateway
   is RetroWP's: a Raspberry Pi 5 with an RS-232 HAT, serving real serial
