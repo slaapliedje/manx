@@ -465,9 +465,24 @@ historically assumed little-endian).
   small and medium scripts fit there and the TT stays self-contained
   without the LAN; modern bundles still do not fit in 4-8 MB of PSRAM.
   An RP2040 (264 KB, no crypto hardware) does role (1) slowly and role
-  (2) not usefully. To settle first: which device and MCU it is, how
-  Atari System V reaches the cartridge window (a driver like sp1's
-  driver-tlk, or a mapping of the ROM space), and the real byte rate.
+  (2) not usefully. Settled 2026-12-16: the user's cartridge is a
+  SidecarTridge Multi-device, so a Pico W (RP2040); no ESP32 version of
+  it exists. What exists (web search that day): neilrackett's MD/Net
+  (GPL-3) makes that same cartridge a STinG WiFi port, a frame bridge
+  with a documented mailbox protocol (writes as ROM3 read addresses,
+  reads from ROM4, an 8-slot ring of 2 KB frames, about 4 us a byte, so
+  some 250 KB/s at the ceiling, paced by the ST); and RetroLoft's
+  TheHulk (GPL-3, ESP32-S3 + iCE40UP5K, pre-orders in batches) is the
+  ESP32 cartridge for ST through Falcon, also a frame bridge today, with
+  the FPGA holding the 128 KB window and 99 KB/s measured on a Falcon
+  over HTTP. Neither does TCP or TLS on the device; the Atari runs
+  STinG. So for the TT under Atari System V the cheap, real win is a
+  kernel driver for MD/Net's mailbox protocol (sp1's domain, beside
+  driver-tlk): WiFi without the DaynaPORT, manx unchanged. The TLS and
+  script coprocessor needs TheHulk-class hardware and new firmware on
+  it (a socket-and-TLS service over the same mailbox), with manx's side
+  behind os/sock.h either way. To settle: how ASV reaches the window,
+  and the byte rate on a TT's bus rather than an 8 MHz ST's.
 
 **Order.** (1) QuickJS-ng building in the host build with the
 big-endian check; (2) the mutable document and the DOM subset, measured
