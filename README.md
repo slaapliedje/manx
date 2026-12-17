@@ -257,19 +257,24 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 
 `?` in the browser lists the keys.
 
-`~/.manx/sites` holds settings for particular sites, one `HOST SETTING
-VALUE` a line (`.example.com` for the domain and all under it): `agent`,
-the User-Agent sent there in place of Manx's own, and `cookie`, a
-`NAME=VALUE` put in the cookie jar for it (a session copied from
-another browser, say):
+A page behind HTTP Basic authentication asks for the name and
+password in the status line, then sends them with every page under
+that directory for the rest of the run (and with its pictures and
+style sheets). `~/.manx/sites` holds settings for particular sites, one
+`HOST SETTING VALUE` a line (`.example.com` for the domain and all
+under it): `agent`, the User-Agent sent there in place of Manx's own;
+`cookie`, a `NAME=VALUE` put in the cookie jar for it (a session copied
+from another browser, say); and `auth`, a `USER:PASSWORD` for its Basic
+authentication, so that it isn't asked for:
 
 ```
 .example.com  agent   Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0
 .example.com  cookie  session=...
+intranet.example.com  auth  me:secret
 ```
 
-A cookie is as good as a password: keep the file to yourself (`chmod
-600`). It won't carry another browser's pass through Cloudflare's "Just a
+A cookie is as good as a password, and `auth` is one: keep the file to
+yourself (`chmod 600`). It won't carry another browser's pass through Cloudflare's "Just a
 moment...": that is tied to the browser's TLS handshake too (tried with
 AtariAge's forums), which nothing here can match. `F` often gets past
 such a wall to the site's feed.

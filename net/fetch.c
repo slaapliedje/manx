@@ -146,14 +146,143 @@ static int is_redirect(int s)
  * parsed, -1 on failure; *retry is set when a pooled connection turned
  * out dead before any byte of the response came (worth one retry).
  */
-/* the request's extra header lines: cookies, referer, the body's type
- * and length. 1 when they carry something private (then the request
- * must wait for the certificate check). */
+/* --- HTTP Basic authentication ----------------------------------------- */
+
+#define AUTH_MAX	16
+
+static struct auth {
+	char host[URL_HOST_MAX + 1];	/* a host, or sites.h's pattern */
+	char prefix[256];		/* the directory it covers ("/": all) */
+	int port;			/* -1: any */
+	char cred[400];			/* base64 of user:pass */
+} auths[AUTH_MAX];
+static int nauths;
+
+static size_t base64(const unsigned char *in, size_t n, char *out)
+{
+	static const char d[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		"abcdefghijklmnopqrstuvwxyz0123456789+/";
+	size_t i, o = 0;
+
+	for (i = 0; i + 2 < n; i += 3) {
+		out[o++] = d[in[i] >> 2];
+		out[o++] = d[((in[i] & 3) << 4) | (in[i + 1] >> 4)];
+		out[o++] = d[((in[i + 1] & 15) << 2) | (in[i + 2] >> 6)];
+		out[o++] = d[in[i + 2] & 63];
+	}
+	if (i < n) {
+		out[o++] = d[in[i] >> 2];
+		if (i + 1 < n) {
+			out[o++] = d[((in[i] & 3) << 4) | (in[i + 1] >> 4)];
+			out[o++] = d[(in[i + 1] & 15) << 2];
+		} else {
+			out[o++] = d[(in[i] & 3) << 4];
+			out[o++] = '=';
+		}
+		out[o++] = '=';
+	}
+	out[o] = '\0';
+	return o;
+}
+
+static void auth_add(const char *host, int port, const char *prefix,
+	const char *user, const char *pass)
+{
+	unsigned char up[280];
+	struct auth *a = NULL;
+	int i, n;
+
+	n = snprintf((char *)up, sizeof up, "%s:%s", user, pass);
+	if (n < 0 || (size_t)n >= sizeof up)
+		return;
+	/* the same space again: the new name and password */
+	for (i = 0; i < nauths; i++)
+		if (strcmp(auths[i].host, host) == 0 && auths[i].port == port
+			&& strcmp(auths[i].prefix, prefix) == 0)
+			a = &auths[i];
+	if (a == NULL) {
+		if (nauths == AUTH_MAX) {
+			memmove(auths, auths + 1, (AUTH_MAX - 1) * sizeof auths[0]);
+			nauths--;
+		}
+		a = &auths[nauths++];
+	}
+	snprintf(a->host, sizeof a->host, "%s", host);
+	snprintf(a->prefix, sizeof a->prefix, "%s", prefix);
+	a->port = port;
+	base64(up, (size_t)n, a->cred);
+}
+
+/* url's directory: its path up to and including the last slash */
+static void url_dir(const struct url *u, char *dir, size_t n)
+{
+	const char *slash = strrchr(u->path, '/');
+
+	if (slash == NULL)
+		snprintf(dir, n, "/");
+	else
+		snprintf(dir, n, "%.*s", (int)(slash + 1 - u->path), u->path);
+}
+
+void fetch_auth_set(const char *url, const char *user, const char *pass)
+{
+	static struct url u;
+	char dir[256];
+
+	if (url_parse(url, &u) != URL_OK)
+		return;
+	url_dir(&u, dir, sizeof dir);
+	auth_add(u.host, (int)url_port(&u), dir, user, pass);
+}
+
+void fetch_auth_set_host(const char *host_pattern, const char *user,
+	const char *pass)
+{
+	auth_add(host_pattern, -1, "/", user, pass);
+}
+
+void fetch_auth_forget(const char *url)
+{
+	static struct url u;
+	int i;
+
+	if (url_parse(url, &u) != URL_OK)
+		return;
+	for (i = nauths - 1; i >= 0; i--)
+		if (sites_match(auths[i].host, u.host)
+			&& (auths[i].port < 0 || auths[i].port == (int)url_port(&u))
+			&& strncmp(u.path, auths[i].prefix, strlen(auths[i].prefix)) == 0) {
+			memmove(auths + i, auths + i + 1,
+				(size_t)(nauths - i - 1) * sizeof auths[0]);
+			nauths--;
+		}
+}
+
+/* the credential for u, or NULL: the most specific entry (the longest
+ * prefix) of a host's */
+static const char *auth_for(const struct url *u)
+{
+	const struct auth *best = NULL;
+	int i;
+
+	for (i = 0; i < nauths; i++)
+		if (sites_match(auths[i].host, u->host)
+			&& (auths[i].port < 0 || auths[i].port == (int)url_port(u))
+			&& strncmp(u->path, auths[i].prefix, strlen(auths[i].prefix)) == 0
+			&& (best == NULL || strlen(auths[i].prefix) >= strlen(best->prefix)))
+			best = &auths[i];
+	return best ? best->cred : NULL;
+}
+
+/* the request's extra header lines: cookies, authentication, referer,
+ * the body's type and length. 1 when they carry something private
+ * (then the request must wait for the certificate check). */
 static int extra_headers(const struct url *u, const struct fetch_opts *o,
 	char *buf, size_t n)
 {
 	static char cookies[4096];
 	static struct url ref;
+	const char *cred;
 	size_t len = 0;
 	int private = 0;
 
@@ -161,6 +290,10 @@ static int extra_headers(const struct url *u, const struct fetch_opts *o,
 	if (cookie_header(u, (long)time(NULL), cookies, sizeof cookies) > 0
 		&& strlen(cookies) + 12 < n) {
 		len += (size_t)sprintf(buf, "Cookie: %s\r\n", cookies);
+		private = 1;
+	}
+	if ((cred = auth_for(u)) != NULL && len + strlen(cred) + 30 < n) {
+		len += (size_t)sprintf(buf + len, "Authorization: Basic %s\r\n", cred);
 		private = 1;
 	}
 	if (o && o->referer && url_parse(o->referer, &ref) == URL_OK

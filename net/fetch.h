@@ -53,6 +53,19 @@ extern int fetch_early_requests;
 /* Keep connections for reuse (default 1). */
 extern int fetch_keep_alive;
 
+/*
+ * HTTP Basic authentication. A name and password for the pages under
+ * url's directory on its host (what a 401 there asked for, RFC 7617's
+ * protection space, as browsers take it): sent with every request that
+ * falls under it, after the certificate check. host_pattern instead
+ * (sites.h's HOST or .DOMAIN) covers all of a host or domain's pages.
+ * Kept for the run only. fetch_auth_forget drops url's (a wrong one).
+ */
+void fetch_auth_set(const char *url, const char *user, const char *pass);
+void fetch_auth_set_host(const char *host_pattern, const char *user,
+	const char *pass);
+void fetch_auth_forget(const char *url);
+
 /* 0, or -1 with res->error set. method: "GET" or "HEAD". */
 int fetch(const char *url, const char *method, const struct fetch_cb *cb,
 	struct fetch_result *res);

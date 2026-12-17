@@ -7,6 +7,7 @@
 #include "os.h"
 #include "url.h"
 #include "cookie.h"
+#include "fetch.h"
 #include "sites.h"
 
 static struct {
@@ -83,6 +84,13 @@ void sites_load(const char *path)
 				s_n++;
 		} else if (strcmp(key, "cookie") == 0)
 			add_cookie(host, v);
+		else if (strcmp(key, "auth") == 0 && strchr(v, ':')) {
+			/* USER:PASSWORD for HTTP Basic authentication there */
+			char *colon = strchr(v, ':');
+
+			*colon = '\0';
+			fetch_auth_set_host(host, v, colon + 1);
+		}
 	}
 	fclose(f);
 }

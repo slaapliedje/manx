@@ -1069,6 +1069,61 @@ static void dl_finish(int ok, const char *err)
 	}
 }
 
+/* --- HTTP Basic authentication -------------------------------------------- */
+
+static int g_auth_tries;		/* 401s answered for this page so far */
+
+/* does a WWW-Authenticate challenge offer Basic? */
+static int auth_basic(const char *challenge)
+{
+	char low[300];
+	size_t i;
+
+	for (i = 0; challenge[i] && i < sizeof low - 1; i++)
+		low[i] = challenge[i] >= 'A' && challenge[i] <= 'Z' ?
+			(char)(challenge[i] + 32) : challenge[i];
+	low[i] = '\0';
+	return strncmp(low, "basic", 5) == 0 || strstr(low, " basic") != NULL
+		|| strstr(low, ",basic") != NULL;
+}
+
+/* ask for the name and password url's server wants (challenge names the
+ * realm), and keep them for its pages: 1, or 0 when the user won't */
+static int auth_prompt(const char *url, const char *challenge)
+{
+	static char user[120];
+	char pass[120], label[300], realm[120], host[URL_HOST_MAX + 8];
+	static struct url u;
+	const char *p;
+
+	realm[0] = '\0';
+	if ((p = strstr(challenge, "realm=")) != NULL) {
+		p += 6;
+		if (*p == '"')
+			snprintf(realm, sizeof realm, "%.*s", (int)strcspn(p + 1, "\""), p + 1);
+		else
+			snprintf(realm, sizeof realm, "%.*s", (int)strcspn(p, ", "), p);
+	}
+	if (url_parse(url, &u) == URL_OK)
+		snprintf(host, sizeof host, "%s", u.host);
+	else
+		snprintf(host, sizeof host, "%.250s", url);
+	if (realm[0])
+		snprintf(label, sizeof label, "Name for \"%.60s\" at %.100s: ", realm, host);
+	else
+		snprintf(label, sizeof label, "Name for %.100s: ", host);
+	if (!prompt(label, user, sizeof user) || !user[0])
+		return 0;
+	pass[0] = '\0';
+	if (!prompt_mask("Password: ", pass, sizeof pass, PM_MASK)) {
+		memset(pass, 0, sizeof pass);
+		return 0;
+	}
+	fetch_auth_set(url, user, pass);
+	memset(pass, 0, sizeof pass);
+	return 1;
+}
+
 /* a picture Manx's decoders take: shown on a page of its own instead */
 static int image_type(const char *ct)
 {
@@ -1080,6 +1135,7 @@ static int image_type(const char *ct)
 /* the response's cache headers (of the final response) */
 static char h_cc[200], h_expires[64], h_date[64], h_etag[128], h_lastmod[64];
 static char h_refresh[URL_MAX + 40];
+static char h_wwwauth[300];		/* a 401's WWW-Authenticate */
 
 static void on_header(void *ctx, const char *name, const char *value)
 {
@@ -1106,6 +1162,8 @@ static void on_header(void *ctx, const char *name, const char *value)
 		dst = h_refresh, n = sizeof h_refresh;
 	else if (strcmp(low, "content-disposition") == 0)
 		dst = h_cdisp, n = sizeof h_cdisp;
+	else if (strcmp(low, "www-authenticate") == 0)
+		dst = h_wwwauth, n = sizeof h_wwwauth;
 	if (dst)
 		snprintf(dst, n, "%s", value);
 }
@@ -1809,7 +1867,7 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 	g_last_draw = os_msec();
 	g_status = 0;
 	h_cc[0] = h_expires[0] = h_date[0] = h_etag[0] = h_lastmod[0] = '\0';
-	h_cdisp[0] = '\0';
+	h_cdisp[0] = h_wwwauth[0] = '\0';
 	memset(&g_dl, 0, sizeof g_dl);
 	memset(&cb, 0, sizeof cb);
 	cb.status = on_status;
@@ -1823,6 +1881,23 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 		: g_revalidating ? &co : NULL, &cb, &res);
 	g_loading = 0;
 	cookie_save();
+	/* a page that wants a name and password (HTTP Basic): asked for,
+	 * then the page again with them (three tries) */
+	if (rc == 0 && res.status == 401 && !g_aborted && g_auth_tries < 3
+		&& auth_basic(h_wwwauth)) {
+		static char again[URL_MAX];
+
+		snprintf(again, sizeof again, "%s", url);	/* (url: load's own) */
+		if (auth_prompt(res.url[0] ? res.url : again, h_wwwauth)) {
+			g_auth_tries++;
+			rc = load(again, opts, mode, key);
+			g_auth_tries = 0;
+			return rc;
+		}
+		if (g_auth_tries)
+			fetch_auth_forget(again);	/* (the wrong ones, dropped) */
+		g_auth_tries = 0;
+	}
 	if (rc == 0 && g_status == 304 && g_revalidating
 		&& load_cached(g_ckey, &g_cmeta, frag) == 0) {
 		snprintf(g_info + strlen(g_info), sizeof g_info - strlen(g_info),

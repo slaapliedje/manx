@@ -8,6 +8,8 @@
  *
  *   agent   the User-Agent sent to it, in place of Manx's own
  *   cookie  NAME=VALUE, put in the cookie jar for it (for the run)
+ *   auth    USER:PASSWORD, for its HTTP Basic authentication (what a
+ *           page there would otherwise ask for)
  *
  * Both together carry another browser's session to a site that ties it
  * to no more than that - not Cloudflare's pass (cf_clearance), which is
