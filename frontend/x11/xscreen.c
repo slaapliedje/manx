@@ -3203,6 +3203,16 @@ static int key_of(XKeyEvent *e)
 	case XK_Delete: return K_DEL;
 	case XK_Insert: return K_INS;
 	case XK_F1: return K_F1;
+	case XK_Menu:
+		scr_mouse_x = scr_mouse_y = -1;
+		scr_mouse_row = scr_mouse_col = -1;
+		return K_MENU;
+	case XK_F10:
+		if (!(e->state & ShiftMask))
+			break;
+		scr_mouse_x = scr_mouse_y = -1;
+		scr_mouse_row = scr_mouse_col = -1;
+		return K_MENU;
 #ifdef XK_ISO_Left_Tab
 	case XK_ISO_Left_Tab: return K_BTAB;
 #endif
@@ -3300,6 +3310,228 @@ static int scrollbar_press(int y)
 }
 
 /* another client asks for the PRIMARY selection we hold */
+static void selection_request(XSelectionRequestEvent *rq);
+
+/* --- the pop-up menu ------------------------------------------------------ */
+
+#define MENU_PAD	14		/* left and right of an item's text */
+#define MENU_SEP	7		/* a separating line's height */
+
+static int menu_item_h(void)
+{
+	return font->ascent + font->descent + 6;
+}
+
+/* item i's top in the menu window */
+static int menu_item_y(const char *const *items, int i)
+{
+	int y = 2, k;
+
+	for (k = 0; k < i; k++)
+		y += items[k][0] ? menu_item_h() : MENU_SEP;
+	return y;
+}
+
+/* the item at x, y of the menu window (w wide), or -1 */
+static int menu_item_at(const char *const *items, int n, int w, int x, int y)
+{
+	int i;
+
+	if (x < 0 || x >= w)
+		return -1;
+	for (i = 0; i < n; i++) {
+		int top = menu_item_y(items, i), h = items[i][0] ? menu_item_h() : MENU_SEP;
+
+		if (y >= top && y < top + h)
+			return items[i][0] ? i : -1;
+	}
+	return -1;
+}
+
+static void menu_paint(Window mw, const char *const *items, int n, int w, int h,
+	int cur)
+{
+	int i, mono = px_bg1 == px_bg;
+
+	XSetFont(dpy, gc, font->fid);
+	XSetForeground(dpy, gc, px_bg1);
+	XFillRectangle(dpy, mw, gc, 0, 0, (unsigned)w, (unsigned)h);
+	for (i = 0; i < n; i++) {
+		int y = menu_item_y(items, i);
+
+		if (!items[i][0]) {
+			XSetForeground(dpy, gc, mono ? px_fg : px_bg3);
+			XDrawLine(dpy, mw, gc, 4, y + MENU_SEP / 2, w - 5, y + MENU_SEP / 2);
+			if (!mono) {
+				XSetForeground(dpy, gc, px_hi);
+				XDrawLine(dpy, mw, gc, 4, y + MENU_SEP / 2 + 1, w - 5,
+					y + MENU_SEP / 2 + 1);
+			}
+			continue;
+		}
+		if (i == cur) {
+			XSetForeground(dpy, gc, mono ? px_fg : px_bg2);
+			XFillRectangle(dpy, mw, gc, 2, y, (unsigned)(w - 4),
+				(unsigned)menu_item_h());
+		}
+		XSetForeground(dpy, gc, mono && i == cur ? px_bg : px_fg);
+		XDrawString(dpy, mw, gc, MENU_PAD, y + 3 + font->ascent,
+			(char *)items[i], (int)strlen(items[i]));
+	}
+	/* the frame: lit above and left, in shadow below and right */
+	XSetForeground(dpy, gc, mono ? px_fg : px_hi);
+	XDrawLine(dpy, mw, gc, 0, 0, w - 1, 0);
+	XDrawLine(dpy, mw, gc, 0, 0, 0, h - 1);
+	XSetForeground(dpy, gc, mono ? px_fg : px_bg3);
+	XDrawLine(dpy, mw, gc, 0, h - 1, w - 1, h - 1);
+	XDrawLine(dpy, mw, gc, w - 1, 0, w - 1, h - 1);
+}
+
+/* the next item from cur in direction dir that isn't a line */
+static int menu_step(const char *const *items, int n, int cur, int dir)
+{
+	int i = cur, k;
+
+	for (k = 0; k < n; k++) {
+		i = (i + dir + n) % n;
+		if (items[i][0])
+			return i;
+	}
+	return cur;
+}
+
+int scr_menu(const char *const *items, int n)
+{
+	Window mw, rr, cr;
+	XSetWindowAttributes wa;
+	XEvent ev;
+	int i, w = 0, h, x, y, px, py, wx, wy, sw, sh;
+	int cur = -1, chosen = -1, done = 0, first_release = 1;
+	unsigned mask;
+	Time t0 = ev_time;
+
+	if (dpy == NULL || n <= 0)
+		return -1;
+	for (i = 0; i < n; i++)
+		if (items[i][0]) {
+			int tw = XTextWidth(font, (char *)items[i], (int)strlen(items[i]));
+
+			if (tw > w)
+				w = tw;
+		}
+	w += 2 * MENU_PAD;
+	h = menu_item_y(items, n) + 2;
+	XQueryPointer(dpy, DefaultRootWindow(dpy), &rr, &cr, &px, &py, &wx, &wy, &mask);
+	sw = DisplayWidth(dpy, DefaultScreen(dpy));
+	sh = DisplayHeight(dpy, DefaultScreen(dpy));
+	x = px;
+	y = py;
+	if (x + w + 2 > sw)
+		x = sw - w - 2;
+	if (y + h + 2 > sh)
+		y = sh - h - 2;
+	if (x < 0)
+		x = 0;
+	if (y < 0)
+		y = 0;
+	wa.override_redirect = True;
+	wa.save_under = True;
+	wa.background_pixel = px_bg1;
+	wa.border_pixel = px_fg;
+	wa.colormap = vcmap;
+	wa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask
+		| PointerMotionMask | KeyPressMask;
+	mw = XCreateWindow(dpy, DefaultRootWindow(dpy), x, y, (unsigned)w, (unsigned)h,
+		1, vdepth, InputOutput, vis, CWOverrideRedirect | CWSaveUnder
+		| CWBackPixel | CWBorderPixel | CWEventMask | CWColormap, &wa);
+	XMapRaised(dpy, mw);
+	if (XGrabPointer(dpy, mw, True, ButtonPressMask | ButtonReleaseMask
+			| PointerMotionMask, GrabModeAsync, GrabModeAsync, None, None,
+			CurrentTime) != GrabSuccess) {
+		XDestroyWindow(dpy, mw);
+		return -1;
+	}
+	XGrabKeyboard(dpy, mw, True, GrabModeAsync, GrabModeAsync, CurrentTime);
+	while (!done) {
+		XNextEvent(dpy, &ev);
+		switch (ev.type) {
+		case Expose:
+			if (ev.xexpose.window == mw) {
+				if (ev.xexpose.count == 0)
+					menu_paint(mw, items, n, w, h, cur);
+			} else {
+				expose_add(&ev.xexpose);
+				if (ev.xexpose.count == 0)
+					redraw_box();
+			}
+			break;
+		case MotionNotify:
+			while (XCheckTypedEvent(dpy, MotionNotify, &ev))
+				;
+			i = menu_item_at(items, n, w, ev.xmotion.x_root - x - 1,
+				ev.xmotion.y_root - y - 1);
+			if (i != cur) {
+				cur = i;
+				menu_paint(mw, items, n, w, h, cur);
+			}
+			break;
+		case ButtonPress:
+			/* outside: it closes (the press goes no further) */
+			if (menu_item_at(items, n, w, ev.xbutton.x_root - x - 1,
+					ev.xbutton.y_root - y - 1) < 0)
+				done = 1;
+			break;
+		case ButtonRelease:
+			/* let go over an item: that one. The release of the
+			 * press that opened it, elsewhere: it stays (a click
+			 * opened it); any later release elsewhere closes it. */
+			i = menu_item_at(items, n, w, ev.xbutton.x_root - x - 1,
+				ev.xbutton.y_root - y - 1);
+			if (i >= 0) {
+				chosen = i;
+				done = 1;
+			} else if (!first_release || ev.xbutton.time - t0 > 600)
+				done = 1;
+			first_release = 0;
+			break;
+		case KeyPress: {
+			KeySym ks = XLookupKeysym(&ev.xkey, 0);
+
+			if (ks == XK_Escape)
+				done = 1;
+			else if (ks == XK_Down || ks == XK_Up || ks == XK_Tab) {
+				cur = menu_step(items, n, cur < 0 && ks != XK_Up ? -1
+					: cur < 0 ? 0 : cur, ks == XK_Up ? -1 : 1);
+				menu_paint(mw, items, n, w, h, cur);
+			} else if (ks == XK_Return || ks == XK_KP_Enter || ks == XK_space) {
+				if (cur >= 0)
+					chosen = cur;
+				done = 1;
+			}
+			break;
+		}
+		case SelectionRequest:
+			selection_request(&ev.xselectionrequest);
+			break;
+		case SelectionClear:
+			if (ev.xselectionclear.selection == a_clipboard)
+				clip_owned = 0;
+			else
+				sel_owned = 0;
+			break;
+		case ClientMessage:
+			if ((Atom)ev.xclient.data.l[0] == wm_delete)
+				closing = done = 1;
+			break;
+		}
+	}
+	XUngrabKeyboard(dpy, CurrentTime);
+	XUngrabPointer(dpy, CurrentTime);
+	XDestroyWindow(dpy, mw);
+	XFlush(dpy);
+	return chosen;
+}
+
 static void selection_request(XSelectionRequestEvent *rq)
 {
 	XSelectionEvent ne;
@@ -3405,6 +3637,15 @@ static int event(void)
 			scr_mouse_y = y - pane_y();
 			return scr_mouse_row < scr_rows && scr_mouse_col < scr_cols
 				? K_MOUSE2 : -1;
+		}
+		/* button 3 on the page: the menu */
+		if (ev.xbutton.button == Button3 && y >= gy && x >= gx && x < sb_x) {
+			scr_mouse_row = (y - gy) / ch;
+			scr_mouse_col = (x - gx) / cw;
+			scr_mouse_x = x - pane_x() - PANE_IN;
+			scr_mouse_y = y - pane_y();
+			return scr_mouse_row < scr_rows && scr_mouse_col < scr_cols
+				? K_MENU : -1;
 		}
 		if (ev.xbutton.button != Button1)
 			return -1;

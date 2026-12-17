@@ -225,7 +225,9 @@ Ctrl-S saves the page, Ctrl-plus and Ctrl-minus change the text's size
 (Ctrl-0 puts it back), Ctrl-Q quits. Dragging over text selects it
 (under X the middle button pastes it elsewhere), Ctrl-C copies it, or
 with nothing selected the link's URL or the page's, Ctrl-A selects the
-whole page and Esc lets a selection go. The page is set
+whole page and Esc lets a selection go. The right button opens a menu
+of what can be done with the link under it, the selection and the
+page. The page is set
 in the server's Helvetica and Courier (the 75 dpi fonts of X11R5 and
 R6.3), headings bigger, italics italic.
 

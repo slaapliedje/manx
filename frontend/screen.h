@@ -45,7 +45,10 @@ enum {
 				 * which may be above or below the pane */
 	K_DRAGEND,		/* ... and let go */
 	K_COPY,			/* Ctrl-C: the selection to the clipboard */
-	K_SELALL		/* Ctrl-A: select the page */
+	K_SELALL,		/* Ctrl-A: select the page */
+	K_MENU			/* button 3 on the pane at scr_mouse_x/y
+				 * (row/col), or the Menu key or Shift-F10
+				 * with scr_mouse_x -1: the pop-up menu */
 };
 
 /* cell attributes */
@@ -98,6 +101,10 @@ void scr_pointer(int hand);
  * primary selection (X11: what the middle button pastes; dragged over
  * text) or as the clipboard (copied). A terminal has neither. */
 void scr_copy(const char *s, size_t n, int primary);
+
+/* A pop-up menu of n items at the pointer ("" is a separating line):
+ * the one chosen, or -1 (a terminal: always). */
+int scr_menu(const char *const *items, int n);
 
 /* the page's text bigger (dir 1), smaller (-1) or as it was (0): the
  * metrics change, and the caller lays the page out again. -1 when it

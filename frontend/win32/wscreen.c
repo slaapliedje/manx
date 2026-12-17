@@ -2205,6 +2205,33 @@ void scr_copy(const char *s, size_t n, int primary)
 		clipboard_set(s, (int)n);
 }
 
+int scr_menu(const char *const *items, int n)
+{
+	HMENU m;
+	POINT pt;
+	int i, r;
+
+	if (hwnd == NULL || n <= 0 || (m = CreatePopupMenu()) == NULL)
+		return -1;
+	for (i = 0; i < n; i++) {
+		if (!items[i][0]) {
+			AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+			continue;
+		}
+		r = to_w(items[i], (int)strlen(items[i]), wbuf,
+			(int)(sizeof wbuf / sizeof wbuf[0]) - 1);
+		wbuf[r] = 0;
+		AppendMenuW(m, MF_STRING, (UINT_PTR)(i + 1), wbuf);
+	}
+	GetCursorPos(&pt);
+	SetForegroundWindow(hwnd);
+	r = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN
+		| TPM_TOPALIGN, pt.x, pt.y, 0, hwnd, NULL);
+	PostMessageW(hwnd, WM_NULL, 0, 0);
+	DestroyMenu(m);
+	return r > 0 ? r - 1 : -1;
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
 	switch (msg) {
@@ -2274,6 +2301,23 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	case WM_LBUTTONUP:
 		on_button_up();
+		return 0;
+	case WM_CONTEXTMENU:
+		/* button 3 let go on the page, or the Menu key or Shift-F10
+		 * (then there is no place): the menu */
+		if (lp == (LPARAM)-1) {
+			scr_mouse_x = scr_mouse_y = -1;
+			scr_mouse_row = scr_mouse_col = -1;
+			push_key(K_MENU);
+		} else {
+			POINT pt;
+
+			pt.x = GET_X_LPARAM(lp);
+			pt.y = GET_Y_LPARAM(lp);
+			ScreenToClient(h, &pt);
+			if (pane_point(pt.x, pt.y))
+				push_key(K_MENU);
+		}
 		return 0;
 	case WM_CAPTURECHANGED:
 		if (pane_press > 0 && (HWND)lp != h) {

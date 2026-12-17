@@ -1441,7 +1441,10 @@ static const char help_html[] =
 	"was), ^Q quits. The pointer over a link shows where it goes; "
 	"dragging over text selects it (the middle button pastes it under "
 	"X), ^C copies it (with nothing selected, the link's URL, or the "
-	"page's), ^A selects the page, Esc lets the selection go.</p>"
+	"page's), ^A selects the page, Esc lets the selection go. The "
+	"right button (or the Menu key, Shift-F10) opens a menu of what "
+	"can be done with the link under the pointer, the selection and "
+	"the page.</p>"
 	"<h1>Forms</h1><p>Select a field (Up/Down, Tab) and press Enter: "
 	"type in a text field (Enter moves to the next; in the last one it "
 	"sends the form), tick a checkbox, choose from a list, or press a "
@@ -3254,7 +3257,7 @@ static int prompt_mask(const char *label, char *buf, size_t n, int flags)
 		k = scr_getkey(-1);
 		switch (k) {
 		case K_HOVER: case K_MOUSE2:	/* (the pointer: nothing here) */
-		case K_DRAG: case K_DRAGEND:
+		case K_DRAG: case K_DRAGEND: case K_MENU:
 			continue;
 		case K_COPY:			/* the selection, else all of it */
 			if (sa < sb)
@@ -4223,6 +4226,103 @@ static int view_key(int k)
 	return 0;
 }
 
+/* --- the pop-up menu (button 3, the Menu key, Shift-F10) ----------------- */
+
+enum { M_OPEN = 1, M_NEWWIN, M_SAVELINK, M_COPYURL, M_COPY, M_SELALL, M_BACK,
+	M_FORWARD, M_RELOAD, M_BOOKMARK, M_SOURCE, M_SAVE };
+
+/* what can be done with the link under the pointer (or the selected
+ * one, from the keyboard), the selection and the page, in a menu the
+ * window shows; then doing it */
+static void context_menu(void)
+{
+	static char buf[URL_MAX];
+	const char *items[16];
+	int acts[16], n = 0, c;
+	long k = -1;
+
+	if (!g_have_page)
+		return;
+	if (scr_mouse_x >= 0 || scr_mouse_row >= 0)
+		k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+			: link_at(scr_mouse_row, scr_mouse_col);
+	else if (link_visible(g_sel) && g_sel_shown)
+		k = g_sel;
+	if (k >= 0 && g_page.links[k].kind != LK_HREF)
+		k = -1;
+#define ITEM(s, a) (items[n] = (s), acts[n++] = (a))
+	if (k >= 0) {
+		ITEM("Open the link", M_OPEN);
+		ITEM("Open it in a new window", M_NEWWIN);
+		ITEM("Save the link's file", M_SAVELINK);
+		ITEM("Copy the link's URL", M_COPYURL);
+		ITEM("", 0);
+	}
+	if (sel_any())
+		ITEM("Copy", M_COPY);
+	ITEM("Select all", M_SELALL);
+	ITEM("", 0);
+	if (g_hpos > 0)
+		ITEM("Back", M_BACK);
+	if (g_hpos + 1 < g_nhist)
+		ITEM("Forward", M_FORWARD);
+	ITEM("Reload", M_RELOAD);
+	ITEM("", 0);
+	ITEM("Bookmark this page", M_BOOKMARK);
+	ITEM("View the source", M_SOURCE);
+	ITEM("Save the page", M_SAVE);
+#undef ITEM
+	c = scr_menu(items, n);
+	if (c < 0)
+		return;
+	switch (acts[c]) {
+	case M_OPEN:
+		g_sel = k;
+		g_sel_shown = 1;
+		draw(0);
+		follow();
+		break;
+	case M_NEWWIN:
+		link_new_window(k);
+		break;
+	case M_SAVELINK:
+		if (link_url(k, buf, sizeof buf) >= 0)
+			download(buf);
+		break;
+	case M_COPYURL:
+		if (link_url(k, buf, sizeof buf) >= 0) {
+			scr_copy(buf, strlen(buf), 0);
+			message("Copied the link's URL.", NULL);
+		}
+		break;
+	case M_COPY:
+		sel_copy(0);
+		break;
+	case M_SELALL:
+		select_all();
+		break;
+	case M_BACK:
+		back();
+		break;
+	case M_FORWARD:
+		forward();
+		break;
+	case M_RELOAD:		/* (the main loop's r: queued as a key) */
+		if (g_nkeyq < (int)(sizeof g_keyq / sizeof g_keyq[0]))
+			g_keyq[g_nkeyq++] = K_RELOAD;
+		break;
+	case M_BOOKMARK:
+		add_bookmark();
+		break;
+	case M_SOURCE:
+		view_source();
+		break;
+	case M_SAVE:
+		save_page();
+		break;
+	}
+}
+
 static int next_key(int timeout)
 {
 	int k;
@@ -4550,6 +4650,9 @@ int main(int argc, char **argv)
 			break;
 		case K_SELALL:
 			select_all();
+			break;
+		case K_MENU:
+			context_menu();
 			break;
 		case K_RIGHT: case '\r':
 			follow();

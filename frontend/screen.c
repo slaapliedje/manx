@@ -886,6 +886,13 @@ void scr_copy(const char *s, size_t n, int primary)
 	(void)primary;
 }
 
+int scr_menu(const char *const *items, int n)
+{
+	(void)items;
+	(void)n;
+	return -1;
+}
+
 int scr_zoom_text(int dir)
 {
 	(void)dir;
