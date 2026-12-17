@@ -145,11 +145,52 @@ extern int css_boxes;
 #define CSS_B2_BGP	0x800UL		/* background-position */
 #define CSS_B2_OVF	0x1000UL	/* overflow */
 #define CSS_B2_NBITS	13
+/* ... and of set3: flex and grid */
+#define CSS_B3_FDIR	0x0001UL	/* flex-direction */
+#define CSS_B3_FWRAP	0x0002UL	/* flex-wrap */
+#define CSS_B3_JC	0x0004UL	/* justify-content */
+#define CSS_B3_AI	0x0008UL	/* align-items */
+#define CSS_B3_AS	0x0010UL	/* align-self */
+#define CSS_B3_JI	0x0020UL	/* justify-items */
+#define CSS_B3_JS	0x0040UL	/* justify-self */
+#define CSS_B3_GROW	0x0080UL	/* flex-grow */
+#define CSS_B3_SHRINK	0x0100UL	/* flex-shrink */
+#define CSS_B3_BASIS	0x0200UL	/* flex-basis */
+#define CSS_B3_ORDER	0x0400UL	/* order */
+#define CSS_B3_RGAP	0x0800UL	/* row-gap */
+#define CSS_B3_CGAP	0x1000UL	/* column-gap */
+#define CSS_B3_TCOLS	0x2000UL	/* grid-template-columns */
+#define CSS_B3_TROWS	0x4000UL	/* grid-template-rows */
+#define CSS_B3_AREAS	0x8000UL	/* grid-template-areas */
+#define CSS_B3_GCOL	0x10000UL	/* grid-column (start and end) */
+#define CSS_B3_GROW_	0x20000UL	/* grid-row */
+#define CSS_B3_GAREA	0x40000UL	/* grid-area: a name */
+#define CSS_B3_GFLOW	0x80000UL	/* grid-auto-flow */
+#define CSS_B3_AROWS	0x100000UL	/* grid-auto-rows */
+#define CSS_B3_ACOLS	0x200000UL	/* grid-auto-columns */
+#define CSS_B3_NBITS	22
 
 enum { CSS_FL_NONE = 1, CSS_FL_LEFT, CSS_FL_RIGHT, CSS_FL_INHERIT };
 enum { CSS_CL_NONE = 1, CSS_CL_LEFT, CSS_CL_RIGHT, CSS_CL_BOTH };
 enum { CSS_DI_BLOCK = 1, CSS_DI_INLINE, CSS_DI_LIST_ITEM, CSS_DI_INLINE_BLOCK,
-	CSS_DI_TABLE, CSS_DI_TABLE_ROW, CSS_DI_TABLE_CELL };
+	CSS_DI_TABLE, CSS_DI_TABLE_ROW, CSS_DI_TABLE_CELL, CSS_DI_FLEX,
+	CSS_DI_INLINE_FLEX, CSS_DI_GRID, CSS_DI_INLINE_GRID, CSS_DI_CONTENTS };
+/* flex-direction */
+enum { CSS_FD_ROW = 1, CSS_FD_ROW_REV, CSS_FD_COL, CSS_FD_COL_REV };
+/* flex-wrap */
+enum { CSS_FW_NOWRAP = 1, CSS_FW_WRAP, CSS_FW_WRAP_REV };
+/* justify-content, and the grid's justify-content; align-content */
+enum { CSS_JC_START = 1, CSS_JC_END, CSS_JC_CENTER, CSS_JC_BETWEEN,
+	CSS_JC_AROUND, CSS_JC_EVENLY, CSS_JC_STRETCH };
+/* align-items, align-self, justify-items, justify-self (auto: 0) */
+enum { CSS_AL_STRETCH = 1, CSS_AL_START, CSS_AL_END, CSS_AL_CENTER,
+	CSS_AL_BASELINE };
+/* grid-auto-flow (bits) */
+#define CSS_GF_COLUMN	1
+#define CSS_GF_DENSE	2
+/* a grid line (grid-column-start...): 0 auto; 1..CSS_GL_SPAN-1 the line
+ * counted from the start, negative from the end; CSS_GL_SPAN + n: span n */
+#define CSS_GL_SPAN	1000
 enum { CSS_PO_STATIC = 1, CSS_PO_RELATIVE, CSS_PO_ABSOLUTE, CSS_PO_FIXED,
 	CSS_PO_STICKY };
 
@@ -188,6 +229,25 @@ struct css_box {
 					 * or %) */
 	unsigned long bgi;		/* (the sheet's: where bgsrc is kept) */
 	unsigned char clip;		/* overflow: hidden or clip (1) */
+	/* flex and grid (set3) */
+	unsigned long set3;		/* CSS_B3_* */
+	unsigned char fdir, fwrap;	/* CSS_FD_*, CSS_FW_* */
+	unsigned char jc, ai, as, ji, js;	/* CSS_JC_*, CSS_AL_* */
+	unsigned char gflow;		/* CSS_GF_* bits */
+	short grow, shrink;		/* flex-grow, flex-shrink: hundredths */
+	short order;
+	struct css_len basis;		/* flex-basis (auto: the width's) */
+	struct css_len gap[2];		/* row-gap, column-gap */
+	struct css_len arows, acols;	/* grid-auto-rows, -columns (auto: by
+					 * what is in them) */
+	short gl[4];			/* grid-column start, end; grid-row
+					 * start, end (see CSS_GL_SPAN) */
+	unsigned long garea;		/* grid-area: the name's hash, 0: none */
+	/* grid-template-columns, -rows, -areas: their text, as written
+	 * (NULL: none), good as bgsrc is; where the sheet keeps each */
+	const char *tpl[3];
+	unsigned short tpl_n[3];
+	unsigned long tpl_at[3];
 };
 
 /*
@@ -203,6 +263,12 @@ void css_base(struct css_sheet *s, const char *url);
 
 /* What an inline style="" says of the box, over *b. */
 void css_inline_box(const char *style, struct css_box *b);
+
+/* a length (or auto) at v (vn bytes) into *l: 1, or 0 if not one */
+int css_parse_len(const char *v, size_t vn, struct css_len *l);
+
+/* the hash a name is kept by (css_box.garea): never 0 */
+unsigned long css_name_hash(const char *s, size_t n);
 
 /*
  * Element node's ::before (which: 1) or ::after (2), asked when css_style

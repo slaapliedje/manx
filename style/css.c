@@ -94,17 +94,19 @@ struct rule {
 /* what a rule says of the box, and which of it is !important */
 struct bdecl {
 	struct css_box b;
-	unsigned long imp, imp2;	/* CSS_B_*, CSS_B2_* */
+	unsigned long imp, imp2, imp3;	/* CSS_B_*, CSS_B2_*, CSS_B3_* */
 };
 
-/* the box's properties, CSS_B_* then CSS_B2_*, numbered */
-#define BOX_NBITS	(CSS_B_NBITS + CSS_B2_NBITS)
+/* the box's properties, CSS_B_*, CSS_B2_* then CSS_B3_*, numbered */
+#define BOX_NBITS	(CSS_B_NBITS + CSS_B2_NBITS + CSS_B3_NBITS)
 
-/* is property k among the bits w (CSS_B_*) and w2 (CSS_B2_*)? */
-static int box_bit(unsigned long w, unsigned long w2, int k)
+/* is property k among the bits w (CSS_B_*), w2 (CSS_B2_*) and w3
+ * (CSS_B3_*)? */
+static int box_bit(unsigned long w, unsigned long w2, unsigned long w3, int k)
 {
 	return k < CSS_B_NBITS ? (w >> k & 1) != 0
-		: (w2 >> (k - CSS_B_NBITS) & 1) != 0;
+		: k < CSS_B_NBITS + CSS_B2_NBITS ? (w2 >> (k - CSS_B_NBITS) & 1) != 0
+		: (w3 >> (k - CSS_B_NBITS - CSS_B2_NBITS) & 1) != 0;
 }
 
 /* a custom property set on :root, html or body (only colours are kept) */
@@ -1681,6 +1683,7 @@ static int box_mentions(const char *d, int n)
 		switch (d[i]) {
 		case 'm': case 'p': case 'b': case 'w': case 'h': case 'f':
 		case 'c': case 't': case 'l': case 'r': case 'z': case 'd': case 'o':
+		case 'g': case 'j': case 'a':
 			if (starts(d + i, (size_t)(n - i), "margin")
 				|| starts(d + i, (size_t)(n - i), "padding")
 				|| starts(d + i, (size_t)(n - i), "border")
@@ -1697,7 +1700,14 @@ static int box_mentions(const char *d, int n)
 				|| starts(d + i, (size_t)(n - i), "bottom")
 				|| starts(d + i, (size_t)(n - i), "z-index")
 				|| starts(d + i, (size_t)(n - i), "display")
-				|| starts(d + i, (size_t)(n - i), "overflow"))
+				|| starts(d + i, (size_t)(n - i), "overflow")
+				|| starts(d + i, (size_t)(n - i), "flex")
+				|| starts(d + i, (size_t)(n - i), "gap")
+				|| starts(d + i, (size_t)(n - i), "grid")
+				|| starts(d + i, (size_t)(n - i), "justify")
+				|| starts(d + i, (size_t)(n - i), "align-")
+				|| starts(d + i, (size_t)(n - i), "place-")
+				|| starts(d + i, (size_t)(n - i), "order"))
 				return 1;
 			break;
 		}
@@ -2155,11 +2165,566 @@ static unsigned long bg_long(const char *p, size_t pn, const char *v, size_t vn,
 	return 0;
 }
 
-/* one declaration about the box into *b: the CSS_B_* bits it set (0: none),
- * and the CSS_B2_* bits into *set2 */
-static unsigned long box_decl(const char *p, size_t pn, const char *v,
-	size_t vn, struct css_box *b, unsigned long *set2)
+/* --- flex and grid ---------------------------------------------------------- */
+
+/* the alignment keyword w (wn bytes): CSS_AL_*, 0 for auto, -1 if not one */
+static int align_kw(const char *w, size_t wn)
 {
+	if (is_kw(w, wn, "auto"))
+		return 0;
+	if (is_kw(w, wn, "normal") || is_kw(w, wn, "stretch"))
+		return CSS_AL_STRETCH;
+	if (is_kw(w, wn, "flex-start") || is_kw(w, wn, "start")
+		|| is_kw(w, wn, "self-start") || is_kw(w, wn, "left"))
+		return CSS_AL_START;
+	if (is_kw(w, wn, "flex-end") || is_kw(w, wn, "end")
+		|| is_kw(w, wn, "self-end") || is_kw(w, wn, "right"))
+		return CSS_AL_END;
+	if (is_kw(w, wn, "center"))
+		return CSS_AL_CENTER;
+	if (is_kw(w, wn, "baseline"))
+		return CSS_AL_BASELINE;
+	return -1;
+}
+
+/* an alignment value: its keyword (one word before it - safe, first,
+ * legacy - let by): CSS_AL_*, 0 for auto, -1 if not one */
+static int align_value(const char *v, size_t vn)
+{
+	const char *w[3];
+	size_t wn[3];
+	int n = words(v, vn, w, wn, 3);
+
+	if (n < 1 || n > 2)
+		return -1;
+	return align_kw(w[n - 1], wn[n - 1]);
+}
+
+/* justify-content's value (align-content's too): CSS_JC_*, or 0 */
+static int justify_value(const char *v, size_t vn)
+{
+	const char *w[3], *k;
+	size_t wn[3], kn;
+	int n = words(v, vn, w, wn, 3);
+
+	if (n < 1 || n > 2)
+		return 0;
+	k = w[n - 1];
+	kn = wn[n - 1];
+	if (is_kw(k, kn, "flex-start") || is_kw(k, kn, "start") || is_kw(k, kn, "left")
+		|| is_kw(k, kn, "normal"))
+		return CSS_JC_START;
+	if (is_kw(k, kn, "flex-end") || is_kw(k, kn, "end") || is_kw(k, kn, "right"))
+		return CSS_JC_END;
+	if (is_kw(k, kn, "center"))
+		return CSS_JC_CENTER;
+	if (is_kw(k, kn, "space-between"))
+		return CSS_JC_BETWEEN;
+	if (is_kw(k, kn, "space-around"))
+		return CSS_JC_AROUND;
+	if (is_kw(k, kn, "space-evenly"))
+		return CSS_JC_EVENLY;
+	if (is_kw(k, kn, "stretch"))
+		return CSS_JC_STRETCH;
+	return 0;
+}
+
+/* a number with no unit (flex-grow's, an order) in thousandths: 1, or 0 */
+static int plain_number(const char *w, size_t wn, long *out)
+{
+	size_t i = 0;
+	int digits = 0, dot = 0, pct;
+
+	if (i < wn && (w[i] == '-' || w[i] == '+'))
+		i++;
+	for (; i < wn; i++)
+		if (w[i] >= '0' && w[i] <= '9')
+			digits = 1;
+		else if (w[i] == '.' && !dot)
+			dot = 1;
+		else
+			return 0;
+	return digits && number(w, w + wn, out, &pct) == w + wn;
+}
+
+/* a flex factor (grow, shrink) in hundredths into *out: 1, or 0 */
+static int factor(const char *w, size_t wn, short *out)
+{
+	long t;
+
+	if (!plain_number(w, wn, &t) || t < 0)
+		return 0;
+	t /= 10;
+	*out = (short)(t > 32000 ? 32000 : t);
+	return 1;
+}
+
+/* a flex-basis: a length, a %, auto or content (auto) into *l: 1, or 0 */
+static int basis_value(const char *w, size_t wn, struct css_len *l)
+{
+	if (is_kw(w, wn, "content") || is_kw(w, wn, "auto") || is_kw(w, wn, "max-content")
+		|| is_kw(w, wn, "min-content") || is_kw(w, wn, "fit-content")) {
+		l->v = 0;
+		l->u = CSS_U_AUTO;
+		return 1;
+	}
+	return parse_len(w, wn, l) && l->v >= 0 && l->u != CSS_U_AUTO;
+}
+
+/* a gap (row-gap, column-gap): a length or %, normal as 0 */
+static int gap_value(const char *w, size_t wn, struct css_len *l)
+{
+	if (is_kw(w, wn, "normal")) {
+		l->v = 0;
+		l->u = CSS_U_PX;
+		return 1;
+	}
+	return parse_len(w, wn, l) && l->u != CSS_U_AUTO && l->v >= 0;
+}
+
+/* a grid line (grid-column-start's value) into *out: 0 for auto (and a
+ * named line, not followed here), a number, or CSS_GL_SPAN + n */
+static int grid_line(const char *v, size_t vn, short *out)
+{
+	const char *w[3];
+	size_t wn[3];
+	int n = words(v, vn, w, wn, 3), i, span = 0, have = 0, neg = 0;
+	long num = 0;
+
+	*out = 0;
+	if (n < 1 || n > 2)
+		return 0;
+	for (i = 0; i < n; i++) {
+		size_t k = 0;
+		long x = 0;
+
+		if (is_kw(w[i], wn[i], "span")) {
+			span = 1;
+			continue;
+		}
+		if (is_kw(w[i], wn[i], "auto"))
+			continue;
+		if (k < wn[i] && (w[i][k] == '-' || w[i][k] == '+'))
+			neg = w[i][k++] == '-';
+		if (k == wn[i])
+			return 0;
+		for (; k < wn[i]; k++) {
+			if (w[i][k] < '0' || w[i][k] > '9')
+				return 1;	/* (a name: as auto) */
+			if (x < 999)
+				x = x * 10 + (w[i][k] - '0');
+		}
+		num = x;
+		have = 1;
+	}
+	if (span)
+		*out = (short)(CSS_GL_SPAN + (have && num > 0 ? num : 1));
+	else if (have && num > 0)
+		*out = (short)(neg ? -num : num);
+	return 1;
+}
+
+/* where the top-level '/' of v is (not in brackets or a string), or vn */
+static size_t slash_at(const char *v, size_t vn)
+{
+	size_t i;
+	int depth = 0, quote = 0;
+
+	for (i = 0; i < vn; i++) {
+		if (quote) {
+			if (v[i] == quote)
+				quote = 0;
+		} else if (v[i] == '"' || v[i] == '\'')
+			quote = v[i];
+		else if (v[i] == '(')
+			depth++;
+		else if (v[i] == ')' && depth)
+			depth--;
+		else if (v[i] == '/' && depth == 0)
+			return i;
+	}
+	return vn;
+}
+
+/* "a / b" (or "a") into gl[0], gl[1]: 1, or 0 */
+static int grid_lines(const char *v, size_t vn, short *gl)
+{
+	size_t at = slash_at(v, vn);
+
+	if (!grid_line(v, at, &gl[0]))
+		return 0;
+	gl[1] = 0;
+	if (at < vn && !grid_line(v + at + 1, vn - at - 1, &gl[1]))
+		return 0;
+	return 1;
+}
+
+/* a template's text (grid-template-columns...: k 0, rows 1, areas 2)
+ * kept as it is, none as nothing */
+static void tpl_set(struct css_box *b, int k, const char *v, size_t vn)
+{
+	while (vn && is_space((unsigned char)*v)) {
+		v++;
+		vn--;
+	}
+	while (vn && is_space((unsigned char)v[vn - 1]))
+		vn--;
+	if (vn == 0 || vn > 65535 || is_kw(v, vn, "none") || is_kw(v, vn, "subgrid")
+		|| is_kw(v, vn, "masonry")) {
+		b->tpl[k] = NULL;
+		b->tpl_n[k] = 0;
+	} else {
+		b->tpl[k] = v;
+		b->tpl_n[k] = (unsigned short)vn;
+	}
+	b->tpl_at[k] = 0;
+}
+
+/* a track size for the rows (columns) a grid makes as it needs them:
+ * a length, else auto (minmax(a, b): a) */
+static void auto_track(const char *v, size_t vn, struct css_len *l)
+{
+	const char *w = v;
+	size_t wn = vn;
+
+	l->v = 0;
+	l->u = CSS_U_AUTO;
+	while (wn && is_space((unsigned char)*w)) {
+		w++;
+		wn--;
+	}
+	if (starts(w, wn, "minmax(")) {
+		size_t i;
+
+		w += 7;
+		wn -= 7;
+		for (i = 0; i < wn && w[i] != ','; i++)
+			;
+		wn = i;
+	}
+	if (!parse_len(w, wn, l) || l->v < 0) {
+		l->v = 0;
+		l->u = CSS_U_AUTO;
+	}
+}
+
+/* one declaration about flex or grid into *b: the CSS_B3_* bits it set */
+static unsigned long fg_decl(const char *p, size_t pn, const char *v, size_t vn,
+	struct css_box *b)
+{
+	const char *w[4];
+	size_t wn[4];
+	int n, k, i;
+
+	if (pn == 14 && starts(p, pn, "flex-direction")) {
+		if (is_kw(v, vn, "row"))
+			b->fdir = CSS_FD_ROW;
+		else if (is_kw(v, vn, "row-reverse"))
+			b->fdir = CSS_FD_ROW_REV;
+		else if (is_kw(v, vn, "column"))
+			b->fdir = CSS_FD_COL;
+		else if (is_kw(v, vn, "column-reverse"))
+			b->fdir = CSS_FD_COL_REV;
+		else
+			return 0;
+		return CSS_B3_FDIR;
+	}
+	if (pn == 9 && starts(p, pn, "flex-wrap")) {
+		if (is_kw(v, vn, "nowrap"))
+			b->fwrap = CSS_FW_NOWRAP;
+		else if (is_kw(v, vn, "wrap"))
+			b->fwrap = CSS_FW_WRAP;
+		else if (is_kw(v, vn, "wrap-reverse"))
+			b->fwrap = CSS_FW_WRAP_REV;
+		else
+			return 0;
+		return CSS_B3_FWRAP;
+	}
+	if (pn == 9 && starts(p, pn, "flex-flow")) {
+		n = words(v, vn, w, wn, 3);
+		if (n < 1 || n > 2)
+			return 0;
+		b->fdir = CSS_FD_ROW;
+		b->fwrap = CSS_FW_NOWRAP;
+		for (i = 0; i < n; i++)
+			if (!(fg_decl("flex-direction", 14, w[i], wn[i], b)
+				|| fg_decl("flex-wrap", 9, w[i], wn[i], b)))
+				return 0;
+		return CSS_B3_FDIR | CSS_B3_FWRAP;
+	}
+	if (pn == 15 && starts(p, pn, "justify-content")) {
+		if ((k = justify_value(v, vn)) == 0)
+			return 0;
+		b->jc = (unsigned char)k;
+		return CSS_B3_JC;
+	}
+	if (pn == 13 && starts(p, pn, "place-content")) {
+		n = words(v, vn, w, wn, 3);
+		if (n < 1 || n > 2 || (k = justify_value(w[n - 1], wn[n - 1])) == 0)
+			return 0;
+		b->jc = (unsigned char)k;
+		return CSS_B3_JC;
+	}
+	if ((pn == 11 && starts(p, pn, "align-items"))
+		|| (pn == 13 && starts(p, pn, "justify-items"))) {
+		if ((k = align_value(v, vn)) <= 0)
+			return 0;
+		if (p[0] == 'a' || p[0] == 'A') {
+			b->ai = (unsigned char)k;
+			return CSS_B3_AI;
+		}
+		b->ji = (unsigned char)k;
+		return CSS_B3_JI;
+	}
+	if ((pn == 10 && starts(p, pn, "align-self"))
+		|| (pn == 12 && starts(p, pn, "justify-self"))) {
+		if ((k = align_value(v, vn)) < 0)
+			return 0;
+		if (p[0] == 'a' || p[0] == 'A') {
+			b->as = (unsigned char)k;
+			return CSS_B3_AS;
+		}
+		b->js = (unsigned char)k;
+		return CSS_B3_JS;
+	}
+	if ((pn == 11 && starts(p, pn, "place-items")) || (pn == 10 && starts(p, pn, "place-self"))) {
+		int a, j;
+
+		n = words(v, vn, w, wn, 3);
+		if (n < 1 || n > 2)
+			return 0;
+		a = align_kw(w[0], wn[0]);
+		j = align_kw(w[n - 1], wn[n - 1]);
+		if (a < 0 || j < 0 || (pn == 11 && (a == 0 || j == 0)))
+			return 0;
+		if (pn == 11) {
+			b->ai = (unsigned char)a;
+			b->ji = (unsigned char)j;
+			return CSS_B3_AI | CSS_B3_JI;
+		}
+		b->as = (unsigned char)a;
+		b->js = (unsigned char)j;
+		return CSS_B3_AS | CSS_B3_JS;
+	}
+	if (pn == 9 && starts(p, pn, "flex-grow"))
+		return factor(v, vn, &b->grow) ? CSS_B3_GROW : 0;
+	if (pn == 11 && starts(p, pn, "flex-shrink"))
+		return factor(v, vn, &b->shrink) ? CSS_B3_SHRINK : 0;
+	if (pn == 10 && starts(p, pn, "flex-basis"))
+		return basis_value(v, vn, &b->basis) ? CSS_B3_BASIS : 0;
+	if (pn == 4 && starts(p, pn, "flex")) {
+		short g = -1, sh = -1;
+		struct css_len bs;
+		int have_bs = 0;
+
+		n = words(v, vn, w, wn, 4);
+		if (n < 1 || n > 3)
+			return 0;
+		bs.v = 0;
+		bs.u = CSS_U_AUTO;
+		if (n == 1 && is_kw(w[0], wn[0], "none")) {
+			g = 0;
+			sh = 0;
+		} else if (n == 1 && is_kw(w[0], wn[0], "auto")) {
+			g = 100;
+			sh = 100;
+		} else if (n == 1 && is_kw(w[0], wn[0], "initial")) {
+			g = 0;
+			sh = 100;
+		} else {
+			for (i = 0; i < n; i++) {
+				short f;
+
+				if (factor(w[i], wn[i], &f)) {
+					if (g < 0)
+						g = f;
+					else if (sh < 0)
+						sh = f;
+					else
+						return 0;
+				} else if (!have_bs && basis_value(w[i], wn[i], &bs))
+					have_bs = 1;
+				else
+					return 0;
+			}
+			if (!have_bs) {
+				bs.v = 0;	/* (a factor alone: a basis of 0) */
+				bs.u = CSS_U_PX;
+			}
+			if (g < 0)
+				g = 100;
+			if (sh < 0)
+				sh = 100;
+		}
+		b->grow = g;
+		b->shrink = sh;
+		b->basis = bs;
+		return CSS_B3_GROW | CSS_B3_SHRINK | CSS_B3_BASIS;
+	}
+	if (pn == 5 && starts(p, pn, "order")) {
+		long t;
+
+		if (!plain_number(v, vn, &t))
+			return 0;
+		t /= 1000;
+		b->order = (short)(t < -30000 ? -30000 : t > 30000 ? 30000 : t);
+		return CSS_B3_ORDER;
+	}
+	if ((pn == 3 && starts(p, pn, "gap")) || (pn == 8 && starts(p, pn, "grid-gap"))) {
+		n = words(v, vn, w, wn, 3);
+		if (n < 1 || n > 2 || !gap_value(w[0], wn[0], &b->gap[0]))
+			return 0;
+		if (n == 2) {
+			if (!gap_value(w[1], wn[1], &b->gap[1]))
+				return 0;
+		} else
+			b->gap[1] = b->gap[0];
+		return CSS_B3_RGAP | CSS_B3_CGAP;
+	}
+	if ((pn == 7 && starts(p, pn, "row-gap")) || (pn == 12 && starts(p, pn, "grid-row-gap")))
+		return gap_value(v, vn, &b->gap[0]) ? CSS_B3_RGAP : 0;
+	if ((pn == 10 && starts(p, pn, "column-gap"))
+		|| (pn == 15 && starts(p, pn, "grid-column-gap")))
+		return gap_value(v, vn, &b->gap[1]) ? CSS_B3_CGAP : 0;
+	if (pn == 21 && starts(p, pn, "grid-template-columns")) {
+		tpl_set(b, 0, v, vn);
+		return CSS_B3_TCOLS;
+	}
+	if (pn == 18 && starts(p, pn, "grid-template-rows")) {
+		tpl_set(b, 1, v, vn);
+		return CSS_B3_TROWS;
+	}
+	if (pn == 19 && starts(p, pn, "grid-template-areas")) {
+		tpl_set(b, 2, v, vn);
+		return CSS_B3_AREAS;
+	}
+	if ((pn == 13 && starts(p, pn, "grid-template")) || (pn == 4 && starts(p, pn, "grid"))) {
+		/* "rows / columns", with the areas' strings among the rows;
+		 * grid: auto-flow (rows made as needed) on one side of the / */
+		size_t at = slash_at(v, vn);
+		unsigned long bits = CSS_B3_TCOLS | CSS_B3_TROWS | CSS_B3_AREAS;
+		int strings = memchr(v, '"', vn) != NULL || memchr(v, '\'', vn) != NULL;
+
+		if (is_kw(v, vn, "none")) {
+			tpl_set(b, 0, v, 0);
+			tpl_set(b, 1, v, 0);
+			tpl_set(b, 2, v, 0);
+			return bits;
+		}
+		if (pn == 4 && has(v, vn, "auto-flow")) {
+			if (at == vn)
+				return 0;
+			tpl_set(b, 2, v, 0);
+			if (has(v, at, "auto-flow")) {
+				b->gflow = (unsigned char)(has(v, at, "dense") ? CSS_GF_DENSE : 0);
+				tpl_set(b, 1, v, 0);
+				tpl_set(b, 0, v + at + 1, vn - at - 1);
+			} else {
+				b->gflow = (unsigned char)(CSS_GF_COLUMN
+					| (has(v + at, vn - at, "dense") ? CSS_GF_DENSE : 0));
+				tpl_set(b, 1, v, at);
+				tpl_set(b, 0, v, 0);
+			}
+			return bits | CSS_B3_GFLOW;
+		}
+		if (at == vn) {
+			if (!strings)
+				return 0;	/* (a list of tracks alone: not read) */
+			tpl_set(b, 0, v, 0);
+			tpl_set(b, 1, v, vn);
+			tpl_set(b, 2, v, vn);
+			return bits;
+		}
+		tpl_set(b, 0, v + at + 1, vn - at - 1);
+		tpl_set(b, 1, v, at);
+		tpl_set(b, 2, v, strings ? at : 0);
+		return bits;
+	}
+	if (pn == 11 && starts(p, pn, "grid-column"))
+		return grid_lines(v, vn, &b->gl[0]) ? CSS_B3_GCOL : 0;
+	if (pn == 8 && starts(p, pn, "grid-row"))
+		return grid_lines(v, vn, &b->gl[2]) ? CSS_B3_GROW_ : 0;
+	if (pn == 17 && starts(p, pn, "grid-column-start"))
+		return grid_line(v, vn, &b->gl[0]) ? CSS_B3_GCOL : 0;
+	if (pn == 15 && starts(p, pn, "grid-column-end"))
+		return grid_line(v, vn, &b->gl[1]) ? CSS_B3_GCOL : 0;
+	if (pn == 14 && starts(p, pn, "grid-row-start"))
+		return grid_line(v, vn, &b->gl[2]) ? CSS_B3_GROW_ : 0;
+	if (pn == 12 && starts(p, pn, "grid-row-end"))
+		return grid_line(v, vn, &b->gl[3]) ? CSS_B3_GROW_ : 0;
+	if (pn == 9 && starts(p, pn, "grid-area")) {
+		/* a name, or row-start / column-start / row-end / column-end */
+		const char *part[4];
+		size_t pl[4], a = 0;
+		int np = 0;
+
+		while (a <= vn && np < 4) {
+			size_t e = a + slash_at(v + a, vn - a);
+
+			part[np] = v + a;
+			pl[np++] = e - a;
+			a = e + 1;
+		}
+		b->garea = 0;
+		for (i = 0; i < 4; i++)
+			b->gl[i] = 0;
+		if (np == 1) {
+			const char *q;
+			size_t qn;
+
+			n = words(part[0], pl[0], w, wn, 2);
+			if (n != 1)
+				return 0;
+			q = w[0];
+			qn = wn[0];
+			if (!is_kw(q, qn, "auto") && !is_kw(q, qn, "span")
+				&& !(q[0] >= '0' && q[0] <= '9') && q[0] != '-') {
+				b->garea = hash_bytes(q, qn);
+				return CSS_B3_GAREA | CSS_B3_GCOL | CSS_B3_GROW_;
+			}
+		}
+		if (!grid_line(part[0], pl[0], &b->gl[2]))
+			return 0;
+		if (np > 1 && !grid_line(part[1], pl[1], &b->gl[0]))
+			return 0;
+		if (np > 2 && !grid_line(part[2], pl[2], &b->gl[3]))
+			return 0;
+		if (np > 3 && !grid_line(part[3], pl[3], &b->gl[1]))
+			return 0;
+		return CSS_B3_GAREA | CSS_B3_GCOL | CSS_B3_GROW_;
+	}
+	if (pn == 14 && starts(p, pn, "grid-auto-flow")) {
+		n = words(v, vn, w, wn, 3);
+		if (n < 1 || n > 2)
+			return 0;
+		b->gflow = 0;
+		for (i = 0; i < n; i++)
+			if (is_kw(w[i], wn[i], "column"))
+				b->gflow |= CSS_GF_COLUMN;
+			else if (is_kw(w[i], wn[i], "dense"))
+				b->gflow |= CSS_GF_DENSE;
+			else if (!is_kw(w[i], wn[i], "row"))
+				return 0;
+		return CSS_B3_GFLOW;
+	}
+	if (pn == 14 && starts(p, pn, "grid-auto-rows")) {
+		auto_track(v, vn, &b->arows);
+		return CSS_B3_AROWS;
+	}
+	if (pn == 17 && starts(p, pn, "grid-auto-columns")) {
+		auto_track(v, vn, &b->acols);
+		return CSS_B3_ACOLS;
+	}
+	return 0;
+}
+
+/* one declaration about the box into *b: the CSS_B_* bits it set (0: none),
+ * the CSS_B2_* bits into *set2 and the CSS_B3_* bits (flex, grid) into
+ * *set3 */
+static unsigned long box_decl(const char *p, size_t pn, const char *v,
+	size_t vn, struct css_box *b, unsigned long *set2, unsigned long *set3)
+{
+
 	static const char *const sides[] = { "top", "right", "bottom", "left" };
 	struct css_len l[4];
 	int i;
@@ -2414,10 +2979,23 @@ static unsigned long box_decl(const char *p, size_t pn, const char *v,
 			b->disp = CSS_DI_TABLE_ROW;
 		else if (is_kw(v, vn, "table-cell"))
 			b->disp = CSS_DI_TABLE_CELL;
+		else if (is_kw(v, vn, "flex") || is_kw(v, vn, "-webkit-box")
+			|| is_kw(v, vn, "-webkit-flex") || is_kw(v, vn, "-ms-flexbox"))
+			b->disp = CSS_DI_FLEX;
+		else if (is_kw(v, vn, "inline-flex") || is_kw(v, vn, "-webkit-inline-box")
+			|| is_kw(v, vn, "-webkit-inline-flex"))
+			b->disp = CSS_DI_INLINE_FLEX;
+		else if (is_kw(v, vn, "grid"))
+			b->disp = CSS_DI_GRID;
+		else if (is_kw(v, vn, "inline-grid"))
+			b->disp = CSS_DI_INLINE_GRID;
+		else if (is_kw(v, vn, "contents"))
+			b->disp = CSS_DI_CONTENTS;
 		else
 			return 0;
 		return CSS_B_DISP;
 	}
+	*set3 |= fg_decl(p, pn, v, vn, b);
 	return 0;
 }
 
@@ -2613,9 +3191,19 @@ static void end_rule(struct css_sheet *s)
 		}
 		if (boxes) {
 			/* (first: the font shorthand is the text's too) */
-			unsigned long bits2 = 0;
-			unsigned long bits = box_decl(p, pn, v, vn, &bd.b, &bits2);
+			unsigned long bits2 = 0, bits3 = 0;
+			unsigned long bits = box_decl(p, pn, v, vn, &bd.b, &bits2, &bits3);
+			int k;
 
+			/* (a grid's templates, kept: the text goes) */
+			for (k = 0; k < 3; k++)
+				if (bits3 & (CSS_B3_TCOLS << k)) {
+					bd.b.tpl_at[k] = bd.b.tpl[k] ? cpool_add(s, -1,
+						bd.b.tpl[k], bd.b.tpl_n[k]) : 0;
+					bd.b.tpl[k] = NULL;
+					if (bd.b.tpl_at[k] == 0)
+						bd.b.tpl_n[k] = 0;
+				}
 			if ((bits2 & CSS_B2_BGI) && bd.b.bgsrc) {
 				/* (the url, kept: the text goes) */
 				bd.b.bgi = cpool_add(s, s->url_at, bd.b.bgsrc, bd.b.bgsrc_n);
@@ -2626,12 +3214,15 @@ static void end_rule(struct css_sheet *s)
 				bd.b.bgi = 0;
 			bd.b.set |= bits;
 			bd.b.set2 |= bits2;
+			bd.b.set3 |= bits3;
 			if (imp) {
 				bd.imp |= bits;
 				bd.imp2 |= bits2;
+				bd.imp3 |= bits3;
 			} else {
 				bd.imp &= ~bits;
 				bd.imp2 &= ~bits2;
+				bd.imp3 &= ~bits3;
 			}
 		}
 		if (text_decl(s, p, pn, v, vn, imp, &t))
@@ -2673,7 +3264,7 @@ static void end_rule(struct css_sheet *s)
 		 * minutes ago", "Search", a logo's name.)
 		 */
 	}
-	if ((bd.b.set || bd.b.set2) && s->nboxes < MAX_BOX_DECLS) {
+	if ((bd.b.set || bd.b.set2 || bd.b.set3) && s->nboxes < MAX_BOX_DECLS) {
 		if (s->nboxes == s->boxes_cap) {
 			int c = s->boxes_cap ? s->boxes_cap * 2 : 32;
 			struct bdecl *q = xrealloc(s->boxes, (size_t)c * sizeof *q);
@@ -3279,9 +3870,9 @@ static void try_bucket(struct css_sheet *s, unsigned b, const struct doc *d,
 				const struct rule *o = w->box[k];
 				const struct bdecl *ob = o ? &s->boxes[o->box] : NULL;
 
-				if (box_bit(bd->b.set, bd->b.set2, k)
-					&& beats(box_bit(bd->imp, bd->imp2, k), r,
-					ob ? box_bit(ob->imp, ob->imp2, k) : 0, o))
+				if (box_bit(bd->b.set, bd->b.set2, bd->b.set3, k)
+					&& beats(box_bit(bd->imp, bd->imp2, bd->imp3, k), r,
+					ob ? box_bit(ob->imp, ob->imp2, ob->imp3, k) : 0, o))
 					w->box[k] = r;
 			}
 		}
@@ -3479,6 +4070,43 @@ static void box_take(struct css_box *b, const struct css_box *a, int k)
 {
 	unsigned long bit = 1UL << (k % CSS_B_NBITS);
 
+	if (k >= CSS_B_NBITS + CSS_B2_NBITS) {
+		unsigned long bit3 = 1UL << (k - CSS_B_NBITS - CSS_B2_NBITS);
+		int t = -1;
+
+		switch (bit3) {
+		case CSS_B3_FDIR: b->fdir = a->fdir; break;
+		case CSS_B3_FWRAP: b->fwrap = a->fwrap; break;
+		case CSS_B3_JC: b->jc = a->jc; break;
+		case CSS_B3_AI: b->ai = a->ai; break;
+		case CSS_B3_AS: b->as = a->as; break;
+		case CSS_B3_JI: b->ji = a->ji; break;
+		case CSS_B3_JS: b->js = a->js; break;
+		case CSS_B3_GROW: b->grow = a->grow; break;
+		case CSS_B3_SHRINK: b->shrink = a->shrink; break;
+		case CSS_B3_BASIS: b->basis = a->basis; break;
+		case CSS_B3_ORDER: b->order = a->order; break;
+		case CSS_B3_RGAP: b->gap[0] = a->gap[0]; break;
+		case CSS_B3_CGAP: b->gap[1] = a->gap[1]; break;
+		case CSS_B3_TCOLS: t = 0; break;
+		case CSS_B3_TROWS: t = 1; break;
+		case CSS_B3_AREAS: t = 2; break;
+		case CSS_B3_GCOL: b->gl[0] = a->gl[0]; b->gl[1] = a->gl[1]; break;
+		case CSS_B3_GROW_: b->gl[2] = a->gl[2]; b->gl[3] = a->gl[3]; break;
+		case CSS_B3_GAREA: b->garea = a->garea; break;
+		case CSS_B3_GFLOW: b->gflow = a->gflow; break;
+		case CSS_B3_AROWS: b->arows = a->arows; break;
+		case CSS_B3_ACOLS: b->acols = a->acols; break;
+		default: break;
+		}
+		if (t >= 0) {
+			b->tpl[t] = a->tpl[t];
+			b->tpl_n[t] = a->tpl_n[t];
+			b->tpl_at[t] = a->tpl_at[t];
+		}
+		b->set3 |= bit3;
+		return;
+	}
 	if (k >= CSS_B_NBITS) {
 		k -= CSS_B_NBITS;
 		if (k < 4)
@@ -3538,11 +4166,19 @@ static void box_take(struct css_box *b, const struct css_box *a, int k)
 	b->set |= bit;
 }
 
-/* the background-image the sheet's rules gave b, where it is kept */
+/* the background-image the sheet's rules gave b, where it is kept; a
+ * grid's templates likewise */
 static void bg_url(const struct css_sheet *s, struct css_box *b)
 {
 	const char *u;
+	int k;
 
+	for (k = 0; k < 3; k++)
+		if ((b->set3 & (CSS_B3_TCOLS << k)) && b->tpl_at[k]) {
+			b->tpl[k] = s->cpool + b->tpl_at[k] - 1;
+			b->tpl_n[k] = (unsigned short)strlen(b->tpl[k]);
+			b->tpl_at[k] = 0;
+		}
 	if (!(b->set2 & CSS_B2_BGI) || b->bgi == 0)
 		return;
 	u = s->cpool + b->bgi - 1;
@@ -3558,7 +4194,7 @@ static void box_over(struct css_box *b, const struct css_box *t)
 	int k;
 
 	for (k = 0; k < BOX_NBITS; k++)
-		if (box_bit(t->set, t->set2, k))
+		if (box_bit(t->set, t->set2, t->set3, k))
 			box_take(b, t, k);
 }
 
@@ -3774,14 +4410,16 @@ void css_inline_box(const char *style, struct css_box *b)
 		e = decl_end(p, end);
 		if (split_decl(p, e, &n, &pn, &v, &vn, &imp, nbuf, sizeof nbuf)) {
 			struct css_box t;
-			unsigned long bits, bits2 = 0;
+			unsigned long bits, bits2 = 0, bits3 = 0;
 			int k;
 
 			p = n;
 			memset(&t, 0, sizeof t);
-			bits = box_decl(p, pn, v, vn, &t, &bits2);
+			/* (grid-column-start then -end: the one keeps the other) */
+			memcpy(t.gl, b->gl, sizeof t.gl);
+			bits = box_decl(p, pn, v, vn, &t, &bits2, &bits3);
 			for (k = 0; k < BOX_NBITS; k++)
-				if (box_bit(bits, bits2, k))
+				if (box_bit(bits, bits2, bits3, k))
 					box_take(b, &t, k);
 		}
 		p = e + 1;
@@ -4128,4 +4766,14 @@ int css_inline_shows(const char *css)
 		return *v && *v != ';' && !starts(v, strlen(v), "none");
 	}
 	return 0;
+}
+
+int css_parse_len(const char *v, size_t vn, struct css_len *l)
+{
+	return parse_len(v, vn, l);
+}
+
+unsigned long css_name_hash(const char *s, size_t n)
+{
+	return hash_bytes(s, n);
 }

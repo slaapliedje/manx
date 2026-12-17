@@ -81,11 +81,16 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   the window's pixels with the card's 2D engine. CSS boxes are drawn:
   margins, borders, backgrounds (colours, and pictures repeated or placed,
   `<body background=>` too), floats, positioned elements, `::before` and
-  `::after`.
+  `::after`. Flex containers lay their items out in rows (wrapping,
+  growing and shrinking, justified and aligned as the sheet says) or
+  columns; grids put theirs in the cells of their template (lengths,
+  `fr` shares, `auto`, `repeat()`, `auto-fill`, `minmax()`, named areas,
+  spans). A container too narrow for its items' narrowest side by side
+  wraps them, or lays them out one below the other.
 
-What it doesn't do: JavaScript, much of CSS layout (flexbox, grid, CSS
-tables of more than one row, overflow other than hidden, background sizes
-and gradients), SVG pictures.
+What it doesn't do: JavaScript, some of CSS layout (CSS tables of more
+than one row, overflow other than hidden, background sizes and
+gradients), SVG pictures.
 
 ## On the TT030 (68030, 32 MHz)
 

@@ -365,6 +365,313 @@ static void check_minmax(const char *name, const char *html, unsigned long bg,
 	doc_free(&d);
 }
 
+/* the box with background bg: at x, w wide, h tall, its top at top
+ * (-1: not checked) */
+static void check_box(const char *name, const char *html, unsigned long bg,
+	int x, int w, long h, long top)
+{
+	struct page pg;
+	struct doc d;
+	const struct lbox *b;
+	const long *t;
+	long got_top = -1;
+
+	lay_px(html, &pg, &d);
+	b = box_bg(&pg, bg);
+	t = layout_tops(&pg);
+	if (b && t)
+		got_top = t[b->line] + b->dy;
+	runs++;
+	if (b == NULL || (x >= 0 && b->x != x) || (w >= 0 && b->w != w)
+		|| (h >= 0 && b->h != h) || (top >= 0 && got_top != top)) {
+		fails++;
+		printf("FAIL %s: x=%d w=%d h=%ld top=%ld, not %d %d %ld %ld\n", name,
+			b ? b->x : -1, b ? b->w : -1, b ? b->h : -1L, got_top, x, w, h, top);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+}
+
+/* line n of html laid out with (fake) metrics is want */
+static void check_text(const char *name, const char *html, unsigned long n, const char *want)
+{
+	struct page pg;
+	struct doc d;
+	int ok;
+
+	char got[64];
+	size_t i, k = 0;
+
+	lay_px(html, &pg, &d);
+	/* (its text, the spacers' control bytes left out) */
+	if (n < pg.nlines)
+		for (i = 0; i < pg.lines[n].len && k < sizeof got - 1; i++)
+			if ((unsigned char)pg.text[pg.lines[n].off + i] >= 0x20)
+				got[k++] = pg.text[pg.lines[n].off + i];
+	got[k] = '\0';
+	ok = n < pg.nlines && strcmp(got, want) == 0;
+	runs++;
+	if (!ok) {
+		fails++;
+		printf("FAIL %s: line %lu is \"%s\", not \"%s\"\n", name, n, got, want);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+}
+
+/* flex containers and grids: where their items' boxes land (fake
+ * metrics: 10 px a byte, lines 12 high, the page 400 wide) */
+static void check_flexgrid(void)
+{
+	struct page pg;
+	struct doc d;
+	int ok;
+
+#define R "<div style='width:100px;height:10px;background:#f00'></div>"
+#define B "<div style='width:100px;height:10px;background:#00f'></div>"
+#define G "<div style='width:100px;height:10px;background:#0f0'></div>"
+	/* a row: side by side */
+	check_box("flex: the second beside the first", "<div style='display:flex'>" R B "</div>",
+		0xffUL, 100, 100, 10, 0);
+	check_box("flex: the container", "<div style='display:flex;background:#0f0'>" R B
+		"</div>", 0xff00UL, 0, 400, 10, 0);
+	/* flex: 1 shares the room; gap */
+	check_box("flex: grow", "<div style='display:flex'><div style='flex:1;height:10px;"
+		"background:#f00'></div><div style='flex:1;height:10px;background:#00f'></div>"
+		"</div>", 0xffUL, 200, 200, 10, 0);
+	check_box("flex: grow 2:1", "<div style='display:flex'><div style='flex:2;height:10px;"
+		"background:#f00'></div><div style='flex:1;height:10px;background:#00f'></div>"
+		"</div>", 0xff0000UL, 0, 266, 10, 0);
+	check_box("flex: gap", "<div style='display:flex;gap:20px'><div style='flex:1;"
+		"height:10px;background:#f00'></div><div style='flex:1;height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 210, 190, 10, 0);
+	check_box("flex: basis", "<div style='display:flex'><div style='flex:0 0 150px;"
+		"height:10px;background:#f00'></div>" B "</div>", 0xffUL, 150, 100, 10, 0);
+	/* shrink: two of 300 in 400 */
+	check_box("flex: shrink", "<div style='display:flex'><div style='width:300px;"
+		"height:10px;background:#f00'>ab</div><div style='width:300px;height:10px;"
+		"background:#00f'>cd</div></div>", 0xffUL, 200, 200, -1, 0);
+	check_box("flex: shrink 0", "<div style='display:flex'><div style='width:300px;"
+		"flex-shrink:0;height:10px;background:#f00'>ab</div><div style='width:300px;"
+		"height:10px;background:#00f'>cd</div></div>", 0xffUL, 300, 100, -1, 0);
+	/* justify-content */
+	check_box("flex: flex-end", "<div style='display:flex;justify-content:flex-end'>" R B
+		"</div>", 0xff0000UL, 200, 100, 10, 0);
+	check_box("flex: center", "<div style='display:flex;justify-content:center'>" R B
+		"</div>", 0xff0000UL, 100, 100, 10, 0);
+	check_box("flex: space-between", "<div style='display:flex;justify-content:"
+		"space-between'>" R B "</div>", 0xffUL, 300, 100, 10, 0);
+	check_box("flex: space-around", "<div style='display:flex;justify-content:"
+		"space-around'>" R B "</div>", 0xff0000UL, 50, 100, 10, 0);
+	check_box("flex: space-evenly", "<div style='display:flex;justify-content:"
+		"space-evenly'>" R B G "</div>", 0xffUL, 150, 100, 10, 0);
+	check_box("flex: margin-left auto", "<div style='display:flex'>" R
+		"<div style='margin-left:auto;width:100px;height:10px;background:#00f'></div>"
+		"</div>", 0xffUL, 300, 100, 10, 0);
+	check_box("flex: row-reverse", "<div style='display:flex;flex-direction:row-reverse'>"
+		R B "</div>", 0xff0000UL, 300, 100, 10, 0);
+	/* wrapping: the third on the next line */
+	check_box("flex: wrap", "<div style='display:flex;flex-wrap:wrap'>"
+		"<div style='width:150px;height:10px;background:#f00'></div>"
+		"<div style='width:150px;height:10px;background:#f00'></div>"
+		"<div style='width:150px;height:10px;background:#00f'></div></div>",
+		0xffUL, 0, 150, 10, 10);
+	check_box("flex: wrap, row gap", "<div style='display:flex;flex-wrap:wrap;gap:8px'>"
+		"<div style='width:150px;height:10px;background:#f00'></div>"
+		"<div style='width:150px;height:10px;background:#f00'></div>"
+		"<div style='width:150px;height:10px;background:#00f'></div></div>",
+		0xffUL, 0, 150, 10, 18);
+	/* nowrap, but the words don't fit: wraps all the same */
+	check_box("flex: too narrow wraps", "<div style='display:flex'>"
+		"<div style='background:#f00'>aaaaaaaaaaaaaaaaaaaa</div>"
+		"<div style='background:#f00'>aaaaaaaaaaaaaaaaaaaa</div>"
+		"<div style='background:#00f'>aaaaaaaaaaaaaaaaaaaa</div></div>",
+		0xffUL, 0, 200, 12, 12);
+	/* across: stretched to the tallest; or at the top, middle, bottom */
+	check_box("flex: stretch", "<div style='display:flex'><div style='width:100px;"
+		"background:#f00'>a</div><div style='width:100px;height:30px;background:#00f'>"
+		"</div></div>", 0xff0000UL, 0, 100, 30, 0);
+	check_box("flex: flex-start", "<div style='display:flex;align-items:flex-start'>"
+		"<div style='width:100px;background:#f00'>a</div><div style='width:100px;"
+		"height:30px;background:#00f'></div></div>", 0xff0000UL, 0, 100, 12, 0);
+	check_box("flex: align center", "<div style='display:flex;align-items:center'>" R
+		"<div style='width:100px;height:30px;background:#00f'></div></div>",
+		0xff0000UL, 0, 100, 10, 10);
+	check_box("flex: align end", "<div style='display:flex;align-items:flex-end'>" R
+		"<div style='width:100px;height:30px;background:#00f'></div></div>",
+		0xff0000UL, 0, 100, 10, 20);
+	check_box("flex: align-self", "<div style='display:flex'><div style='align-self:"
+		"flex-end;width:100px;height:10px;background:#f00'></div><div style='width:100px;"
+		"height:30px;background:#00f'></div></div>", 0xff0000UL, 0, 100, 10, 20);
+	/* order */
+	check_box("flex: order", "<div style='display:flex'>" R "<div style='order:-1;"
+		"width:100px;height:10px;background:#00f'></div></div>", 0xffUL, 0, 100, 10, 0);
+	/* a column: one below the other, the gap between; in the flow */
+	check_box("flex column", "<div style='display:flex;flex-direction:column;gap:10px'>"
+		"<div style='height:10px;background:#f00'></div><div style='height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 0, 400, 10, 20);
+	check_box("flex column: centred", "<div style='display:flex;flex-direction:column;"
+		"align-items:center'>" R B "</div>", 0xffUL, 150, 100, 10, 10);
+	check_box("flex column: reverse", "<div style='display:flex;flex-direction:"
+		"column-reverse'>" R B "</div>", 0xffUL, 0, 100, 10, 0);
+	/* the items' margins, padding and borders are their own */
+	check_box("flex: an item's margin", "<div style='display:flex'><div style='width:100px;"
+		"height:10px;margin:5px;padding:5px;background:#f00'></div>" B "</div>",
+		0xffUL, 120, 100, 10, 0);
+	check_box("flex: an item's padding box", "<div style='display:flex'><div style="
+		"'width:100px;height:10px;margin:5px;padding:5px;background:#f00'></div>" B
+		"</div>", 0xff0000UL, 5, 110, 20, 5);
+	/* display: contents: its children are the items */
+	check_box("flex: display contents", "<div style='display:flex'><div style='display:"
+		"contents'>" R B "</div></div>", 0xffUL, 100, 100, 10, 0);
+	/* text in the items, and bare text as an item */
+	check_text("flex: text", "<div style='display:flex;gap:20px'><div>ab</div><div>cd"
+		"</div></div>", 0, "abcd");
+	check_text("flex: bare text", "<div style='display:flex'>ab<div>cd</div></div>",
+		0, "abcd");
+	check_text("flex: a link's text", "<div style='display:flex'><a href=x>ab</a>"
+		"<div>cd</div></div>", 0, "abcd");
+	/* a link in an item */
+	lay_px("<div style='display:flex'><div><a href='x' id=q>ab</a></div><div>cd</div></div>",
+		&pg, &d);
+	ok = pg.nlinks == 1 && pg.links[0].line == 0 && layout_anchor(&pg, "q") == 0;
+	runs++;
+	if (!ok) {
+		fails++;
+		printf("FAIL flex: a link and an anchor in an item (%lu links)\n", pg.nlinks);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+	/* without metrics: blocks */
+	check("flex in a terminal", "<div style='display:flex'><div>ab</div><div>cd</div></div>",
+		40, TCS_ASCII, "ab\ncd\n");
+
+	/* grids */
+	check_box("grid: px and fr", "<div style='display:grid;grid-template-columns:100px 1fr'>"
+		"<div style='height:10px;background:#f00'></div><div style='height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 100, 300, 10, 0);
+	check_box("grid: repeat, gap", "<div style='display:grid;grid-template-columns:"
+		"repeat(2, 1fr);gap:20px'><div style='height:10px;background:#f00'></div>"
+		"<div style='height:10px;background:#00f'></div></div>", 0xffUL, 210, 190, 10, 0);
+	check_box("grid: fr shares", "<div style='display:grid;grid-template-columns:1fr 3fr'>"
+		"<div style='height:10px;background:#f00'></div><div style='height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 100, 300, 10, 0);
+	check_box("grid: auto-fill", "<div style='display:grid;grid-template-columns:"
+		"repeat(auto-fill, 100px)'>" R R R R B "</div>", 0xffUL, 0, 100, 10, 10);
+	check_box("grid: auto-fill, minmax", "<div style='display:grid;grid-template-columns:"
+		"repeat(auto-fill, minmax(150px, 1fr))'>" R "<div style='height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 200, 200, 10, 0);
+	check_box("grid: auto-fit collapses", "<div style='display:grid;grid-template-columns:"
+		"repeat(auto-fit, minmax(100px, 1fr))'>" R "<div style='height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 200, 200, 10, 0);
+	check_box("grid: auto-fill leaves room", "<div style='display:grid;grid-template-"
+		"columns:repeat(auto-fill, minmax(100px, 1fr))'>" R "<div style='height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 100, 100, 10, 0);
+	check_box("grid: the second row", "<div style='display:grid;grid-template-columns:"
+		"1fr 1fr'><div style='height:10px;background:#f00'></div><div style='height:30px;"
+		"background:#f00'></div><div style='height:10px;background:#00f'></div></div>",
+		0xffUL, 0, 200, 10, 30);
+	check_box("grid: row gap", "<div style='display:grid;grid-template-columns:1fr 1fr;"
+		"row-gap:7px'>" R R B "</div>", 0xffUL, 0, 100, 10, 17);
+	/* spans, lines, areas */
+	check_box("grid: column span", "<div style='display:grid;grid-template-columns:"
+		"100px 100px 100px'><div style='grid-column:span 2;height:10px;background:#00f'>"
+		"</div>" R "</div>", 0xffUL, 0, 200, 10, 0);
+	check_box("grid: column lines", "<div style='display:grid;grid-template-columns:"
+		"100px 100px 100px'><div style='grid-column:2 / 4;height:10px;background:#00f'>"
+		"</div>" R "</div>", 0xffUL, 100, 200, 10, 0);
+	check_box("grid: the rest after", "<div style='display:grid;grid-template-columns:"
+		"100px 100px 100px'><div style='grid-column:2 / 4;height:10px;background:#f00'>"
+		"</div>" B "</div>", 0xffUL, 0, 100, 10, 10);
+	check_box("grid: dense fills the hole", "<div style='display:grid;grid-auto-flow:dense;"
+		"grid-template-columns:100px 100px 100px'><div style='grid-column:2 / 4;"
+		"height:10px;background:#f00'></div>" B "</div>", 0xffUL, 0, 100, 10, 0);
+	check_box("grid: row span", "<div style='display:grid;grid-template-columns:"
+		"100px 100px'><div style='grid-row:span 2;height:50px;background:#f00'></div>"
+		R "<div style='height:10px;background:#00f'></div></div>", 0xffUL, 100, 100, 10, 10);
+	check_box("grid: row span stretches the last row", "<div style='display:grid;"
+		"grid-template-columns:100px 100px'><div style='grid-row:span 2;height:50px;"
+		"background:#f00'></div>" G "<div style='background:#00f'>a</div></div>",
+		0xffUL, 100, 100, 40, 10);
+	check_box("grid: ... the container as tall", "<div style='display:grid;background:#0f0;"
+		"grid-template-columns:100px 100px'><div style='grid-row:span 2;height:50px;"
+		"background:#f00'></div>" B "<div style='height:10px;background:#00f'></div></div>",
+		0xff00UL, 0, 400, 50, 0);
+	check_box("grid: areas", "<div style='display:grid;grid-template-columns:100px 1fr;"
+		"grid-template-areas:\"h h\" \"s m\"'><div style='grid-area:m;height:10px;"
+		"background:#00f'></div><div style='grid-area:h;height:10px;background:#f00'>"
+		"</div><div style='grid-area:s;height:10px;background:#0f0'></div></div>",
+		0xffUL, 100, 300, 10, 10);
+	check_box("grid: areas, the header", "<div style='display:grid;grid-template-columns:"
+		"100px 1fr;grid-template-areas:\"h h\" \"s m\"'><div style='grid-area:m;height:10px;"
+		"background:#00f'></div><div style='grid-area:h;height:10px;background:#f00'>"
+		"</div><div style='grid-area:s;height:10px;background:#0f0'></div></div>",
+		0xff0000UL, 0, 400, 10, 0);
+	check_box("grid: grid-template shorthand", "<div style='display:grid;grid-template:"
+		"\"a b\" 20px / 100px 1fr'><div style='background:#f00'></div><div style="
+		"'background:#00f'></div></div>", 0xffUL, 100, 300, 20, 0);
+	/* the rows' template and grid-auto-rows */
+	check_box("grid: template rows", "<div style='display:grid;grid-template-columns:1fr;"
+		"grid-template-rows:30px 30px'><div style='background:#f00'>a</div>"
+		"<div style='background:#00f'>b</div></div>", 0xffUL, 0, 400, 30, 30);
+	check_box("grid: auto rows", "<div style='display:grid;grid-template-columns:1fr;"
+		"grid-auto-rows:25px'><div style='background:#f00'>a</div>"
+		"<div style='background:#00f'>b</div></div>", 0xffUL, 0, 400, 25, 25);
+	/* items in their cells */
+	check_box("grid: justify-items center", "<div style='display:grid;grid-template-columns:"
+		"200px 200px;justify-items:center'>" R B "</div>", 0xffUL, 250, 100, 10, 0);
+	check_box("grid: justify-self end", "<div style='display:grid;grid-template-columns:"
+		"200px 200px'>" R "<div style='justify-self:end;width:100px;height:10px;"
+		"background:#00f'></div></div>", 0xffUL, 300, 100, 10, 0);
+	check_box("grid: align-items end", "<div style='display:grid;grid-template-columns:"
+		"200px 200px;align-items:end'><div style='height:30px;background:#f00'></div>"
+		"<div style='height:10px;background:#00f'></div></div>", 0xffUL, 200, 200, 10, 20);
+	check_box("grid: stretch", "<div style='display:grid;grid-template-columns:"
+		"200px 200px'><div style='height:30px;background:#f00'></div>"
+		"<div style='background:#00f'>a</div></div>", 0xffUL, 200, 200, 30, 0);
+	/* auto-flow column */
+	check_box("grid: auto-flow column", "<div style='display:grid;grid-auto-flow:column;"
+		"grid-template-rows:20px 20px'><div style='background:#f00'>a</div>"
+		"<div style='background:#f00'>b</div><div style='background:#00f'>c</div>"
+		"<div style='background:#f00'>d</div></div>", 0xffUL, 200, 200, 20, 0);
+	/* auto columns: their content, stretched to fill */
+	check_box("grid: auto columns", "<div style='display:grid;grid-template-columns:"
+		"auto auto'><div style='background:#f00'>a</div><div style='background:#00f'>abc"
+		"</div></div>", 0xffUL, 190, 210, 12, 0);
+	check_box("grid: max-content", "<div style='display:grid;grid-template-columns:"
+		"max-content 1fr'><div style='background:#f00'>ab cd</div><div style="
+		"'background:#00f'>x</div></div>", 0xffUL, 50, 350, 12, 0);
+	check_box("grid: min-content", "<div style='display:grid;grid-template-columns:"
+		"min-content 1fr'><div style='background:#f00'>ab cd</div><div style="
+		"'background:#00f'>x</div></div>", 0xffUL, 20, 380, -1, 0);
+	/* too narrow for its columns: blocks */
+	check_box("grid: too narrow, as blocks", "<div style='display:grid;grid-template-"
+		"columns:300px 300px'><div style='height:10px;background:#f00'></div>"
+		"<div style='height:10px;background:#00f'></div></div>", 0xffUL, 0, 400, 10, 10);
+	/* one column, no template: in cells still, one below the other */
+	check_box("grid: one column", "<div style='display:grid;gap:10px'>" R B "</div>",
+		0xffUL, 0, 100, 10, 20);
+	/* a float that is a container: its items, and as wide as they are */
+	check_box("float: a flex container", "<div style='float:left;display:flex;gap:10px;"
+		"background:#0f0'>" R "<div style='width:50px;height:10px;background:#00f'>"
+		"</div></div>x", 0xffUL, 110, 50, 10, 0);
+	check_box("float: ... as wide as its items", "<div style='float:left;display:flex;"
+		"gap:10px;background:#0f0'>" R "<div style='width:50px;height:10px;"
+		"background:#00f'></div></div>x", 0xff00UL, 0, 160, 10, 0);
+	/* nested: a flex row in a grid cell */
+	check_box("grid: flex in a cell", "<div style='display:grid;grid-template-columns:"
+		"200px 200px'><div style='display:flex'>" R "<div style='width:50px;height:10px;"
+		"background:#00f'></div></div>" G "</div>", 0xffUL, 100, 50, 10, 0);
+	/* text */
+	check_text("grid: text", "<div style='display:grid;grid-template-columns:100px 1fr'>"
+		"<div>ab</div><div>cd</div></div>", 0, "abcd");
+	check("grid in a terminal", "<div style='display:grid'><div>ab</div><div>cd</div></div>",
+		40, TCS_ASCII, "ab\ncd\n");
+#undef R
+#undef B
+#undef G
+}
+
 /* the background picture of top page top whose url() is src: its
  * lbox.bgi, or 0 */
 static unsigned bgi_of(const struct page *top, const char *src)
@@ -1009,6 +1316,7 @@ int main(void)
 		doc_free(&d);
 	}
 	check_positioned();
+	check_flexgrid();
 	printf("layout: %d/%d passed\n", runs - fails, runs);
 	return fails != 0;
 }

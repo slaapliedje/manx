@@ -286,6 +286,54 @@ static void box(const char *name, const char *css, const char *body, int tag,
 		sprintf(got + strlen(got), "z=%d ", b.z);
 	if (b.set2 & CSS_B2_OVF)
 		sprintf(got + strlen(got), "clip=%d ", b.clip);
+	/* flex and grid */
+	if (b.set3 & CSS_B3_FDIR)
+		sprintf(got + strlen(got), "fd=%d ", b.fdir);
+	if (b.set3 & CSS_B3_FWRAP)
+		sprintf(got + strlen(got), "fw=%d ", b.fwrap);
+	if (b.set3 & CSS_B3_JC)
+		sprintf(got + strlen(got), "jc=%d ", b.jc);
+	if (b.set3 & CSS_B3_AI)
+		sprintf(got + strlen(got), "ai=%d ", b.ai);
+	if (b.set3 & CSS_B3_AS)
+		sprintf(got + strlen(got), "as=%d ", b.as);
+	if (b.set3 & CSS_B3_JI)
+		sprintf(got + strlen(got), "ji=%d ", b.ji);
+	if (b.set3 & CSS_B3_JS)
+		sprintf(got + strlen(got), "js=%d ", b.js);
+	if (b.set3 & CSS_B3_GROW)
+		sprintf(got + strlen(got), "grow=%d ", b.grow);
+	if (b.set3 & CSS_B3_SHRINK)
+		sprintf(got + strlen(got), "shrink=%d ", b.shrink);
+	if (b.set3 & CSS_B3_BASIS)
+		sprintf(got + strlen(got), "basis=%d.%d%c ", b.basis.v / 10, b.basis.v % 10,
+			"-pe%a"[b.basis.u]);
+	if (b.set3 & CSS_B3_ORDER)
+		sprintf(got + strlen(got), "order=%d ", b.order);
+	if (b.set3 & CSS_B3_RGAP)
+		sprintf(got + strlen(got), "rgap=%d.%d%c ", b.gap[0].v / 10, b.gap[0].v % 10,
+			"-pe%a"[b.gap[0].u]);
+	if (b.set3 & CSS_B3_CGAP)
+		sprintf(got + strlen(got), "cgap=%d.%d%c ", b.gap[1].v / 10, b.gap[1].v % 10,
+			"-pe%a"[b.gap[1].u]);
+	for (i = 0; i < 3; i++)
+		if (b.set3 & (CSS_B3_TCOLS << i))
+			sprintf(got + strlen(got), "t%d='%.*s' ", i, b.tpl[i] ? (int)b.tpl_n[i] : 0,
+				b.tpl[i] ? b.tpl[i] : "");
+	if (b.set3 & CSS_B3_GCOL)
+		sprintf(got + strlen(got), "gc=%d/%d ", b.gl[0], b.gl[1]);
+	if (b.set3 & CSS_B3_GROW_)
+		sprintf(got + strlen(got), "gr=%d/%d ", b.gl[2], b.gl[3]);
+	if (b.set3 & CSS_B3_GAREA)
+		sprintf(got + strlen(got), "ga=%s ", b.garea ? "name" : "-");
+	if (b.set3 & CSS_B3_GFLOW)
+		sprintf(got + strlen(got), "gf=%d ", b.gflow);
+	if (b.set3 & CSS_B3_AROWS)
+		sprintf(got + strlen(got), "ar=%d.%d%c ", b.arows.v / 10, b.arows.v % 10,
+			"-pe%a"[b.arows.u]);
+	if (b.set3 & CSS_B3_ACOLS)
+		sprintf(got + strlen(got), "ac=%d.%d%c ", b.acols.v / 10, b.acols.v % 10,
+			"-pe%a"[b.acols.u]);
 	runs++;
 	if (strcmp(got, want) != 0) {
 		fails++;
@@ -510,6 +558,72 @@ int main(void)
 	check("list-style inline", "", "<ul style='list-style: none inside'><li>a</ul>"
 		"<ul style='list-style:square'><li>b</ul>", "    a||  * b|");
 	/* boxes */
+	/* flex and grid */
+	box("display flex", "div{display:flex}", "<div>x</div>", TAG_DIV, "di=8 ");
+	box("display inline-grid, -webkit-box", "div{display:-webkit-box} p{display:inline-grid}",
+		"<div><p>x</p></div>", TAG_P, "di=11 ");
+	box("display contents", "div{display:contents}", "<div>x</div>", TAG_DIV, "di=12 ");
+	box("flex-flow", "div{flex-flow: column wrap}", "<div>x</div>", TAG_DIV, "fd=3 fw=2 ");
+	box("flex-direction alone keeps the wrap", "div{flex-wrap:wrap} div{flex-direction:row-reverse}",
+		"<div>x</div>", TAG_DIV, "fd=2 fw=2 ");
+	box("justify-content, align-items, align-self",
+		"div{justify-content:space-between;align-items:center} div{align-self:flex-end}",
+		"<div>x</div>", TAG_DIV, "jc=4 ai=4 as=3 ");
+	box("safe center, normal, baseline", "div{justify-content:safe center;align-items:first baseline}",
+		"<div>x</div>", TAG_DIV, "jc=3 ai=5 ");
+	box("place-items, justify-self auto", "div{place-items:center start;justify-self:auto}",
+		"<div>x</div>", TAG_DIV, "ai=4 ji=2 js=0 ");
+	box("flex: 1", "div{flex:1}", "<div>x</div>", TAG_DIV, "grow=100 shrink=100 basis=0.0p ");
+	box("flex: none", "div{flex:none}", "<div>x</div>", TAG_DIV, "grow=0 shrink=0 basis=0.0a ");
+	box("flex: 0 0 200px", "div{flex:0 0 200px}", "<div>x</div>", TAG_DIV,
+		"grow=0 shrink=0 basis=200.0p ");
+	box("flex: 2.5 50%", "div{flex:2.5 50%}", "<div>x</div>", TAG_DIV,
+		"grow=250 shrink=100 basis=50.0% ");
+	box("flex: auto", "div{flex:auto}", "<div>x</div>", TAG_DIV, "grow=100 shrink=100 basis=0.0a ");
+	box("flex-grow, flex-basis content", "div{flex-grow:0.5;flex-basis:content}", "<div>x</div>",
+		TAG_DIV, "grow=50 basis=0.0a ");
+	box("flex: 1 1 auto in style=", "", "<div style='flex:1 1 auto;order:-2'>x</div>", TAG_DIV,
+		"grow=100 shrink=100 basis=0.0a order=-2 ");
+	box("gap: one length", "div{gap:1em}", "<div>x</div>", TAG_DIV, "rgap=1.0e cgap=1.0e ");
+	box("gap: two, grid-gap, row-gap after", "div{grid-gap:10px 2%} div{row-gap:0}",
+		"<div>x</div>", TAG_DIV, "rgap=0.0p cgap=2.0% ");
+	box("gap: normal", "div{column-gap:normal}", "<div>x</div>", TAG_DIV, "cgap=0.0p ");
+	box("grid-template-columns kept as text", "div{grid-template-columns: repeat(3, 1fr) }",
+		"<div>x</div>", TAG_DIV, "t0='repeat(3, 1fr)' ");
+	box("grid-template-columns none", "div{grid-template-columns: 1fr 1fr} div{grid-template-columns:none}",
+		"<div>x</div>", TAG_DIV, "t0='' ");
+	box("grid-template-rows, -areas, in style=", "",
+		"<div style='grid-template-rows:auto 1fr;grid-template-areas:\"a b\" \"c d\"'>x</div>",
+		TAG_DIV, "t1='auto 1fr' t2='\"a b\" \"c d\"' ");
+	box("grid-template: rows / columns", "div{grid-template: 100px auto / 1fr 2fr}",
+		"<div>x</div>", TAG_DIV, "t0='1fr 2fr' t1='100px auto' t2='' ");
+	box("grid-template with areas", "div{grid-template: \"h h\" 50px \"s m\" / 1fr 3fr}",
+		"<div>x</div>", TAG_DIV, "t0='1fr 3fr' t1='\"h h\" 50px \"s m\"' t2='\"h h\" 50px \"s m\"' ");
+	box("grid: auto-flow / columns", "div{grid: auto-flow dense / 1fr 1fr}",
+		"<div>x</div>", TAG_DIV, "t0='1fr 1fr' t1='' t2='' gf=2 ");
+	box("grid: rows / auto-flow", "div{grid: 100px / auto-flow}",
+		"<div>x</div>", TAG_DIV, "t0='' t1='100px' t2='' gf=1 ");
+	box("grid-column: 1 / -1", "div{grid-column: 1 / -1}", "<div>x</div>", TAG_DIV, "gc=1/-1 ");
+	box("grid-column: span 2", "div{grid-column: span 2}", "<div>x</div>", TAG_DIV, "gc=1002/0 ");
+	box("grid-row: 2 / span 3", "div{grid-row: 2 / span 3}", "<div>x</div>", TAG_DIV, "gr=2/1003 ");
+	box("grid-column-start and -end", "div{grid-column-start:2;grid-column-end:4}",
+		"<div>x</div>", TAG_DIV, "gc=2/4 ");
+	box("grid-column-start then -end in style=", "",
+		"<div style='grid-column-start:2;grid-column-end:4'>x</div>", TAG_DIV, "gc=2/4 ");
+	box("grid-column: a named line is auto", "div{grid-column: main-start / main-end}",
+		"<div>x</div>", TAG_DIV, "gc=0/0 ");
+	box("grid-area: a name", "div{grid-area: header}", "<div>x</div>", TAG_DIV,
+		"gc=0/0 gr=0/0 ga=name ");
+	box("grid-area: four lines", "div{grid-area: 1 / 2 / 3 / span 2}", "<div>x</div>", TAG_DIV,
+		"gc=2/1002 gr=1/3 ga=- ");
+	box("grid-auto-flow column dense", "div{grid-auto-flow: column dense}", "<div>x</div>",
+		TAG_DIV, "gf=3 ");
+	box("grid-auto-rows minmax", "div{grid-auto-rows: minmax(100px, auto);grid-auto-columns:auto}",
+		"<div>x</div>", TAG_DIV, "ar=100.0p ac=0.0a ");
+	box("flex !important beats a later rule", "div{flex-grow:2 !important} div{flex-grow:1}",
+		"<div>x</div>", TAG_DIV, "grow=200 ");
+	box("order: not a number", "div{order:first}", "<div>x</div>", TAG_DIV, "");
+
 	box("acid1 dt", "dt{background-color:rgb(204,0,0);margin:0;padding:1em;"
 		"width:10.638%;height:28em;border:.5em solid black;float:left}",
 		"<dl><dt>x</dl>", TAG_DT, "bg=cc0000 m0=0.0p m1=0.0p m2=0.0p m3=0.0p "
