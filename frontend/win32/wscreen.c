@@ -41,6 +41,7 @@ int scr_link_color = 4;		/* blue: links on a white page */
 enum term_cs scr_cs = TCS_UTF8;
 int scr_mouse_row, scr_mouse_col;
 int scr_mouse_x, scr_mouse_y;
+int scr_drag_row, scr_drag_col, scr_drag_x, scr_drag_y;
 int scr_proportional = 1;
 long scr_scroll_target;
 int scr_field_pos, scr_field_clicks;
@@ -526,6 +527,8 @@ static int editing, edit_pos;
 static int field_start;			/* the field's first byte shown */
 static int sel_a, sel_b;		/* the highlighted part of edit_text */
 static DWORD last_click;		/* button 1 in the field: a double? */
+static int pane_press = -1, pane_moved;	/* button 1 down on the pane: where */
+static int press_x, press_y;
 static long sc_top, sc_rows, sc_total;	/* the page, for the scrollbar */
 static int controls_dirty = 1, scroll_dirty = 1;
 static HTHEME edit_theme;
@@ -1972,6 +1975,8 @@ static int on_key(WPARAM vk, int alt)
 		case 'U': k = K_SOURCE; break;
 		case 'S': k = K_SAVE; break;
 		case 'Q': k = K_CLOSE; break;
+		case 'C': k = K_COPY; break;
+		case 'A': k = K_SELALL; break;
 		case VK_OEM_PLUS: case VK_ADD: k = K_ZOOMIN; break;
 		case VK_OEM_MINUS: case VK_SUBTRACT: k = K_ZOOMOUT; break;
 		case '0': case VK_NUMPAD0: k = K_ZOOM0; break;
@@ -2144,13 +2149,60 @@ static void on_button(int x, int y)
 		push_key(K_FIELD);
 		return;
 	}
-	scr_mouse_row = (y - gy) / ch;
-	scr_mouse_col = (x - gx) / cw;
+	if (y < gy || x < gx || (y - gy) / ch >= scr_rows || (x - gx) / cw >= scr_cols)
+		return;
+	/* the page: a click when let go, a selection when moved */
+	pane_press = 1;
+	pane_moved = 0;
+	press_x = x;
+	press_y = y;
+	scr_drag_row = (y - gy) / ch;
+	scr_drag_col = (x - gx) / cw;
+	scr_drag_x = x - pane_x() - PANE_IN;
+	scr_drag_y = y - pane_y();
+	SetCapture(hwnd);
+}
+
+/* the pointer moved with button 1 down on the page: K_DRAG queued (one
+ * at a time, like K_HOVER) once it has moved enough to mean it */
+static void drag_to(int x, int y)
+{
+	if (!pane_moved && abs(x - press_x) + abs(y - press_y) < scale(4))
+		return;
+	pane_moved = 1;
+	scr_mouse_row = y < gy ? -1 : (y - gy) / ch;
+	scr_mouse_col = x < gx ? 0 : (x - gx) / cw;
 	scr_mouse_x = x - pane_x() - PANE_IN;
 	scr_mouse_y = y - pane_y();
-	if (y < gy || x < gx || scr_mouse_row >= scr_rows || scr_mouse_col >= scr_cols)
+	if (kq_n && keyq[(kq_head + kq_n - 1) % (int)(sizeof keyq / sizeof keyq[0])]
+			== K_DRAG)
 		return;
+	push_key(K_DRAG);
+}
+
+/* button 1 let go: the click, or the selection's end */
+static void on_button_up(void)
+{
+	if (pane_press <= 0)
+		return;
+	pane_press = -1;
+	ReleaseCapture();
+	if (pane_moved) {
+		push_key(K_DRAGEND);
+		return;
+	}
+	scr_mouse_row = scr_drag_row;
+	scr_mouse_col = scr_drag_col;
+	scr_mouse_x = scr_drag_x;
+	scr_mouse_y = scr_drag_y;
 	push_key(K_MOUSE);
+}
+
+void scr_copy(const char *s, size_t n, int primary)
+{
+	/* (Windows has no primary selection: only what is copied) */
+	if (!primary && hwnd)
+		clipboard_set(s, (int)n);
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -2220,6 +2272,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		on_button(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
 		return 0;
+	case WM_LBUTTONUP:
+		on_button_up();
+		return 0;
+	case WM_CAPTURECHANGED:
+		if (pane_press > 0 && (HWND)lp != h) {
+			pane_press = -1;
+			if (pane_moved)
+				push_key(K_DRAGEND);
+		}
+		return 0;
 	case WM_MBUTTONDOWN:
 		/* a middle click in the field pastes, as under X; on the
 		 * page it opens a link in a new window */
@@ -2243,7 +2305,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 			tme.dwHoverTime = 0;
 			tracking = TrackMouseEvent(&tme);
 		}
-		if (!(wp & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON)))
+		if (pane_press > 0 && (wp & MK_LBUTTON))
+			drag_to(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+		else if (!(wp & (MK_LBUTTON | MK_MBUTTON | MK_RBUTTON)))
 			hover_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
 		return 0;
 	case WM_MOUSELEAVE:

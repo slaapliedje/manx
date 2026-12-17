@@ -72,6 +72,10 @@ static long g_find_line = -1, g_find_off;
 static char g_msg[300];			/* the status line's message */
 static int g_msg_sticky;		/* ... kept until the next key */
 static long g_hover = -1;		/* xmanx: the link under the pointer */
+static long g_sel_a = -1, g_sel_b = -1;	/* xmanx: text dragged over: where the
+					 * button went down and where it is,
+					 * bytes of g_page.text; -1: none */
+static int g_selecting;			/* ... the button still down */
 static const char *g_downloads;		/* the downloads setting (NULL: the OS's) */
 static char g_info[200];		/* how the page came (TLS etc.) */
 static struct forms g_forms;		/* its form fields */
@@ -143,6 +147,10 @@ static void image_page(const char *url);
 static void hover_moved(void);
 static int prompt_mask(const char *label, char *buf, size_t n, int flags);
 static int confirm(const char *question);
+static int sel_any(void);
+static int text_cols(const char *t, size_t n);
+static unsigned long sel_lo(void);
+static unsigned long sel_hi(void);
 static void https_setup(void);
 static void refresh_plan(const char *content);
 static void feed_hint(int status);
@@ -247,6 +255,28 @@ static void draw_line(int row, long ln)
 		col += scr_put(row, col, p->text + off, (int)(next - off),
 			cell_attr(sp->attr, sp->link) | CA_FG(sp->color));
 		off = next;
+	}
+	/* the selection's part of this line: reversed */
+	if (sel_any() && sel_lo() < end && sel_hi() > l->off) {
+		unsigned long lo = sel_lo(), hi = sel_hi();
+
+		off = l->off;
+		s = l->span;
+		col = l->indent;
+		while (off < end && col < scr_cols) {
+			unsigned long next = end, a, e;
+
+			s = layout_span_at(p, s, off);
+			if (s + 1 < p->nspans && p->spans[s + 1].off < end)
+				next = p->spans[s + 1].off;
+			a = off > lo ? off : lo;
+			e = next < hi ? next : hi;
+			if (a < e)
+				scr_put(row, col + text_cols(p->text + off, a - off),
+					p->text + a, (int)(e - a), CA_REV);
+			col += text_cols(p->text + off, next - off);
+			off = next;
+		}
 	}
 	/* a find match on this line */
 	if (ln == g_find_line && g_find[0]) {
@@ -360,6 +390,33 @@ static void draw_line_px(const struct page *p, int x0, int y, long ln)
 				~SA_UNDER : 0xFF), sp->link) | CA_FG(sp->color), sp->face);
 		x += run_w(p, sp, p->text + off, (int)(next - off));
 		off = next;
+	}
+	/* the selection's part of this line: its text again, reversed
+	 * (pictures stay as they are) */
+	if (p == &g_page && sel_any() && sel_lo() < end && sel_hi() > l->off) {
+		unsigned long lo = sel_lo(), hi = sel_hi();
+
+		off = l->off;
+		s = l->span;
+		x = x0 + l->indent;
+		while (off < end) {
+			unsigned long next = end, a, e;
+			const struct lspan *sp;
+
+			s = layout_span_at(p, s, off);
+			sp = &p->spans[s];
+			if (s + 1 < p->nspans && p->spans[s + 1].off < end)
+				next = p->spans[s + 1].off;
+			a = off > lo ? off : lo;
+			e = next < hi ? next : hi;
+			if (a < e && !(sp->face & LF_IMAGE))
+				scr_text(x + run_w(p, sp, p->text + off, (int)(a - off)),
+					y, sp->asc ? sp->asc : lh->ascent, p->text + a,
+					(int)(e - a), (cell_attr(sp->attr, 0)
+					& ~(CA_UNDER | CA_FIELD)) | CA_REV, sp->face);
+			x += run_w(p, sp, p->text + off, (int)(next - off));
+			off = next;
+		}
 	}
 	/* a find match on this line */
 	if (p == &g_page && ln == g_find_line && g_find[0]) {
@@ -1230,6 +1287,7 @@ static int stop_asked(void)
 			|| k == K_CLOSE)
 			return 1;
 		if (k != K_MOUSE && k != K_SCROLL && k != K_HOVER && k != K_MOUSE2
+			&& k != K_DRAG && k != K_DRAGEND
 			&& g_nkeyq < (int)(sizeof g_keyq / sizeof g_keyq[0]))
 			g_keyq[g_nkeyq++] = k;
 	}
@@ -1321,6 +1379,8 @@ static void load_text(const unsigned char *s, size_t n, const char *url,
 	g_img_busy = g_css_busy = 0;
 	g_refresh_url[0] = '\0';
 	g_hover = -1;
+	g_sel_a = g_sel_b = -1;
+	g_selecting = 0;
 	scr_pointer(0);
 	xfree(g_frames);
 	g_frames = NULL;
@@ -1378,7 +1438,10 @@ static const char help_html[] =
 	"Alt-Left and Alt-Right (or the mouse's back and forward buttons) "
 	"go back and forward, ^D bookmarks, ^H is the history, ^U the "
 	"source, ^S saves, ^+ and ^- change the text's size (^0: as it "
-	"was), ^Q quits. The pointer over a link shows where it goes.</p>"
+	"was), ^Q quits. The pointer over a link shows where it goes; "
+	"dragging over text selects it (the middle button pastes it under "
+	"X), ^C copies it (with nothing selected, the link's URL, or the "
+	"page's), ^A selects the page, Esc lets the selection go.</p>"
 	"<h1>Forms</h1><p>Select a field (Up/Down, Tab) and press Enter: "
 	"type in a text field (Enter moves to the next; in the last one it "
 	"sends the form), tick a checkbox, choose from a list, or press a "
@@ -1482,6 +1545,8 @@ static void doc_reset(void)
 	g_top = 0;
 	g_sel = -1;
 	g_hover = -1;
+	g_sel_a = g_sel_b = -1;
+	g_selecting = 0;
 	scr_pointer(0);
 	g_sel_shown = scr_pixels() == NULL;
 	g_info[0] = '\0';
@@ -3189,6 +3254,18 @@ static int prompt_mask(const char *label, char *buf, size_t n, int flags)
 		k = scr_getkey(-1);
 		switch (k) {
 		case K_HOVER: case K_MOUSE2:	/* (the pointer: nothing here) */
+		case K_DRAG: case K_DRAGEND:
+			continue;
+		case K_COPY:			/* the selection, else all of it */
+			if (sa < sb)
+				scr_copy(buf + sa, sb - sa, 0);
+			else
+				scr_copy(buf, len, 0);
+			continue;
+		case K_SELALL:
+			sa = 0;
+			sb = pos = len;
+			scr_url_sel((int)sa, (int)sb);
 			continue;
 		case K_FIND: k = 6; break;	/* a window's chords, as the
 		case K_BOOKMARK: k = 4; break;	 * editing keys they are here */
@@ -3458,6 +3535,269 @@ static void click2(void)
 
 	if (k >= 0)
 		link_new_window(k);
+}
+
+/* --- a selection: text dragged over ------------------------------------- */
+
+static int sel_any(void)
+{
+	return g_sel_a >= 0 && g_sel_b >= 0 && g_sel_a != g_sel_b;
+}
+
+static unsigned long sel_lo(void)
+{
+	return (unsigned long)(g_sel_a < g_sel_b ? g_sel_a : g_sel_b);
+}
+
+static unsigned long sel_hi(void)
+{
+	return (unsigned long)(g_sel_a < g_sel_b ? g_sel_b : g_sel_a);
+}
+
+/* how wide n bytes at s are in span sp's look: units in fonts, else
+ * columns */
+static int sel_w(const struct page *p, const struct lspan *sp, const char *s, int n)
+{
+	return scr_metrics() ? run_w(p, sp, s, n) : text_cols(s, (size_t)n);
+}
+
+/* the byte of line ln nearest x across it (units in fonts, else
+ * columns): a character's near edge, or the line's end */
+static long sel_byte_on_line(long ln, int x)
+{
+	const struct page *p = &g_page;
+	const struct lline *l = &p->lines[ln];
+	unsigned long off = l->off, end = l->off + l->len, s = l->span;
+	int c = l->indent;
+
+	if (x < c)
+		return (long)off;
+	while (off < end) {
+		unsigned long next = end;
+		const struct lspan *sp;
+		const char *t, *q, *prev;
+		int w, pw = 0, qw;
+
+		s = layout_span_at(p, s, off);
+		sp = &p->spans[s];
+		if (s + 1 < p->nspans && p->spans[s + 1].off < end)
+			next = p->spans[s + 1].off;
+		t = p->text + off;
+		w = sel_w(p, sp, t, (int)(next - off));
+		if (x >= c + w) {
+			c += w;
+			off = next;
+			continue;
+		}
+		/* in this run: a picture is one thing; text, character by
+		 * character, the nearer edge of the one under x */
+		if (sp->face & LF_IMAGE)
+			return x < c + w / 2 ? (long)off : (long)next;
+		for (q = t; q < p->text + next; ) {
+			prev = q;
+			if (scr_cs == TCS_UTF8)
+				utf8_get(&q);
+			else
+				q++;
+			qw = sel_w(p, sp, t, (int)(q - t));
+			if (x < c + (pw + qw) / 2)
+				return (long)(prev - p->text);
+			pw = qw;
+		}
+		return (long)next;
+	}
+	return (long)end;
+}
+
+/* the byte of g_page.text under x, y of the pane (in fonts) or screen
+ * row, col (cells), or -1. Above or below the pane: the line beyond
+ * that edge, and *dir says which way the page should scroll to show
+ * it. */
+static long sel_point(int x, int y, int row, int col, int *dir)
+{
+	const struct page *p = &g_page;
+	long ln, last = (long)p->nlines - 1;
+
+	*dir = 0;
+	if (!g_have_page || p->nlines == 0)
+		return -1;
+	if (scr_metrics() && p->heights) {
+		int ly = 0, h = scr_pane_h();
+
+		if (y < 0) {
+			*dir = -1;
+			ln = g_top > 0 ? g_top - 1 : 0;
+			return (long)p->lines[ln].off;
+		}
+		for (ln = g_top; ln <= last; ln++) {
+			if (y < ly + p->heights[ln].height)
+				break;
+			ly += p->heights[ln].height;
+			if (ly >= h) {
+				*dir = 1;
+				break;
+			}
+		}
+		if (ln > last)
+			ln = last;
+		if (*dir || ln > last)
+			return (long)(p->lines[ln].off + p->lines[ln].len);
+		return sel_byte_on_line(ln, x);
+	}
+	if (row < 1) {
+		*dir = -1;
+		ln = g_top > 0 ? g_top - 1 : 0;
+		return (long)p->lines[ln].off;
+	}
+	if (row > view_rows()) {
+		*dir = 1;
+		ln = g_top + view_rows();
+		if (ln > last)
+			ln = last;
+		return (long)(p->lines[ln].off + p->lines[ln].len);
+	}
+	ln = g_top + row - 1;
+	if (ln > last)
+		return (long)(p->lines[last].off + p->lines[last].len);
+	return sel_byte_on_line(ln, col);
+}
+
+/* the selected text: the lines' parts of it, a newline between lines,
+ * pictures left out; into buf (n bytes), its length */
+static size_t sel_text(char *buf, size_t n)
+{
+	const struct page *p = &g_page;
+	unsigned long lo = sel_lo(), hi = sel_hi(), ln;
+	size_t len = 0;
+	int first = 1;
+
+	for (ln = 0; ln < p->nlines && len + 1 < n; ln++) {
+		const struct lline *l = &p->lines[ln];
+		unsigned long off = l->off, end = l->off + l->len, s = l->span;
+
+		if (end < lo || off > hi || (l->len == 0 && (off <= lo || off >= hi)))
+			continue;
+		if (!first)
+			buf[len++] = '\n';
+		first = 0;
+		while (off < end && len + 1 < n) {
+			unsigned long next = end, a, e;
+			const struct lspan *sp;
+
+			s = layout_span_at(p, s, off);
+			sp = &p->spans[s];
+			if (s + 1 < p->nspans && p->spans[s + 1].off < end)
+				next = p->spans[s + 1].off;
+			a = off > lo ? off : lo;
+			e = next < hi ? next : hi;
+			if (a < e && !(sp->face & LF_IMAGE)) {
+				if (e - a > n - 1 - len)
+					e = a + (n - 1 - len);
+				memcpy(buf + len, p->text + a, e - a);
+				len += e - a;
+			}
+			off = next;
+		}
+	}
+	buf[len] = '\0';
+	return len;
+}
+
+/* the selection to other programs: the primary selection (dragged) or
+ * the clipboard (copied) */
+static void sel_copy(int primary)
+{
+	char *buf;
+	size_t cap, n, chars = 0, i;
+
+	if (!sel_any())
+		return;
+	cap = sel_hi() - sel_lo() + g_page.nlines + 1;
+	if ((buf = xmalloc(cap)) == NULL)
+		return;
+	n = sel_text(buf, cap);
+	scr_copy(buf, n, primary);
+	if (!primary) {
+		char what[40];
+
+		for (i = 0; i < n; i++)
+			if (((unsigned char)buf[i] & 0xC0) != 0x80)
+				chars++;
+		sprintf(what, "%lu character%s", (unsigned long)chars,
+			chars == 1 ? "" : "s");
+		message("Copied %s.", what);
+	}
+	xfree(buf);
+}
+
+static void sel_clear(void)
+{
+	g_sel_a = g_sel_b = -1;
+	g_selecting = 0;
+}
+
+/* the button moving on the page (K_DRAG), and let go (K_DRAGEND): the
+ * selection from where it went down to where it is, scrolling when it
+ * is held above or below the pane */
+static void drag_moved(int end)
+{
+	int dir;
+	long b;
+
+	if (!g_have_page)
+		return;
+	if (!g_selecting) {
+		g_sel_a = sel_point(scr_drag_x, scr_drag_y, scr_drag_row,
+			scr_drag_col, &dir);
+		g_sel_b = g_sel_a;
+		g_selecting = 1;
+		g_hover = -1;
+		scr_pointer(0);
+	}
+	b = sel_point(scr_mouse_x, scr_mouse_y, scr_mouse_row, scr_mouse_col, &dir);
+	if (dir)
+		scroll_to(g_top + dir);
+	if (b >= 0)
+		g_sel_b = b;
+	if (end) {
+		g_selecting = 0;
+		sel_copy(1);
+	}
+	draw(0);
+}
+
+/* Ctrl-C: the selection; without one, the link under the pointer's
+ * URL, the selected link's, or the page's */
+static void copy_key(void)
+{
+	static char buf[URL_MAX];
+	long k = g_hover >= 0 ? g_hover : g_sel_shown ? g_sel : -1;
+
+	if (sel_any()) {
+		sel_copy(0);
+		return;
+	}
+	if (k >= 0 && (unsigned long)k < g_page.nlinks && link_url(k, buf, sizeof buf) >= 0) {
+		scr_copy(buf, strlen(buf), 0);
+		message("Copied the link's URL.", NULL);
+		return;
+	}
+	if (!g_url[0])
+		return;
+	scr_copy(g_url, strlen(g_url), 0);
+	message("Copied the page's URL.", NULL);
+}
+
+/* Ctrl-A: the whole page */
+static void select_all(void)
+{
+	if (!g_have_page || g_page.text_len == 0)
+		return;
+	g_sel_a = 0;
+	g_sel_b = (long)g_page.text_len;
+	g_selecting = 0;
+	sel_copy(1);
+	draw(0);
 }
 
 /* save what url sends as a file, whatever it is (the page stays) */
@@ -3811,6 +4151,8 @@ static void relayout_same_text(void)
 	long i;
 
 	relayout(0);
+	g_sel_a = g_sel_b = -1;	/* (its bytes have moved) */
+	g_selecting = 0;
 	for (i = 0; i + 1 < (long)g_page.nlines
 		&& g_page.lines[i + 1].off <= off; i++)
 		;
@@ -4188,10 +4530,26 @@ int main(int argc, char **argv)
 			quit = 1;
 			break;
 		case K_MOUSE:
+			if (sel_any()) {
+				sel_clear();
+				draw(0);
+			}
 			click(scr_mouse_row, scr_mouse_col);
 			break;
 		case K_MOUSE2:
 			click2();
+			break;
+		case K_DRAG:
+			drag_moved(0);
+			break;
+		case K_DRAGEND:
+			drag_moved(1);
+			break;
+		case K_COPY:
+			copy_key();
+			break;
+		case K_SELALL:
+			select_all();
 			break;
 		case K_RIGHT: case '\r':
 			follow();
@@ -4287,6 +4645,9 @@ int main(int argc, char **argv)
 			if (g_refresh_url[0]) {
 				g_refresh_url[0] = '\0';
 				message("Staying on this page.", NULL);
+			} else if (k == 27 && sel_any()) {
+				sel_clear();
+				draw(0);
 			} else if (k == 'z' && (g_img_busy || g_css_busy)) {
 				pcss_cancel();
 				pimg_cancel();

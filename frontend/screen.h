@@ -37,8 +37,15 @@ enum {
 	K_HOVER,		/* the pointer moved: it is over the pane at
 				 * scr_mouse_x/y (and row/col), or scr_mouse_x
 				 * is -1: it left */
-	K_MOUSE2		/* the middle button, or Shift and button 1, at
+	K_MOUSE2,		/* the middle button, or Shift and button 1, at
 				 * scr_mouse_row/col: a link in a new window */
+	K_DRAG,			/* button 1 held and moved on the pane: a
+				 * selection from scr_drag_x/y (row/col), where
+				 * it went down, to scr_mouse_x/y (row/col),
+				 * which may be above or below the pane */
+	K_DRAGEND,		/* ... and let go */
+	K_COPY,			/* Ctrl-C: the selection to the clipboard */
+	K_SELALL		/* Ctrl-A: select the page */
 };
 
 /* cell attributes */
@@ -58,6 +65,8 @@ extern int scr_color;			/* 0: no colours even if available */
 extern int scr_link_color;		/* ANSI colour 0-7 for links (6: cyan) */
 extern int scr_mouse_row, scr_mouse_col;	/* where K_MOUSE was */
 extern int scr_mouse_x, scr_mouse_y;	/* ... in the page's pane, in units */
+extern int scr_drag_row, scr_drag_col;	/* where a K_DRAG's button went down */
+extern int scr_drag_x, scr_drag_y;
 extern int scr_proportional;		/* X11: draw the page in fonts (1) */
 extern long scr_scroll_target;		/* where K_SCROLL goes */
 extern int scr_field_pos, scr_field_clicks;	/* where K_FIELD was */
@@ -84,6 +93,11 @@ int scr_zoom(void);
 /* the pointer over the pane: a hand (1) over a link, else the arrow.
  * Nothing on a terminal. */
 void scr_pointer(int hand);
+
+/* n bytes of text (in the screen's charset) for other programs: as the
+ * primary selection (X11: what the middle button pastes; dragged over
+ * text) or as the clipboard (copied). A terminal has neither. */
+void scr_copy(const char *s, size_t n, int primary);
 
 /* the page's text bigger (dir 1), smaller (-1) or as it was (0): the
  * metrics change, and the caller lays the page out again. -1 when it

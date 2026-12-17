@@ -222,7 +222,10 @@ work beside Lynx's: F5 or Ctrl-R reloads, Ctrl-L or F6 edits the URL,
 Ctrl-F finds and F3 finds again, Alt-Left and Alt-Right go back and
 forward, Ctrl-D bookmarks, Ctrl-H shows the history, Ctrl-U the source,
 Ctrl-S saves the page, Ctrl-plus and Ctrl-minus change the text's size
-(Ctrl-0 puts it back), Ctrl-Q quits. The page is set
+(Ctrl-0 puts it back), Ctrl-Q quits. Dragging over text selects it
+(under X the middle button pastes it elsewhere), Ctrl-C copies it, or
+with nothing selected the link's URL or the page's, Ctrl-A selects the
+whole page and Esc lets a selection go. The page is set
 in the server's Helvetica and Courier (the 75 dpi fonts of X11R5 and
 R6.3), headings bigger, italics italic.
 

@@ -45,6 +45,7 @@ int scr_link_color = 6;
 enum term_cs scr_cs = TCS_ASCII;
 int scr_mouse_row, scr_mouse_col;
 int scr_mouse_x, scr_mouse_y;
+int scr_drag_row, scr_drag_col, scr_drag_x, scr_drag_y;
 int scr_proportional;
 long scr_scroll_target;
 int scr_field_pos, scr_field_clicks;
@@ -876,6 +877,13 @@ void scr_url_sel(int from, int to)
 void scr_pointer(int hand)
 {
 	(void)hand;
+}
+
+void scr_copy(const char *s, size_t n, int primary)
+{
+	(void)s;
+	(void)n;
+	(void)primary;
 }
 
 int scr_zoom_text(int dir)

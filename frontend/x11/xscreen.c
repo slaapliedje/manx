@@ -36,6 +36,7 @@ int scr_link_color = 4;		/* blue: links on a white page */
 enum term_cs scr_cs = TCS_LATIN1;
 int scr_mouse_row, scr_mouse_col;
 int scr_mouse_x, scr_mouse_y;
+int scr_drag_row, scr_drag_col, scr_drag_x, scr_drag_y;
 int scr_proportional = 1;
 long scr_scroll_target;
 int scr_field_pos, scr_field_clicks;
@@ -68,6 +69,7 @@ static XFontStruct *font, *bold;	/* bold: NULL to overstrike */
 static int cw, ch, ascent;		/* cell size, baseline */
 static Atom wm_delete;
 static Atom a_targets, a_utf8, a_paste;	/* for the PRIMARY selection */
+static Atom a_clipboard;
 static int win_w, win_h;		/* the window's size */
 static int closing;
 
@@ -134,8 +136,15 @@ static char edit_text[1024];		/* a URL being typed into the field */
 static int editing, edit_pos;
 static int field_start;			/* the field's first byte shown */
 static int sel_a, sel_b;		/* the highlighted part of edit_text */
-static char sel_text[1024];		/* ... as offered to other clients */
+static char *sel_text;			/* ... as offered to other clients */
+static size_t sel_cap;
 static int sel_owned;			/* we hold PRIMARY */
+static char *clip_text;			/* what was copied: CLIPBOARD's */
+static size_t clip_cap;
+static int clip_owned;
+static Time ev_time;			/* the last input event's time */
+static int pane_press = -1, pane_moved;	/* button 1 down on the pane: where */
+static int press_x, press_y;
 static Time last_click;			/* button 1 in the field: a double? */
 static int pending = -1;		/* a button's key, after the field shuts */
 static long sc_top, sc_rows, sc_total;	/* the page, for the scrollbar */
@@ -461,6 +470,7 @@ int scr_open(const char *cs_env)
 	a_targets = XInternAtom(dpy, "TARGETS", False);
 	a_utf8 = XInternAtom(dpy, "UTF8_STRING", False);
 	a_paste = XInternAtom(dpy, "MANX_PASTE", False);
+	a_clipboard = XInternAtom(dpy, "CLIPBOARD", False);
 	XSetWMProtocols(dpy, win, &wm_delete, 1);
 
 	gc = XCreateGC(dpy, win, 0, NULL);
@@ -630,6 +640,8 @@ int scr_url_edit(const char *text, int pos)
 	return 1;
 }
 
+static int sel_store(char **buf, size_t *cap, const char *s, size_t n);
+
 void scr_url_sel(int from, int to)
 {
 	int n;
@@ -642,12 +654,41 @@ void scr_url_sel(int from, int to)
 	if (from >= to)
 		return;
 	n = to - from;
-	if (n > (int)sizeof sel_text - 1)
-		n = (int)sizeof sel_text - 1;
-	memcpy(sel_text, edit_text + from, (size_t)n);
-	sel_text[n] = '\0';
+	if (!sel_store(&sel_text, &sel_cap, edit_text + from, (size_t)n))
+		return;
 	XSetSelectionOwner(dpy, XA_PRIMARY, win, last_click);
 	sel_owned = XGetSelectionOwner(dpy, XA_PRIMARY) == win;
+}
+
+/* n bytes at s kept in *buf (grown to fit) for other clients: 1, or 0
+ * without the memory */
+static int sel_store(char **buf, size_t *cap, const char *s, size_t n)
+{
+	if (n + 1 > *cap) {
+		char *q = xrealloc(*buf, n + 1);
+
+		if (q == NULL)
+			return 0;
+		*buf = q;
+		*cap = n + 1;
+	}
+	memcpy(*buf, s, n);
+	(*buf)[n] = '\0';
+	return 1;
+}
+
+void scr_copy(const char *s, size_t n, int primary)
+{
+	Atom sel = primary ? XA_PRIMARY : a_clipboard;
+
+	if (dpy == NULL || !sel_store(primary ? &sel_text : &clip_text,
+			primary ? &sel_cap : &clip_cap, s, n))
+		return;
+	XSetSelectionOwner(dpy, sel, win, ev_time ? ev_time : CurrentTime);
+	if (primary)
+		sel_owned = XGetSelectionOwner(dpy, sel) == win;
+	else
+		clip_owned = XGetSelectionOwner(dpy, sel) == win;
 }
 
 void scr_state(int can_back, int can_forward, int loading)
@@ -3187,6 +3228,8 @@ static int key_of(XKeyEvent *e)
 		case XK_u: case XK_U: return K_SOURCE;
 		case XK_s: case XK_S: return K_SAVE;
 		case XK_q: case XK_Q: return K_CLOSE;
+		case XK_c: case XK_C: return K_COPY;
+		case XK_a: case XK_A: return K_SELALL;
 		case XK_plus: case XK_equal: case XK_KP_Add: return K_ZOOMIN;
 		case XK_minus: case XK_KP_Subtract: return K_ZOOMOUT;
 		case XK_0: case XK_KP_0: return K_ZOOM0;
@@ -3271,11 +3314,13 @@ static void selection_request(XSelectionRequestEvent *rq)
 	ne.target = rq->target;
 	ne.time = rq->time;
 	ne.property = None;
-	if (sel_owned && rq->selection == XA_PRIMARY) {
+	if ((sel_owned && rq->selection == XA_PRIMARY)
+		|| (clip_owned && rq->selection == a_clipboard)) {
+		const char *t = rq->selection == XA_PRIMARY ? sel_text : clip_text;
+
 		if (rq->target == XA_STRING || rq->target == a_utf8) {
 			XChangeProperty(dpy, rq->requestor, prop, rq->target, 8,
-				PropModeReplace, (unsigned char *)sel_text,
-				(int)strlen(sel_text));
+				PropModeReplace, (unsigned char *)t, (int)strlen(t));
 			ne.property = prop;
 		} else if (rq->target == a_targets) {
 			Atom t[3];
@@ -3328,9 +3373,11 @@ static int event(void)
 	switch (ev.type) {
 	case KeyPress:
 		entropy_event();	/* key timing feeds the TLS entropy pool */
+		ev_time = ev.xkey.time;
 		return key_of(&ev.xkey);
 	case ButtonPress:
 		entropy_event();
+		ev_time = ev.xbutton.time;
 		if (ev.xbutton.button == Button4)
 			return K_WHEELUP;
 		if (ev.xbutton.button == Button5)
@@ -3384,17 +3431,33 @@ static int event(void)
 		}
 		if (x >= sb_x)
 			return scrollbar_press(y);
-		scr_mouse_row = (y - gy) / ch;
-		scr_mouse_col = (x - gx) / cw;
-		scr_mouse_x = x - pane_x() - PANE_IN;
-		scr_mouse_y = y - pane_y();
-		if (y < gy || x < gx || scr_mouse_row >= scr_rows
-			|| scr_mouse_col >= scr_cols)
+		if (y < gy || x < gx || (y - gy) / ch >= scr_rows
+			|| (x - gx) / cw >= scr_cols)
 			return -1;
-		return K_MOUSE;
+		/* the page: a click when let go, a selection when moved */
+		pane_press = 1;
+		pane_moved = 0;
+		press_x = x;
+		press_y = y;
+		scr_drag_row = (y - gy) / ch;
+		scr_drag_col = (x - gx) / cw;
+		scr_drag_x = x - pane_x() - PANE_IN;
+		scr_drag_y = y - pane_y();
+		return -1;
 	case ButtonRelease:
+		ev_time = ev.xbutton.time;
 		if (ev.xbutton.button != Button1)
 			return -1;
+		if (pane_press > 0) {
+			pane_press = -1;
+			if (pane_moved)
+				return K_DRAGEND;
+			scr_mouse_row = scr_drag_row;
+			scr_mouse_col = scr_drag_col;
+			scr_mouse_x = scr_drag_x;
+			scr_mouse_y = scr_drag_y;
+			return K_MOUSE;
+		}
 		if (dragging) {
 			dragging = 0;
 			draw_scrollbar();
@@ -3418,9 +3481,24 @@ static int event(void)
 		/* only where the pointer is now */
 		while (XCheckTypedWindowEvent(dpy, win, MotionNotify, &ev))
 			;
+		ev_time = ev.xmotion.time;
 		if (dragging) {
 			scr_scroll_target = drag_target(ev.xmotion.y);
 			return scr_scroll_target != sc_top ? K_SCROLL : -1;
+		}
+		if (pane_press > 0 && (ev.xmotion.state & Button1Mask)) {
+			x = ev.xmotion.x;
+			y = ev.xmotion.y;
+			if (!pane_moved && abs(x - press_x) + abs(y - press_y) < 4)
+				return -1;
+			pane_moved = 1;
+			/* (where it is, above or below the pane too: the page
+			 * scrolls to follow) */
+			scr_mouse_row = y < gy ? -1 : (y - gy) / ch;
+			scr_mouse_col = x < gx ? 0 : (x - gx) / cw;
+			scr_mouse_x = x - pane_x() - PANE_IN;
+			scr_mouse_y = y - pane_y();
+			return K_DRAG;
 		}
 		if (ev.xmotion.state & (Button1Mask | Button2Mask | Button3Mask))
 			return -1;
@@ -3448,7 +3526,10 @@ static int event(void)
 		selection_request(&ev.xselectionrequest);
 		return -1;
 	case SelectionClear:
-		sel_owned = 0;
+		if (ev.xselectionclear.selection == a_clipboard)
+			clip_owned = 0;
+		else
+			sel_owned = 0;
 		return -1;
 	case SelectionNotify:
 		return selection_notify(&ev.xselection);
