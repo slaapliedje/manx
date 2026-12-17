@@ -49,4 +49,11 @@ int jpeg_feed(struct img_dec *d, const unsigned char *b, size_t n);
 int jpeg_finish(struct img_dec *d);
 void jpeg_free(struct img_dec *d);
 
+int webp_new(struct img_dec *d);
+int webp_feed(struct img_dec *d, const unsigned char *b, size_t n);
+int webp_finish(struct img_dec *d);
+void webp_free(struct img_dec *d);
+/* a WebP's canvas size from its chunks' headers */
+int webp_probe(const unsigned char *b, size_t n, int *w, int *h);
+
 #endif /* MANX_IMAGE_INT_H */

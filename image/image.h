@@ -1,5 +1,5 @@
 /*
- * image.h - image decoders: GIF (the first frame), PNG and baseline JPEG.
+ * image.h - image decoders: GIF (the first frame), PNG, JPEG and WebP.
  *
  * Bytes go in as they arrive, in pieces of any size; rows of RGBA pixels
  * come out to a sink as they are decoded, so that no whole image need be
@@ -10,14 +10,16 @@
  * GIF and PNG decode as the bytes come. JPEG keeps the file (up to the
  * cap) and decodes at the end, at full size or, if the sink asks, at 1/2,
  * 1/4 or 1/8 of it, which saves a 68030 most of the work when the image
- * is to be shown smaller.
+ * is to be shown smaller. WebP (lossy, lossless, with alpha; of an
+ * animation the first frame) also keeps the file and decodes at the
+ * end; a lossless one is decoded whole, so a big one is IMG_TOOBIG.
  */
 #ifndef MANX_IMAGE_H
 #define MANX_IMAGE_H
 
 #include <stddef.h>
 
-enum img_type { IMG_NONE, IMG_GIF, IMG_PNG, IMG_JPEG };
+enum img_type { IMG_NONE, IMG_GIF, IMG_PNG, IMG_JPEG, IMG_WEBP };
 
 enum {
 	IMG_OK = 0,		/* feed more */
@@ -56,7 +58,7 @@ struct img_sink {
 
 struct img_dec;
 
-/* What the first bytes are (8 are enough). */
+/* What the first bytes are (12 are enough). */
 enum img_type img_sniff(const unsigned char *b, size_t n);
 
 /* An image's size from its header, without decoding it: 1, or 0 when the

@@ -2,7 +2,7 @@
 """gen_images.py OUTDIR - test images for test_image, and what each must
 decode to.
 
-Writes OUTDIR/NAME.{gif,png,jpg}, OUTDIR/NAME.rgba (the expected pixels,
+Writes OUTDIR/NAME.{gif,png,jpg,webp}, OUTDIR/NAME.rgba (the expected pixels,
 R G B A for every pixel of the canvas) and prints a manifest on stdout,
 one image a line:
 
@@ -11,8 +11,8 @@ one image a line:
 TOLERANCE is the largest difference allowed in any channel of a pixel
 (0: exact), EXPECT is "ok" or an error the decoder must give
 ("unsupported"). PNGs come from a small encoder here, which can do what
-Pillow can't (2/4/16-bit, Adam7, every filter type); GIFs and JPEGs from
-Pillow, whose libjpeg decodes the reference pixels.
+Pillow can't (2/4/16-bit, Adam7, every filter type); GIFs, JPEGs and WebPs from
+Pillow, whose libjpeg and libwebp decode the reference pixels.
 
 Needs Pillow; with none, prints nothing (test_image then has nothing to
 test, and says so)."""
@@ -272,5 +272,115 @@ jpeg_case("jpeg_prog_eighth", 64, 48, shift=3, tol=2, progressive=True)
 # too big to keep every coefficient in the default budget (512 KB): kept
 # from a smaller corner and enlarged, so softer, but whole
 jpeg_case("jpeg_prog_big", 640, 480, subsampling=0, tol=24, gentle=True, progressive=True)
+
+
+# --- WebP, by Pillow ----------------------------------------------------------
+
+def webp_case(name, w, h, mode="RGBA", lossless=False, gentle=False, tol=0,
+              palette=0, expect="ok", wrap=None, **opts):
+    """lossless pixels must come back exact; lossy ones match libwebp's
+    own decode (fancy upsampling) exactly too, so tol is 0 unless told"""
+    if palette:
+        px = [(((x // 3) % palette) * (255 // max(1, palette - 1)),
+               ((y // 2) % palette) * (255 // max(1, palette - 1)),
+               ((x + y) % palette) * (255 // max(1, palette - 1)),
+               255 if (x + y) % 5 or palette < 3 else 0)
+              for y in range(h) for x in range(w)]
+    elif gentle:
+        px = [c + (255,) for c in smooth(w, h)]
+    else:
+        px = pattern(w, h, 3)
+    im = Image.new("RGBA", (w, h))
+    im.putdata(px)
+    if mode == "RGB":
+        im = im.convert("RGB")
+    elif mode == "L":
+        im = im.convert("L")
+    b = io.BytesIO()
+    opts.setdefault("quality", 80)
+    opts.setdefault("method", 4)
+    im.save(b, "WEBP", lossless=lossless, **opts)
+    data = b.getvalue()
+    if wrap:
+        data = wrap(data, w, h)
+    back = Image.open(io.BytesIO(data))
+    back.load()
+    back = back.convert("RGBA")
+    emit(name, "webp", data, back.size[0], back.size[1], back.tobytes(), 0, tol, expect)
+    return data
+
+
+def riff(chunks):
+    body = b"WEBP"
+    for cid, payload in chunks:
+        body += cid + struct.pack("<I", len(payload)) + payload
+        if len(payload) & 1:
+            body += b"\0"
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def chunks_of(data):
+    at, out = 12, []
+    while at + 8 <= len(data):
+        cid = data[at:at + 4]
+        n = struct.unpack("<I", data[at + 4:at + 8])[0]
+        out.append((cid, data[at + 8:at + 8 + n]))
+        at += 8 + n + (n & 1)
+    return out
+
+
+def animated(data, w, h):
+    """the picture as the first of two frames on a wider canvas"""
+    cw, ch = w + 6, h + 4
+    pic = [c for c in chunks_of(data) if c[0] in (b"VP8 ", b"VP8L", b"ALPH")]
+    frame = struct.pack("<I", 2)[:3] + struct.pack("<I", 1)[:3]  # x=4, y=2
+    frame += struct.pack("<I", w - 1)[:3] + struct.pack("<I", h - 1)[:3]
+    frame += struct.pack("<I", 100)[:3] + b"\0"
+    for cid, payload in pic:
+        frame += cid + struct.pack("<I", len(payload)) + payload + (b"\0" if len(payload) & 1 else b"")
+    vp8x = bytes([0x12, 0, 0, 0]) + struct.pack("<I", cw - 1)[:3] + struct.pack("<I", ch - 1)[:3]
+    anim = struct.pack("<I", 0) + struct.pack("<H", 0)
+    return riff([(b"VP8X", vp8x), (b"ANIM", anim), (b"ANMF", frame), (b"ANMF", frame)])
+
+
+webp_case("webp_lossless_rgba", 37, 23, lossless=True)
+webp_case("webp_lossless_rgb", 37, 23, mode="RGB", lossless=True)
+webp_case("webp_lossless_big", 200, 150, lossless=True, gentle=True)
+webp_case("webp_lossless_pal2", 40, 30, lossless=True, palette=2)
+webp_case("webp_lossless_pal4", 40, 30, lossless=True, palette=4)
+webp_case("webp_lossless_pal12", 41, 31, lossless=True, palette=12)
+webp_case("webp_lossless_pal40", 64, 48, lossless=True, palette=40)
+webp_case("webp_lossless_1x1", 1, 1, lossless=True)
+webp_case("webp_lossless_exact", 64, 48, lossless=True, gentle=True, method=6)
+webp_case("webp_lossy_rgb", 37, 23, mode="RGB", gentle=True)
+webp_case("webp_lossy_rgb_sharp", 64, 48, mode="RGB")
+webp_case("webp_lossy_rgba", 37, 23, gentle=False)
+webp_case("webp_lossy_gray", 33, 17, mode="L", gentle=True)
+webp_case("webp_lossy_big", 200, 150, mode="RGB", gentle=True)
+webp_case("webp_lossy_1x1", 1, 1, mode="RGB")
+webp_case("webp_lossy_16x16", 16, 16, mode="RGB", gentle=True)
+webp_case("webp_lossy_q100", 64, 48, mode="RGB", quality=100)
+webp_case("webp_lossy_q10", 64, 48, mode="RGB", quality=10)
+webp_case("webp_lossy_exactalpha", 64, 48, exact=True)
+# photo-like and noisy pictures, big enough for several tiles and
+# Huffman groups, at the encoder's slowest, most thorough settings
+webp_case("webp_lossless_photo", 160, 120, mode="RGB", lossless=True, gentle=True, method=6, quality=100)
+webp_case("webp_lossless_noisy", 128, 96, lossless=True, method=6, quality=100)
+webp_case("webp_lossless_noisy_rgb", 97, 61, mode="RGB", lossless=True, method=6)
+webp_case("webp_lossless_fast", 97, 61, lossless=True, method=0, quality=0)
+webp_case("webp_lossless_wide", 300, 7, lossless=True, gentle=True)
+webp_case("webp_lossless_tall", 7, 300, lossless=True)
+webp_case("webp_lossy_m0", 97, 61, mode="RGB", method=0)
+webp_case("webp_lossy_m6", 97, 61, mode="RGB", method=6, quality=50)
+webp_case("webp_lossy_noisy", 97, 61, mode="RGB", quality=30)
+webp_case("webp_lossy_photo_big", 320, 240, mode="RGB", gentle=True, quality=75)
+webp_case("webp_lossy_alpha_m6", 97, 61, method=6, quality=60)
+webp_case("webp_lossy_alpha_q0", 50, 40, quality=0, alpha_quality=0)
+webp_case("webp_lossy_alpha_lossy", 50, 40, quality=70, alpha_quality=50)
+webp_case("webp_lossy_wide", 300, 7, mode="RGB", gentle=True)
+webp_case("webp_lossy_tall", 7, 300, mode="RGB")
+webp_case("webp_lossy_17x17", 17, 17, mode="RGB", quality=90)
+webp_case("webp_anim_lossless", 20, 12, lossless=True, wrap=animated)
+webp_case("webp_anim_lossy", 20, 12, mode="RGB", wrap=animated)
 
 print("\n".join(lines))

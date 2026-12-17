@@ -17,13 +17,16 @@ enum img_type img_sniff(const unsigned char *b, size_t n)
 		return IMG_PNG;
 	if (n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
 		return IMG_JPEG;
+	if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0)
+		return IMG_WEBP;
 	return IMG_NONE;
 }
 
 /*
  * The size from the header alone. GIF: the logical screen; PNG: IHDR;
  * JPEG: the first frame header (SOFn), found by walking the markers
- * before it.
+ * before it; WebP: the canvas, from the VP8X chunk or the picture's own
+ * header.
  */
 int img_probe(const unsigned char *b, size_t n, int *w, int *h)
 {
@@ -68,6 +71,8 @@ int img_probe(const unsigned char *b, size_t n, int *w, int *h)
 				i += 2 + (size_t)(b[i + 2] << 8 | b[i + 3]);
 		}
 		return 0;
+	case IMG_WEBP:
+		return webp_probe(b, n, w, h);
 	default:
 		return 0;
 	}
@@ -141,7 +146,7 @@ struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	struct img_dec *d;
 	int r;
 
-	if (t != IMG_GIF && t != IMG_PNG && t != IMG_JPEG)
+	if (t != IMG_GIF && t != IMG_PNG && t != IMG_JPEG && t != IMG_WEBP)
 		return NULL;
 	if ((d = xmalloc(sizeof *d)) == NULL)
 		return NULL;
@@ -149,7 +154,8 @@ struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	d->type = t;
 	d->sink = *sink;
 	d->cap = cap ? cap : DEFAULT_CAP;
-	r = t == IMG_GIF ? gif_new(d) : t == IMG_PNG ? png_new(d) : jpeg_new(d);
+	r = t == IMG_GIF ? gif_new(d) : t == IMG_PNG ? png_new(d)
+		: t == IMG_JPEG ? jpeg_new(d) : webp_new(d);
 	if (r < 0) {
 		img_free(d);
 		return NULL;
@@ -162,7 +168,8 @@ int img_feed(struct img_dec *d, const unsigned char *b, size_t n)
 	if (d->result != IMG_OK)
 		return d->result;
 	d->result = d->type == IMG_GIF ? gif_feed(d, b, n)
-		: d->type == IMG_PNG ? png_feed(d, b, n) : jpeg_feed(d, b, n);
+		: d->type == IMG_PNG ? png_feed(d, b, n)
+		: d->type == IMG_JPEG ? jpeg_feed(d, b, n) : webp_feed(d, b, n);
 	return d->result;
 }
 
@@ -171,7 +178,8 @@ int img_finish(struct img_dec *d)
 	if (d->result != IMG_OK)
 		return d->result == IMG_END ? IMG_END : d->result;
 	d->result = d->type == IMG_GIF ? gif_finish(d)
-		: d->type == IMG_PNG ? png_finish(d) : jpeg_finish(d);
+		: d->type == IMG_PNG ? png_finish(d)
+		: d->type == IMG_JPEG ? jpeg_finish(d) : webp_finish(d);
 	return d->result;
 }
 
@@ -184,6 +192,7 @@ void img_free(struct img_dec *d)
 		case IMG_GIF: gif_free(d); break;
 		case IMG_PNG: png_free(d); break;
 		case IMG_JPEG: jpeg_free(d); break;
+		case IMG_WEBP: webp_free(d); break;
 		default: break;
 		}
 	img_release(d, d->hold, d->hold_cap);
