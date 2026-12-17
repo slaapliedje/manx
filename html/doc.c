@@ -199,7 +199,7 @@ static int is_ws(char c)
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
-/* a picture this can show (not by its name WebP or AVIF) */
+/* a picture this can show (not by its name AVIF) */
 static int showable(const char *u, const char *ue)
 {
 	const char *q = u;
@@ -213,7 +213,7 @@ static int showable(const char *u, const char *ue)
 		for (i = 0; i < 5; i++)
 			t[i] = (char)(q[i - 5] >= 'A' && q[i - 5] <= 'Z' ? q[i - 5] + 32 : q[i - 5]);
 		t[5] = '\0';
-		if (strcmp(t, ".webp") == 0 || strcmp(t, ".avif") == 0)
+		if (strcmp(t, ".avif") == 0)
 			return 0;
 	}
 	return 1;
@@ -324,14 +324,14 @@ const char *doc_object_image(const struct doc *d, nodeid id)
 	if (t && *t)
 		return strncmp(t, "image/png", 9) == 0 || strncmp(t, "image/gif", 9) == 0
 			|| strncmp(t, "image/jpeg", 10) == 0 || strncmp(t, "image/jpg", 9) == 0
-			? v : NULL;
+			|| strncmp(t, "image/webp", 10) == 0 ? v : NULL;
 	if (strncmp(v, "data:", 5) == 0)
 		return strncmp(v + 5, "image/png", 9) == 0 || strncmp(v + 5, "image/gif", 9) == 0
 			|| strncmp(v + 5, "image/jpeg", 10) == 0 || strncmp(v + 5, "image/jpg", 9) == 0
-			? v : NULL;
+			|| strncmp(v + 5, "image/webp", 10) == 0 ? v : NULL;
 	n = strcspn(v, "?#");
 	return ends_ci(v, n, ".png") || ends_ci(v, n, ".gif") || ends_ci(v, n, ".jpg")
-		|| ends_ci(v, n, ".jpeg") ? v : NULL;
+		|| ends_ci(v, n, ".jpeg") || ends_ci(v, n, ".webp") ? v : NULL;
 }
 
 void doc_attr_add(struct doc *d, int attr, const char *value)

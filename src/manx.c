@@ -1186,7 +1186,7 @@ static int image_type(const char *ct)
 {
 	return strcmp(ct, "image/gif") == 0 || strcmp(ct, "image/png") == 0
 		|| strcmp(ct, "image/jpeg") == 0 || strcmp(ct, "image/jpg") == 0
-		|| strcmp(ct, "image/pjpeg") == 0;
+		|| strcmp(ct, "image/pjpeg") == 0 || strcmp(ct, "image/webp") == 0;
 }
 
 /* the response's cache headers (of the final response) */

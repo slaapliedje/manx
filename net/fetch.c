@@ -874,6 +874,8 @@ static int file_fetch(const struct url *u, const struct fetch_cb *cb,
 		ctype = "image/png";
 	else if (dot && (strcmp(dot, ".jpg") == 0 || strcmp(dot, ".jpeg") == 0))
 		ctype = "image/jpeg";
+	else if (dot && strcmp(dot, ".webp") == 0)
+		ctype = "image/webp";
 	res->status = 200;
 	snprintf(res->content_type, sizeof res->content_type, "%s", ctype);
 	if (cb->head) {

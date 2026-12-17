@@ -48,6 +48,13 @@
 
 #define PIMG_MAX_FILE	(1536UL * 1024)	/* no image file bigger */
 #define PIMG_HOLD	(2048UL * 1024)	/* files kept, all together */
+/* what one decode may take beyond its file: a JPEG's state, a lossless
+ * WebP's 4 bytes a pixel; a 68030 or transputer has little to give */
+#if defined(__m68k__) || defined(MANX_HELIOS)
+#define PIMG_DEC_EXTRA	(512UL * 1024)
+#else
+#define PIMG_DEC_EXTRA	(4096UL * 1024)
+#endif
 #define PIMG_ROWS_POLL	8		/* rows decoded between polls */
 #define PIMG_CACHE_MAX	(256UL * 1024)	/* bigger ones: not kept on disk
 					 * (the cache is pages' too) */
@@ -254,7 +261,7 @@ static int shown_type(const char *t)
 {
 	return strncmp(t, "image/jpeg", 10) == 0 || strncmp(t, "image/jpg", 9) == 0
 		|| strncmp(t, "image/png", 9) == 0 || strncmp(t, "image/gif", 9) == 0
-		|| strncmp(t, "image/pjpeg", 11) == 0;
+		|| strncmp(t, "image/pjpeg", 11) == 0 || strncmp(t, "image/webp", 10) == 0;
 }
 
 /*
@@ -856,8 +863,8 @@ static int decode_one(struct pent *e, int w, int h,
 	o.alpha = dec_alpha;
 	o.ctx = &g;
 	px_sink(&o, &s);
-	/* (a JPEG keeps its whole file: room for that and its state) */
-	d = img_new(img_sniff(e->data, e->len), &s, e->len + 512UL * 1024);
+	/* (a JPEG or WebP keeps its whole file: room for that and its state) */
+	d = img_new(img_sniff(e->data, e->len), &s, e->len + PIMG_DEC_EXTRA);
 	if (d == NULL)
 		r = IMG_BAD;
 	else {

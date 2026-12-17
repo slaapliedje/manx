@@ -223,11 +223,12 @@ static void srcsets(void)
 	pick(w, 100, "a.jpg");
 	pick("b.jpg 2x, a.jpg 1x", 500, "a.jpg");	/* the lowest density */
 	pick("b.jpg 2x, a.jpg", 500, "a.jpg");		/* (no descriptor: 1x) */
-	pick("a.webp 320w, b.jpg 640w", 300, "b.jpg");	/* (not WebP) */
+	pick("a.webp 320w, b.jpg 640w", 300, "a.webp");	/* (WebP shows too) */
+	pick("a.avif 320w, b.jpg 640w", 300, "b.jpg");	/* (not AVIF) */
 	pick("x.jpg?w=320 320w,y.jpg 640w", 300, "x.jpg?w=320");
 	pick("a.jpg 1x,b.jpg 2x", 500, "a.jpg");	/* (a comma ends a descriptor) */
 	pick("a,b.jpg 2x", 500, "a,b.jpg");		/* (but not a URL: the spec's) */
-	pick("only.webp 1x", 500, NULL);
+	pick("only.avif 1x", 500, NULL);
 }
 
 int main(void)

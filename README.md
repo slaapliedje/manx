@@ -74,9 +74,10 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   colour where the terminal has it.
 - Lynx's keys: Up/Down between links, Right follows, Left goes back.
 - `xmanx`: the page in proportional fonts in an X11 window with OPEN LOOK
-  controls. GIF, PNG and JPEG (baseline and progressive) decoded on the
-  68030 as they arrive, scaled and dithered to the display (24-bit,
-  8-bit colour cube, black and white). On the ATW800 card, scrolling moves
+  controls. GIF, PNG, JPEG (baseline and progressive) and WebP (lossy,
+  lossless, with alpha; of an animation the first frame) decoded on the
+  68030, scaled and dithered to the display (24-bit, 8-bit colour cube,
+  black and white). On the ATW800 card, scrolling moves
   the window's pixels with the card's 2D engine. CSS boxes are drawn:
   margins, borders, backgrounds (colours, and pictures repeated or placed,
   `<body background=>` too), floats, positioned elements, `::before` and
@@ -84,7 +85,7 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
 
 What it doesn't do: JavaScript, much of CSS layout (flexbox, grid, CSS
 tables of more than one row, overflow other than hidden, background sizes
-and gradients), SVG and WebP pictures.
+and gradients), SVG pictures.
 
 ## On the TT030 (68030, 32 MHz)
 
