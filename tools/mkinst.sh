@@ -25,7 +25,7 @@ work=${GENDIST_SHARE:-${TMPDIR:-/tmp}}/manx-inst.$$
 rm -rf "$work"
 mkdir -p "$work/src/usr/local/bin" "$work/dist"
 progs=
-for p in manx xmanx manxmail manxtrust; do
+for p in manx xmanx manxmail xmanxmail manxtrust; do
 	[ -f "$build/$p" ] || continue
 	cp "$build/$p" "$work/src/usr/local/bin/$p"
 	progs="$progs $p"
@@ -40,7 +40,7 @@ product manx
 		version $v
 		order 9999
 		subsys base default
-			id "Manx $ver: manx, xmanx, manxmail, manxtrust"
+			id "Manx $ver: manx, xmanx, manxmail, xmanxmail, manxtrust"
 			replaces self
 			exp manx.sw.base
 		endsubsys

@@ -24,7 +24,7 @@ publish=$2
 ver=$(cat VERSION)
 out=build/release/v$ver
 key=${MANX_KEY:-$HOME/.config/manx-release/release-key.pem}
-progs="manx xmanx manxmail manxtrust"
+progs="manx xmanx manxmail xmanxmail manxtrust"
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
 	echo "release.sh: commit first" >&2
@@ -55,6 +55,7 @@ elif [ -d "${AMIX_SYSROOT:-$HOME/dev/asv/amix/sysroot}" ] \
 	&& [ -d "${ASV_CROSS:-$HOME/opt/asv-cross}" ]; then
 	make -j8 TARGET=sysv4 B=build/rel-sysv4 build/rel-sysv4/manx \
 		build/rel-sysv4/xmanx build/rel-sysv4/manxtrust \
+		build/rel-sysv4/manxmail build/rel-sysv4/xmanxmail \
 		build/rel-sysv4/t425wipe > build/rel-sysv4.log 2>&1 \
 		|| { tail -20 build/rel-sysv4.log; exit 1; }
 	plats="$plats sysv4-m68k=build/rel-sysv4"
@@ -81,7 +82,7 @@ fi
 # (the 68030 programs as one archive too, for a first install)
 if echo "$plats" | grep -q sysv4-m68k; then
 	d=$(echo "$plats" | tr ' ' '\n' | sed -n 's/^sysv4-m68k=//p')
-	tar cf - -C "$d" $(cd "$d" && ls manx xmanx manxtrust t425wipe 2>/dev/null) \
+	tar cf - -C "$d" $(cd "$d" && ls manx xmanx manxmail xmanxmail manxtrust t425wipe 2>/dev/null) \
 		| gzip -9 > "$out/manx-$ver-sysv4-m68k.tar.gz"
 fi
 if [ -d build/rel-irix ]; then

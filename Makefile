@@ -171,7 +171,7 @@ FRONT_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/*.c))
 X11 ?= 1
 X11_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/x11/*.c))
 ifeq ($(X11),1)
-TOOLS  += $(B)/xmanx
+TOOLS  += $(B)/xmanx $(B)/xmanxmail
 endif
 BENCH  := $(B)/bench_parse $(B)/bench_micro $(B)/bench_loops $(B)/bench_mem \
 	$(B)/bench_inflate $(B)/bench_image $(B)/imgconv $(B)/xkeys $(B)/tp_check
@@ -217,6 +217,11 @@ $(B)/%.res.o: %.rc VERSION
 # mail: IMAP on a terminal, each message through the page engine
 $(B)/manxmail: $(B)/src/manxmail.o $(FRONT_OBJ) $(HTML_OBJ) $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(TERMLIB) $(LDLIBS)
+
+# xmanxmail: the same mail in an X11 window (the cells of frontend/x11, its
+# buttons the program's own)
+$(B)/xmanxmail: $(B)/src/manxmail.o $(X11_OBJ) $(HTML_OBJ) $(B)/image/pixels.o $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+	$(LD) -o $@ $^ $(X11LIB) $(LDLIBS)
 
 # the mail library, for any front end: mail/manxmail.h, and this archive
 # alone to link (the network, TLS and BearSSL are in it)
@@ -327,6 +332,7 @@ test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli
 	build/test/test_image build/test/img
 	$(B)/tlsbench 50 kat
 	python3 tests/test_maillib.py $(B)/mailcli
+	python3 tests/test_mailsetup.py $(B)/manxmail
 
 # TARGET=no64: BearSSL's tests of its code for compilers without 64-bit
 # integers (tests/test_no64.c, then its certificate tests), and Manx's

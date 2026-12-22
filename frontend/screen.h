@@ -149,6 +149,17 @@ void scr_scroll(long top, long rows, long total);
 void scr_state(int can_back, int can_forward, int loading);
 
 /*
+ * The control area's buttons as the program's own, in place of a browser's
+ * and its URL field (X11): n of them (8 at most), labels[i] sending
+ * keys[i] when clicked; the labels must stay. Before scr_open. 1, or 0
+ * where the screen has no buttons (a terminal): which also tells a
+ * program whether it is in a window of its own. scr_button_on(): button
+ * i can act (1) or is greyed.
+ */
+int scr_buttons(const char *const *labels, const int *keys, int n);
+void scr_button_on(int i, int on);
+
+/*
  * A URL being typed, with the cursor at pos, shown in the URL field: 1, or
  * 0 when the screen has no field (the caller shows it itself). NULL ends
  * the editing.

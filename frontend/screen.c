@@ -886,6 +886,20 @@ void scr_copy(const char *s, size_t n, int primary)
 	(void)primary;
 }
 
+int scr_buttons(const char *const *labels, const int *keys, int n)
+{
+	(void)labels;
+	(void)keys;
+	(void)n;
+	return 0;
+}
+
+void scr_button_on(int i, int on)
+{
+	(void)i;
+	(void)on;
+}
+
 int scr_menu(const char *const *items, int n)
 {
 	(void)items;
