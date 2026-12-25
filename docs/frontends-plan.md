@@ -526,3 +526,98 @@ on a dozen progressively-enhanced sites; (3) the remote-document mode
 for the retro clients once §3's library split exists. The DuckDuckGo
 lite and html endpoints, and the feed route (F), remain the no-script
 path and stay the defaults on the retro builds.
+
+## 10. Blocking ads and trackers; the K6-2 (the user, 2026-12-25)
+
+The user wants ad blocking for certain, something about trackers, and
+liked the idea of feeding trackers made-up data. Later the browser
+should also run on their AMD K6 PC that runs TOS/x86.
+
+**What the code does today (checked 2026-12-25, main at v0.9.2).**
+`fetch_ex()` in net/fetch.c is the one place every request goes through:
+pages (src/manx.c), pictures (src/pageimg.c) and sheets (src/pagecss.c).
+Pictures and sheets are fetched from any host the page names. With
+`cookies = on`, Set-Cookie from any response is stored and the jar is
+sent to any host, third parties included (net/fetch.c:90 and :290); the
+Referer already goes only to the same origin (fetch_opts.referer). No
+Accept-Language is sent. The User-Agent is the constant
+`Manx/0.4 (68030; System V)` from net/http.c on every platform, unless
+the sites file gives a per-host `agent`; a global one and the real
+version are missing. There is no blocklist, no element hiding beyond
+what pages' own sheets do, no HTTP proxy support, nothing strips
+tracking parameters from URLs. The CSS engine matches tag, id, class,
+`[attr]`, `[attr=v]`, `[attr~=v]`, descendants and `::before/::after`
+(style/css.h); not `^=`, `*=`, `$=` or `:not()`. PLAN.md §3 holds the
+TT to 4 MB.
+
+Why it matters more here than in a desktop browser: without JavaScript
+the trackers get only requests, but every third-party host a page names
+costs the TT a new TLS session, and a certificate check is 5-10 s of
+68030 time (README). A page with pixels on five hosts spends most of a
+minute on them before the user sees the pictures that matter. Blocking
+is a speed feature on the retro machines first and a privacy feature
+second.
+
+**The shape.**
+- *Host blocklist.* `~/.manx/block`: one host a line; hosts-file lines
+  (`0.0.0.0 host`) are accepted so public lists paste in. A short list
+  is built in. Loaded as sorted 32-bit hashes of each host, matched on
+  the request host and each parent domain, so a few thousand entries
+  cost a few tens of KB and a lookup is a handful of binary searches.
+  `fetch_ex()` refuses a blocked host before DNS with its own error; a
+  blocked picture shows nothing, not its alt text (that is often
+  "Advertisement"); a blocked sheet is skipped; a blocked page shows an
+  about: page with the host and a link that goes anyway. `tools/
+  mkblock.py` makes a list from a published hosts list (StevenBlack's is
+  MIT; EasyList is GPL-3/CC BY-SA, not for the repo) trimmed to the
+  ad and tracker sections. Status line counts what was blocked.
+- *Third-party cookies.* fetch_opts gains the page's host; for a
+  request to another registrable domain the jar is neither sent nor
+  updated. `cookies = first-party` (the new default when cookies are on
+  at all; `all` keeps today's behaviour).
+- *Element hiding.* `~/.manx/hide` with EasyList's element-hiding
+  syntax in the subset the engine matches: `##.class`, `###id`,
+  `##tag[attr=v]`, `example.com##sel`. Compiled to a user sheet of
+  `display: none` rules applied after the page's sheets (a user sheet
+  is itself new: src/pagecss.c has only the page's). The win is not ads,
+  which are mostly empty boxes without scripts, but cookie-consent
+  overlays, whose dismiss buttons do nothing without JavaScript; the
+  built-in list starts with the common consent containers.
+- *Small things that ride along.* Compose the User-Agent from VERSION
+  and the platform, and add a global `agent =` setting (a lone retro
+  user agent is the most identifying thing the browser sends; the
+  per-site one already lets a site get a mainstream one). Send
+  `Sec-GPC: 1` (`gpc = off` to drop it). Strip `utm_*`, `fbclid`,
+  `gclid`, `mc_cid`, `mc_eid`, `igshid` and the like from URLs on
+  navigation and on ^C.
+- *Made-up data for trackers.* What a no-script browser can lie about
+  is the User-Agent, the Accept-Language it does not send, and the
+  cookies it returns. Returning random cookie values to known tracker
+  hosts, or sending decoy hits, costs a request (and on the TT a TLS
+  session) each, so on the slow machines refusing is strictly better.
+  Where chaff is free is the Pi gateway (§9): a proxy there can answer
+  the blocked requests locally with 204 and, if the user likes, send
+  its own decoy hits with rotating agents and identities. So: block in
+  manx; chaff in the gateway service, as an option.
+- *HTTP proxy support* (`proxy =` for http, CONNECT for https) is a
+  gap of its own and the simplest way to put the gateway in front of
+  the TT and the IRIX box before §9's remote-document mode exists.
+
+**Order.** (1) blocklist, first-party cookies, the User-Agent fix and
+GPC on one branch, measured on the TT by the page times before and
+after; (2) `~/.manx/hide` and the consent list; (3) tracking parameters;
+(4) the proxy setting, with the gateway work.
+
+**The K6 PC.** TOS/x86 runs on the user's ASUS P5A-B (K6-III+, 3Com
+3C905C) since 2026-12-24. Its kernel has a small IP of its own
+(arch/pc/net: DHCP, ARP, ping, UDP for the remote link) and no TCP or
+socket API for programs; RetroWP's Atari backend builds there with
+`RP_ATARI_NO_STING`. So manx there needs one of: a TCP and sockets in
+that kernel (mintlib's headers already have them), manx's own TCP over
+a raw-frame device, or §9's `gateway =` byte pipe to the Pi over UDP or
+a serial port, which also brings TLS and scripts. The GEM front end is
+§3's; the SDK (~/dev/tosx86-sdk, i386-tos-gcc on clang) builds clean C
+and gemlib programs as they are. Settle the transport with the TOS/x86
+session before any front-end work; the off-load path makes the K6 the
+same case as the TT over serial.
+
