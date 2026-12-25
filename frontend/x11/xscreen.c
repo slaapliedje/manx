@@ -126,6 +126,7 @@ static struct button buttons[] = {
 	{ "Forward", 'f', 0, 0, 0 },
 	{ "Reload", 'r', 0, 0, 1 },
 	{ "Stop", 'z', 0, 0, 0 },
+	{ "Home", '~', 0, 0, 1 },
 };
 #define NBUTTONS ((int)(sizeof buttons / sizeof buttons[0]))
 
@@ -699,6 +700,7 @@ void scr_state(int can_back, int can_forward, int loading)
 	on[1] = can_forward;
 	on[2] = !loading;
 	on[3] = loading;
+	on[4] = 1;			/* Home */
 	for (i = 0; i < NBUTTONS; i++)
 		if (buttons[i].on != on[i]) {
 			buttons[i].on = on[i];
@@ -3179,6 +3181,39 @@ static int key_of(XKeyEvent *e)
 	KeySym ks = NoSymbol;
 	int n = XLookupString(e, b, sizeof b, &ks, NULL);
 
+	/* a desktop browser's chords first (the field, being edited, gets
+	 * some back as its editing keys: manx.c): Alt-Left is not Left */
+	if (e->state & ControlMask)
+		switch (ks) {
+		case XK_r: case XK_R: return K_RELOAD;
+		case XK_l: case XK_L: return K_URL;
+		case XK_f: case XK_F: return K_FIND;
+		case XK_g: case XK_G: return (e->state & ShiftMask) ? K_FINDPREV : K_FINDNEXT;
+		case XK_d: case XK_D: return K_BOOKMARK;
+		case XK_h: case XK_H: return K_HISTORY;
+		case XK_u: case XK_U: return K_SOURCE;
+		case XK_s: case XK_S: return K_SAVE;
+		case XK_q: case XK_Q: return K_CLOSE;
+		case XK_c: case XK_C: return K_COPY;
+		case XK_a: case XK_A: return K_SELALL;
+		case XK_plus: case XK_equal: case XK_KP_Add: return K_ZOOMIN;
+		case XK_minus: case XK_KP_Subtract: return K_ZOOMOUT;
+		case XK_0: case XK_KP_0: return K_ZOOM0;
+#ifdef XK_KP_Insert		/* (R6) */
+		case XK_KP_Insert: return K_ZOOM0;
+#endif
+		}
+	if (e->state & Mod1Mask)
+		switch (ks) {
+		case XK_Left: return K_BACK;
+		case XK_Right: return K_FORWARD;
+		case XK_Home:
+#ifdef XK_KP_Home		/* (R6) */
+		case XK_KP_Home:
+#endif
+			return K_HOMEPAGE;
+		case XK_d: case XK_D: return K_URL;
+		}
 	switch (ks) {
 #ifdef XK_KP_Up			/* X11R6; R5 has no keypad cursor keys */
 	case XK_KP_Up: return K_UP;
@@ -3225,34 +3260,6 @@ static int key_of(XKeyEvent *e)
 	case XK_F6: return K_URL;
 	case XK_F11: return 'Z';
 	}
-	/* a desktop browser's chords (the field, being edited, gets some
-	 * back as its editing keys: manx.c) */
-	if (e->state & ControlMask)
-		switch (ks) {
-		case XK_r: case XK_R: return K_RELOAD;
-		case XK_l: case XK_L: return K_URL;
-		case XK_f: case XK_F: return K_FIND;
-		case XK_g: case XK_G: return (e->state & ShiftMask) ? K_FINDPREV : K_FINDNEXT;
-		case XK_d: case XK_D: return K_BOOKMARK;
-		case XK_h: case XK_H: return K_HISTORY;
-		case XK_u: case XK_U: return K_SOURCE;
-		case XK_s: case XK_S: return K_SAVE;
-		case XK_q: case XK_Q: return K_CLOSE;
-		case XK_c: case XK_C: return K_COPY;
-		case XK_a: case XK_A: return K_SELALL;
-		case XK_plus: case XK_equal: case XK_KP_Add: return K_ZOOMIN;
-		case XK_minus: case XK_KP_Subtract: return K_ZOOMOUT;
-		case XK_0: case XK_KP_0: return K_ZOOM0;
-#ifdef XK_KP_Insert		/* (R6) */
-		case XK_KP_Insert: return K_ZOOM0;
-#endif
-		}
-	if (e->state & Mod1Mask)
-		switch (ks) {
-		case XK_Left: return K_BACK;
-		case XK_Right: return K_FORWARD;
-		case XK_d: case XK_D: return K_URL;
-		}
 	if (n == 1)
 		return (unsigned char)b[0];
 	return -1;			/* a modifier, or nothing we use */

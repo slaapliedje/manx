@@ -81,6 +81,7 @@ static char g_info[200];		/* how the page came (TLS etc.) */
 static struct forms g_forms;		/* its form fields */
 static int g_have_forms;
 static const char *g_search = SEARCH_URL;
+static const char *g_home = "about:start";	/* ~, the Home button */
 static int g_images = 1;		/* config images: show them (X11) */
 static int g_img_busy;			/* the page's images aren't all in */
 static int g_css_busy;			/* nor its linked style sheets */
@@ -1412,6 +1413,7 @@ static const char help_html[] =
 	"Up/Down        previous/next link\n"
 	"Right, Enter   follow the link\n"
 	"Left, u, BkSp  back             f         forward\n"
+	"~              the home page (xmanx: the Home button, Alt-Home)\n"
 	"Tab/Shift-Tab  next/previous link anywhere\n"
 	"Space, PgDn    page down        b, PgUp   page up\n"
 	"j/k            line down/up     Home/End  top/bottom\n"
@@ -1436,7 +1438,7 @@ static const char help_html[] =
 	"</pre><p>In xmanx, a desktop browser's keys work too: F5 or ^R "
 	"reloads, ^L or F6 edits the URL, ^F finds and F3 finds again, "
 	"Alt-Left and Alt-Right (or the mouse's back and forward buttons) "
-	"go back and forward, ^D bookmarks, ^H is the history, ^U the "
+	"go back and forward, Alt-Home goes to the home page, ^D bookmarks, ^H is the history, ^U the "
 	"source, ^S saves, ^+ and ^- change the text's size (^0: as it "
 	"was), ^Q quits. The pointer over a link shows where it goes; "
 	"dragging over text selects it (the middle button pastes it under "
@@ -1451,7 +1453,8 @@ static const char help_html[] =
 	"button. A text area opens in $EDITOR (vi).</p>"
 	"<h1>Settings</h1><p>In ~/.manx/config, one <i>key = value</i> a line "
 	"(or as MANX_KEY in the environment):</p><pre>"
-	"start = URL            the start page\n"
+	"home = URL             the home page (~, the Home button; about:start)\n"
+	"start = URL            the start page (the home page)\n"
 	"search = URL           where g sends words (DuckDuckGo Lite)\n"
 	"charset = utf-8        the terminal's: utf-8, latin1, ascii\n"
 	"color = off            no colours\n"
@@ -4229,7 +4232,7 @@ static int view_key(int k)
 /* --- the pop-up menu (button 3, the Menu key, Shift-F10) ----------------- */
 
 enum { M_OPEN = 1, M_NEWWIN, M_SAVELINK, M_COPYURL, M_COPY, M_SELALL, M_BACK,
-	M_FORWARD, M_RELOAD, M_BOOKMARK, M_SOURCE, M_SAVE };
+	M_FORWARD, M_RELOAD, M_HOME, M_BOOKMARK, M_SOURCE, M_SAVE };
 
 /* what can be done with the link under the pointer (or the selected
  * one, from the keyboard), the selection and the page, in a menu the
@@ -4267,6 +4270,7 @@ static void context_menu(void)
 	if (g_hpos + 1 < g_nhist)
 		ITEM("Forward", M_FORWARD);
 	ITEM("Reload", M_RELOAD);
+	ITEM("Home", M_HOME);
 	ITEM("", 0);
 	ITEM("Bookmark this page", M_BOOKMARK);
 	ITEM("View the source", M_SOURCE);
@@ -4307,9 +4311,9 @@ static void context_menu(void)
 	case M_FORWARD:
 		forward();
 		break;
-	case M_RELOAD:		/* (the main loop's r: queued as a key) */
+	case M_RELOAD: case M_HOME:	/* (the main loop's r, ~: queued as keys) */
 		if (g_nkeyq < (int)(sizeof g_keyq / sizeof g_keyq[0]))
-			g_keyq[g_nkeyq++] = K_RELOAD;
+			g_keyq[g_nkeyq++] = acts[c] == M_HOME ? K_HOMEPAGE : K_RELOAD;
 		break;
 	case M_BOOKMARK:
 		add_bookmark();
@@ -4514,7 +4518,8 @@ int main(int argc, char **argv)
 		geometry = argv[a + 1];
 		a += 2;
 	}
-	start = a < argc ? argv[a] : config_str("start", "about:start");
+	g_home = config_str("home", "about:start");
+	start = a < argc ? argv[a] : config_str("start", g_home);
 	g_search = config_str("search", SEARCH_URL);
 	scr_color = config_bool("color", 1);
 	scr_font = config_str("font", NULL);
@@ -4662,6 +4667,9 @@ int main(int argc, char **argv)
 			break;
 		case 'f': case K_FORWARD:
 			forward();
+			break;
+		case '~': case K_HOMEPAGE:
+			go_url(g_home);
 			break;
 		case 'g': case 'G': case K_URL:
 			in[0] = '\0';

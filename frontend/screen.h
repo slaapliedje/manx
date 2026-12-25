@@ -29,6 +29,7 @@ enum {
 	K_FIND,			/* ^F */
 	K_FINDNEXT, K_FINDPREV,	/* F3, Shift-F3 */
 	K_BACK, K_FORWARD,	/* Alt-Left/Right, the mouse's back and forward */
+	K_HOMEPAGE,		/* Alt-Home: the home page */
 	K_BOOKMARK,		/* ^D */
 	K_HISTORY,		/* ^H */
 	K_SOURCE,		/* ^U */
