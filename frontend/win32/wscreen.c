@@ -516,6 +516,7 @@ static struct button buttons[] = {
 	{ L"Forward", 'f', 0, 0, 0, NULL },
 	{ L"Reload", 'r', 0, 0, 1, NULL },
 	{ L"Stop", 'z', 0, 0, 0, NULL },
+	{ L"Home", '~', 0, 0, 1, NULL },
 };
 #define NBUTTONS ((int)(sizeof buttons / sizeof buttons[0]))
 #define ID_BUTTON0 100
@@ -800,6 +801,7 @@ void scr_state(int can_back, int can_forward, int loading)
 	on[1] = can_forward;
 	on[2] = !loading;
 	on[3] = loading;
+	on[4] = 1;			/* Home */
 	for (i = 0; i < NBUTTONS; i++)
 		if (buttons[i].on != on[i]) {
 			buttons[i].on = on[i];
@@ -1962,6 +1964,7 @@ static int on_key(WPARAM vk, int alt)
 		switch (vk) {
 		case VK_LEFT: k = K_BACK; break;
 		case VK_RIGHT: k = K_FORWARD; break;
+		case VK_HOME: k = K_HOMEPAGE; break;
 		case 'D': k = K_URL; break;
 		}
 	} else if (ctrl) {

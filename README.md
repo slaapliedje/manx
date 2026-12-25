@@ -218,15 +218,15 @@ PowerShell) `xmanx.exe --version` and `xmanx.exe --update` print there;
 `xmanx.exe C:\path\page.html` opens a file, as does `file:///C:/path/page.html`.
 
 `xmanx` is the same browser in an X11 window, with controls in the OPEN
-LOOK manner of both systems' desktops (Back, Forward, Reload and Stop
-buttons, a URL field, a scrollbar with an elevator) and the mouse: a click
+LOOK manner of both systems' desktops (Back, Forward, Reload, Stop and
+Home buttons, a URL field, a scrollbar with an elevator) and the mouse: a click
 follows a link, the wheel scrolls, the keys are the same. The pointer
 over a link shows where it goes and becomes a hand; the middle button
 (or Shift and a click) opens the link in a new window, and a mouse's
 back and forward buttons go back and forward. A desktop browser's keys
 work beside Lynx's: F5 or Ctrl-R reloads, Ctrl-L or F6 edits the URL,
 Ctrl-F finds and F3 finds again, Alt-Left and Alt-Right go back and
-forward, Ctrl-D bookmarks, Ctrl-H shows the history, Ctrl-U the source,
+forward, Alt-Home goes to the home page, Ctrl-D bookmarks, Ctrl-H shows the history, Ctrl-U the source,
 Ctrl-S saves the page, Ctrl-plus and Ctrl-minus change the text's size
 (Ctrl-0 puts it back), Ctrl-Q quits. Dragging over text selects it
 (under X the middle button pastes it elsewhere), Ctrl-C copies it, or
@@ -251,7 +251,8 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 
 | key | |
 |---|---|
-| `start` | the start page |
+| `home` | the home page: `~`, `xmanx`'s Home button and Alt-Home (`about:start`) |
+| `start` | the page a run starts on (the home page) |
 | `search` | where words typed at `g` go (DuckDuckGo Lite) |
 | `charset` | the terminal's: `utf-8`, `latin1`, `ascii` (otherwise the terminal is asked) |
 | `color`, `link_color` | `off` for none; the links' colour (cyan on a terminal, blue in a window) |
