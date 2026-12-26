@@ -119,8 +119,21 @@ BRFLAGS := $(NO64) -O2 -g
 LDLIBS  :=
 TERMLIB := -ltinfo
 X11LIB  := -lX11
+else ifeq ($(TARGET),tosx86)
+# TOS/x86 (the SDK's compiler driver on the PATH; TOSCPU=x32 for the 64-bit
+# system): ufetch so far
+TOSCPU  ?= i386
+CC      := $(TOSCPU)-tos-gcc
+LD      := $(CC)
+AR      := llvm-ar
+OS      := os/tosx86
+CFLAGS  := -DMANX_NO_C68K=1 -std=gnu99 -O2 $(G) -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-int-conversion
+BRFLAGS := -O2 $(G)
+LDLIBS  := -lm
+TERMLIB :=
+X11LIB  :=
 else
-$(error TARGET must be host, sysv4, irix, win32 or no64)
+$(error TARGET must be host, sysv4, irix, win32, tosx86 or no64)
 endif
 
 # the updater's name for the platform: AMIX's binary is Atari System V's
@@ -157,7 +170,7 @@ endif
 ifeq ($(TARGET),irix)
 C68K_OBJ :=		# (not a 68k: BearSSL's X25519 instead)
 endif
-ifeq ($(TARGET),win32)
+ifneq ($(filter win32 tosx86,$(TARGET)),)
 C68K_OBJ :=
 endif
 TLS_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard tls/*.c)) $(C68K_OBJ)
@@ -181,6 +194,11 @@ ifeq ($(TARGET),win32)
 SPIKES :=
 BENCH  :=
 TOOLS  := $(B)/ufetch.exe $(B)/xmanx.exe
+endif
+ifeq ($(TARGET),tosx86)
+SPIKES :=
+BENCH  :=
+TOOLS  := $(B)/ufetch
 endif
 
 all: $(SPIKES) $(TOOLS) $(BENCH)

@@ -494,6 +494,14 @@ int dns_resolve(const char *host, unsigned char ip[4])
 		return DNS_OK;
 	}
 	nns = nameservers(ns);
+#ifdef __MINT__
+	if (nns == 0) {			/* TOS/x86: the kernel passes these on to DHCP's */
+		static const unsigned char local[4] = { 127, 0, 0, 1 };
+
+		memcpy(ns[0], local, 4);
+		nns = 1;
+	}
+#endif
 #ifdef _WIN32
 	if (nns == 0) {
 		/* no IPv4 server to ask (an IPv6-only network, say): the

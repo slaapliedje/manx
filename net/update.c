@@ -752,6 +752,8 @@ void update_bg_start(void)
 			g_bg_proc = pi.hProcess;
 		}
 	}
+#elif defined(__MINT__)
+	(void)pid;	/* (no releases for TOS yet, and no fork) */
 #else
 	if ((pid = fork()) != 0) {
 		g_bg_pid = pid > 0 ? pid : 0;

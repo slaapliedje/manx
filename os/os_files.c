@@ -20,6 +20,9 @@ void _exit(int);
 #else
 #include <unistd.h>
 #endif
+#ifdef __MINT__
+#include <osbind.h>
+#endif
 #if defined(__sgi)
 #include <sys/systeminfo.h>
 #elif defined(_WIN32)
@@ -89,6 +92,9 @@ const char *os_datadir(void)
 		sprintf(dir, "%s/Manx", e);
 	else if ((e = getenv("USERPROFILE")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
 		sprintf(dir, "%s/.manx", e);
+#elif defined(__MINT__)
+	else				/* TOS: one user, and HOME is seldom set */
+		strcpy(dir, "C:/MANX");
 #else
 	else if ((e = getenv("HOME")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
 #ifdef MANX_HELIOS
@@ -97,8 +103,10 @@ const char *os_datadir(void)
 		sprintf(dir, "%s/.manx", strcmp(e, "/") == 0 ? "" : e);
 #endif
 #endif
+#ifndef __MINT__
 	else
 		return NULL;
+#endif
 #ifdef _WIN32
 	{
 		/* (forward slashes throughout: Windows takes them, and the
@@ -193,6 +201,16 @@ int os_spawn(const char *prog, const char *arg)
 	(void)prog;
 	(void)arg;
 	return -1;
+#elif defined(__MINT__)
+	/* TOS: no fork; Pexec 100 starts it beside this program */
+	char tail[128];
+	size_t n = strlen(arg);
+
+	if (n > 124)
+		return -1;
+	tail[0] = (char)n;
+	memcpy(tail + 1, arg, n + 1);
+	return Pexec(100, prog, tail, 0L) < 0 ? -1 : 0;
 #else
 	pid_t pid = fork();
 	int st;
@@ -234,7 +252,7 @@ int os_write_file(const char *path, const void *data, size_t len, int mode)
 
 	if (strlen(path) + 5 > sizeof tmp)
 		return -1;
-#ifdef MANX_HELIOS
+#if defined(MANX_HELIOS) || defined(__MINT__)
 	/* GEMDOS keeps 8.3 names, so "x.html.tmp" would be "x.htm" itself:
 	 * the extension is replaced instead */
 	{
@@ -253,7 +271,7 @@ int os_write_file(const char *path, const void *data, size_t len, int mode)
 	chmod(tmp, (mode_t)mode);
 	ok = fwrite(data, 1, len, f) == len;
 	ok = (fclose(f) == 0) && ok;
-#if defined(MANX_HELIOS) || defined(_WIN32)
+#if defined(MANX_HELIOS) || defined(_WIN32) || defined(__MINT__)
 	if (ok)
 		unlink(path);	/* (GEMDOS's and Windows' rename won't replace a file) */
 #endif
