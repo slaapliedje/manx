@@ -830,3 +830,18 @@ void doc_dump(const struct doc *d, void *file)
 	if (d->truncated)
 		fputs("[truncated]\n", file);
 }
+
+const char *doc_hidden(const struct doc *d, nodeid id)
+{
+	const char *h = doc_attr(d, id, ATTR_HIDDEN);
+
+#ifdef MANX_BIG
+	if (h == NULL && d->nodes[id].tag == TAG_DIALOG) {
+		const char *v = doc_attr(d, id, ATTR_OTHERS);
+
+		if (v == NULL || (strncmp(v, "open ", 5) != 0 && strstr(v, " open ") == NULL))
+			return "";
+	}
+#endif
+	return h;
+}

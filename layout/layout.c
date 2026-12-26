@@ -2908,6 +2908,8 @@ static int enter(struct lay *L, nodeid id, int depth)
 		scan_attrs(d, id, &ea);
 	else
 		ea.hidden = ea.style = ea.id = ea.name = ea.href = ea.cls = ea.align = NULL;
+	if (tag == TAG_DIALOG)
+		ea.hidden = doc_hidden(d, id);
 	style_for(tag, ea.hidden, ea.style, ea.id, &s);
 	memset(&ct, 0, sizeof ct);
 	/* the page's style sheet */
@@ -3522,6 +3524,8 @@ static int el_hidden(struct lay *L, nodeid id)
 	struct style s;
 
 	scan_attrs(L->d, id, &ea);
+	if (L->d->nodes[id].tag == TAG_DIALOG)
+		ea.hidden = doc_hidden(L->d, id);
 	style_for(L->d->nodes[id].tag, ea.hidden, ea.style, ea.id, &s);
 	if (s.display != D_NONE && L->d->sheet
 		&& (css_display(L->d->sheet, L->d, id, ea.id, ea.cls, L->vw) & CSS_HIDDEN)

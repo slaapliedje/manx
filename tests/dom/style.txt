@@ -1,0 +1,4 @@
+.k { display: none; /* why */ color: red }
+<style>.k { display: none; /* why */ color: red }</style><div class="k">K</div><i>I</i>
+true true
+false false

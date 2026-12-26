@@ -4629,7 +4629,7 @@ static int node_shows(nodeid id)
 
 		if (g_doc.nodes[k].type != NODE_ELEM)
 			continue;
-		style_for(g_doc.nodes[k].tag, doc_attr(&g_doc, k, ATTR_HIDDEN), css, nid, &s);
+		style_for(g_doc.nodes[k].tag, doc_hidden(&g_doc, k), css, nid, &s);
 		if (s.display == D_NONE)
 			return 0;
 		if (g_doc.sheet && (css_style(g_doc.sheet, &g_doc, k, nid, doc_attr(&g_doc, k, ATTR_CLASS),

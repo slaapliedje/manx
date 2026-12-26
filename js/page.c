@@ -501,7 +501,7 @@ F(m_parse)
 	struct doc t;
 
 	if (s && l && i && doc_init(&t, p->d->byte_cap) == 0) {
-		t.scripts = 1;
+		t.scripts = DOC_PIECE;
 		t.img_w = p->d->img_w;
 		html_load_begin(l, &t, "utf-8", 0);
 		html_load_feed(l, (const unsigned char *)"<body>", 6);

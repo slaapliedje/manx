@@ -29,6 +29,8 @@ struct node {
 
 struct css_sheet;
 
+#define DOC_PIECE	2	/* doc.scripts: HTML a script gave, not yet in a page */
+
 struct doc {
 	struct node *nodes;		/* nodes[0] unused, nodes[1] the root */
 	unsigned long nnodes, cap_nodes;
@@ -128,6 +130,8 @@ int doc_connected(const struct doc *d, nodeid id);	/* is it in the page? */
 /* An attribute by its name in small letters, kept by itself or in ATTR_RAW:
  * its value (a static copy for the latter), or NULL. Set to NULL: taken away. */
 const char *doc_get(const struct doc *d, nodeid id, const char *name);
+/* its hidden=""; a <dialog> has it until it is open */
+const char *doc_hidden(const struct doc *d, nodeid id);
 int doc_set(struct doc *d, nodeid id, const char *name, const char *value);
 /* the names of all it has, each NUL-ended, and an empty one, into out */
 void doc_names(const struct doc *d, nodeid id, char *out, size_t n);

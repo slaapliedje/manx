@@ -163,7 +163,7 @@ int attr_other(const char *name)
 {
 #ifdef MANX_BIG
 	return strncmp(name, "data-", 5) == 0 || strncmp(name, "aria-", 5) == 0
-		|| strcmp(name, "role") == 0 || strcmp(name, "x-cloak") == 0;
+		|| strcmp(name, "role") == 0 || strcmp(name, "open") == 0 || strcmp(name, "x-cloak") == 0;
 #else
 	(void)name;
 	return 0;

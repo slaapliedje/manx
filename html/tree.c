@@ -955,7 +955,11 @@ void tree_style(void *ctx, const char *s, size_t n)
 {
 	struct tree *b = ctx;
 
-	if (b->in_style)
+	if (b->d->scripts == DOC_PIECE) {
+		/* (read when it is put in the page) */
+		if (cur_tag(b) == TAG_STYLE && !b->skip_tag)
+			doc_add_text(b->d, current(b), s, n);
+	} else if (b->in_style)
 		css_feed(b->d->sheet, s, n);
 }
 

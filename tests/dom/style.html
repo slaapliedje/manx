@@ -1,0 +1,10 @@
+<title>Styles that scripts bring</title><p id=p>x</p><dialog id=g>closed</dialog>
+<script>
+const L = (...a) => console.log(...a);
+const h = document.createElement('div');
+h.innerHTML = '<style>.k { display: none; /* why */ color: red }</style><div class=k>K</div><i>I</i>';
+L(h.querySelector('style').textContent);
+document.body.append(h);
+L(h.innerHTML);
+g.showModal(); L(g.open, g.matches('[open]')); g.close(); L(g.open, g.matches('[open]'));
+</script>

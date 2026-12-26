@@ -71,7 +71,7 @@ const char *attr_name(int attr);
 int attr_lookup(const char *lowercase_name);	/* ATTR_NONE if not kept */
 
 /* An attribute not kept by itself but told to style sheets (MANX_BIG): data-x,
- * aria-x, role. ATTR_OTHERS holds them, for each the words `name' and
+ * aria-x, role, open. ATTR_OTHERS holds them, for each the words `name' and
  * `name=value' (its spaces as \002).
  * In a document scripts see (doc.scripts), ATTR_RAW has all that aren't kept by
  * themselves: name \001 value \002, again and again; and ATTR_TAGNAME what an
