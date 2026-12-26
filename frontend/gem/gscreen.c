@@ -2578,7 +2578,7 @@ int scr_open(const char *cs_env)
 		return -1;
 	}
 	if (make_fonts() < 0) {
-		form_alert(1, "[3][Manx can't find its fonts:|C:\\MANX\\FONTS\\SANS.TTF|and the others.][ Quit ]");
+		form_alert(1, "[3][Manx can't find its fonts:|FONTS\\SANS.TTF and the others,|beside the program.][ Quit ]");
 		return -1;
 	}
 	place_controls();

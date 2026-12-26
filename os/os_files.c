@@ -99,8 +99,26 @@ const char *os_datadir(void)
 	else if ((e = getenv("USERPROFILE")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
 		sprintf(dir, "%s/.manx", e);
 #elif defined(__MINT__)
-	else				/* TOS: one user, and HOME is seldom set */
-		strcpy(dir, "C:/MANX");
+	else {
+		/* TOS: the folder it was started from, when that has its
+		 * fonts, else C:\MANX (one user, and HOME is seldom set) */
+		char path[256], *q;
+		struct stat st;
+
+		path[0] = '\0';
+		Dgetpath(path, 0);
+		snprintf(dir, sizeof dir - 8, "%c:%s", (char)('A' + Dgetdrv()), path);
+		for (q = dir; *q; q++)
+			if (*q == '\\')
+				*q = '/';
+		if (q > dir && q[-1] == '/')
+			*--q = '\0';
+		strcpy(q, "/FONTS");
+		if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
+			*q = '\0';
+		else
+			strcpy(dir, "C:/MANX");
+	}
 #else
 	else if ((e = getenv("HOME")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
 #ifdef MANX_HELIOS

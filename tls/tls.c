@@ -378,9 +378,6 @@ const char *tls_find_bundle(void)
 		"/usr/share/manx/cacert.pem",
 		"/etc/ssl/certs/ca-certificates.crt",	/* Debian, Alpine */
 		"/etc/pki/tls/certs/ca-bundle.crt",	/* Fedora */
-#ifdef __MINT__
-		"C:/MANX/ROOTS.PEM",			/* TOS */
-#endif
 		"/etc/ssl/cert.pem",			/* the BSDs, macOS */
 		"/usr/sgug/etc/pki/tls/certs/ca-bundle.crt",	/* IRIX */
 		NULL
@@ -388,6 +385,15 @@ const char *tls_find_bundle(void)
 	long size, mtime;
 	int i;
 
+#ifdef __MINT__
+	{
+		static char own[600];	/* (kept by the caller) */
+
+		if (os_datapath(own, sizeof own, "ROOTS.PEM")
+			&& os_file_info(own, &size, &mtime) == 0 && size > 0)
+			return own;
+	}
+#endif
 	for (i = 0; bundles[i]; i++)
 		if (os_file_info(bundles[i], &size, &mtime) == 0 && size > 0)
 			return bundles[i];
