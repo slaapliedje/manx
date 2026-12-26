@@ -299,6 +299,16 @@ static void check_said(void)
 		{ "<style>:root{--c:#f00}.b{width:8px;height:9px;background-color:var(--c)}</style>"
 			"<div class=b></div>", 0, 8 },
 		{ "<style>.b:not(:focus):not(:hover){width:8px;" RED "}</style><div class=b></div>", 0, 8 },
+		{ "<style>*{box-sizing:border-box}</style><div style='width:50%;padding:0 10px;"
+			"border:5px solid #00f;" RED "'></div>", 0, 200 },
+		{ "<div style='display:flex'><div style='box-sizing:border-box;width:100px;"
+			"padding:0 20px'>a</div><div style='width:5px;" RED "'></div></div>", 100, 5 },
+#ifdef MANX_BIG
+		{ "<style>[data-x=one]{width:6px;" RED "}[data-x=two]{width:7px}</style>"
+			"<div data-x=one></div><div data-x=two></div>", 0, 6 },
+		{ "<style>[aria-busy]{width:6px;" RED "}[data-x='a b']{margin-left:3px}</style>"
+			"<div aria-busy data-x='a b'></div>", 3, 6 },
+#endif
 		/* a column in a row: no wider than its content, however centred */
 		{ "<div style='display:flex'><div style='display:flex;flex-direction:column;"
 			"align-items:center'><img src=x></div><div style='width:5px;" RED "'></div></div>",
@@ -327,6 +337,59 @@ static void check_said(void)
 		layout_free(&pg);
 		doc_free(&d);
 	}
+}
+
+/* white-space: nowrap: words together on a line, unless they never fit */
+static void check_nowrap(void)
+{
+	struct page pg;
+	struct doc d;
+	unsigned long n[3];
+	int i;
+	static const char *const h[3] = {
+		"<div style='width:300px'>aaaaaaaaaaaaaaaaaaaaaaaaaaaaa <span style='white-space:nowrap'>"
+			"bbbbbb cccccc dddddd</span></div>",
+		"<div style='width:60px;white-space:nowrap'>aaaaaaa bbbbbbb ccccccc ddddddd eeeeeee"
+			" fffffff ggggggg</div>",
+		"<div style='width:60px;white-space:nowrap'><p style='white-space:normal'>aaaaaaa"
+			" bbbbbbb ccccccc ddddddd eeeeeee</div>" };
+
+	for (i = 0; i < 3; i++) {
+		lay_px(h[i], &pg, &d);
+		n[i] = pg.nlines;
+		if (i == 0 && (pg.nlines != 2 || pg.lines[1].len < 20))
+			n[i] = 99;		/* (all three on the second line) */
+		layout_free(&pg);
+		doc_free(&d);
+	}
+	runs++;
+	if (n[0] != 2 || n[1] < 2 || n[2] < 2) {
+		fails++;
+		printf("FAIL nowrap: %lu, %lu, %lu lines\n", n[0], n[1], n[2]);
+	}
+}
+
+/* a flex item has the colour around it (its page has a palette of its own) */
+static void check_item_color(void)
+{
+	struct page pg;
+	struct doc d;
+	unsigned long i;
+	int ok = 0;
+
+	lay_px("<p style='color:#112233'>a</p><p style='color:#223344'>b</p><div style='color:"
+		"#445566;display:flex'><div style='display:flex'><div>item</div></div></div>",
+		&pg, &d);
+	for (i = 0; i < pg.nspans; i++)
+		if (memcmp(pg.text + pg.spans[i].off, "item", 4) == 0)
+			ok = pg.spans[i].color && pg.palette[pg.spans[i].color - 1] == 0x445566UL;
+	runs++;
+	if (!ok || pg.npalette != 3) {
+		fails++;
+		printf("FAIL flex item's colour (%d colours)\n", pg.npalette);
+	}
+	layout_free(&pg);
+	doc_free(&d);
 }
 
 /* an icon and its label side by side stay so in centred text, on lines of
@@ -1290,6 +1353,8 @@ int main(void)
 	check_img_sizes();
 	check_said();
 	check_icon_label();
+	check_item_color();
+	check_nowrap();
 	check_grid_bands();
 #ifdef MANX_SVG
 	check_svg_in_page();

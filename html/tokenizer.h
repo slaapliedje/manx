@@ -14,6 +14,8 @@
 #define TOK_NAME_MAX	32
 #define TOK_ABUF	8192	/* all attribute values of one tag */
 #define TOK_TEXT_BUF	1024
+#define TOK_OTHER_MAX	64	/* a data- attribute, its name and value */
+#define TOK_OBUF	512	/* all of a tag's (tags.h: ATTR_OTHERS) */
 #define TOK_SVG_MAX	(128UL * 1024)
 
 struct tok_tag {
@@ -56,6 +58,11 @@ struct tokenizer {
 	int acur;			/* attribute being read: index, or -1 dropped */
 	char abuf[TOK_ABUF];
 	size_t abuf_len;
+#ifdef MANX_BIG
+	char obuf[TOK_OBUF];
+	size_t obuf_len;
+	int oat;			/* its value being read: where, or -1 */
+#endif
 	/* comments, markup declarations, raw-text end tags */
 	int dashes, bang;
 	char endbuf[TOK_NAME_MAX];

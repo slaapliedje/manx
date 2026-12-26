@@ -73,7 +73,7 @@ static const char *const attrs[ATTR_COUNT] = {
 	"disabled", "enctype", "face", "for", "height", "hidden", "href",
 	"http-equiv", "id", "label", "lang", "maxlength", "media", "method",
 	"multiple",
-	"name", "nowrap", "placeholder", "readonly", "rel", "reversed", "rows",
+	"name", "nowrap", "o:thers", "placeholder", "readonly", "rel", "reversed", "rows",
 	"rowspan", "selected", "size", "src", "srcset", "start", "style", "target",
 	"title", "type", "valign", "value", "width",
 };
@@ -157,4 +157,15 @@ int attr_lookup(const char *name)
 		if (same(name, attrs[i]))
 			return i;
 	return ATTR_NONE;
+}
+
+int attr_other(const char *name)
+{
+#ifdef MANX_BIG
+	return strncmp(name, "data-", 5) == 0 || strncmp(name, "aria-", 5) == 0
+		|| strcmp(name, "role") == 0 || strcmp(name, "x-cloak") == 0;
+#else
+	(void)name;
+	return 0;
+#endif
 }

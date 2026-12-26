@@ -596,7 +596,20 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 	nodeid parent, id;
 
 	if (tag == TAG_HTML) {
-		ensure_html(b);
+		if (!b->html) {
+			/* (its classes and data- matter to style sheets; not
+			 * what would hide it until a script has run) */
+			struct tok_tag h = *t;
+			int i;
+
+			for (i = h.nattr = 0; i < t->nattr; i++)
+				if (t->attr[i] != ATTR_STYLE && t->attr[i] != ATTR_HIDDEN) {
+					h.attr[h.nattr] = t->attr[i];
+					h.value[h.nattr++] = t->value[i];
+				}
+			b->html = add_elem(b, 1, TAG_HTML, &h);
+			push(b, b->html, TAG_HTML);
+		}
 		return;
 	}
 	if (tag == TAG_HEAD) {

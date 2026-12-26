@@ -156,7 +156,9 @@ void css_only_for(struct css_sheet *s, const struct doc *d);
 #define CSS_B2_VA	0x8000UL	/* vertical-align (not inherited) */
 #define CSS_B2_MASK	0x10000UL	/* its picture is a mask-image: the
 					 * background's colour in its shape */
-#define CSS_B2_NBITS	17
+#define CSS_B2_WS	0x20000UL	/* white-space (the layout inherits it) */
+#define CSS_B2_SZ	0x40000UL	/* box-sizing */
+#define CSS_B2_NBITS	19
 /* ... and of set3: flex and grid */
 #define CSS_B3_FDIR	0x0001UL	/* flex-direction */
 #define CSS_B3_FWRAP	0x0002UL	/* flex-wrap */
@@ -248,6 +250,9 @@ struct css_box {
 	unsigned long bgi;		/* (the sheet's: where bgsrc is kept) */
 	unsigned char valign;		/* vertical-align: CSS_VA_* */
 	struct css_len va;
+	unsigned char nowrap;		/* white-space: nowrap (or pre) */
+	unsigned char border_box;	/* box-sizing: its width and height are
+					 * its border's */
 	unsigned char ofit;		/* object-fit: CSS_OF_* */
 	unsigned char clip;		/* overflow: hidden or clip (1) */
 	/* flex and grid (set3) */

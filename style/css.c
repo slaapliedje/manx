@@ -21,6 +21,7 @@
 #include <string.h>
 #include "os.h"
 #include "tags.h"
+#include "tokenizer.h"
 #include "css.h"
 #include <stdio.h>
 #include "utf8.h"
@@ -49,7 +50,7 @@
 #define FG_DEFAULT	255		/* back to the screen's own colour */
 #define MAX_MEDIA	BIG(256, 1024)		/* distinct @media conditions */
 #define PRELUDE_MAX	1024		/* a longer selector list is dropped */
-#define DECLS_MAX	2048		/* declaration bytes looked at */
+#define DECLS_MAX	BIG(2048, 65536)	/* declaration bytes looked at */
 #define MAX_GROUPS	16		/* @media/@supports nesting */
 #define SEL_CMPS	6		/* compounds in one selector */
 #define NBUCKET		BIG(1024, 4096)
@@ -69,6 +70,12 @@ struct cmp {
 	unsigned char comb;		/* to the compound on its left: ' ', '>',
 					 * '+' or '~' */
 	unsigned char pseudo;		/* (the subject's) ::before 1, ::after 2 */
+#ifdef MANX_BIG
+	/* :not(.a), :not([b]) */
+	unsigned char nnot, notattr, notop;	/* (as attr[], aop[]; 0: none) */
+	unsigned long not[2];		/* classes */
+	unsigned long notval;
+#endif
 };
 
 /* what a rule (or a style="") says of text: 0 where nothing */
@@ -125,8 +132,10 @@ static int box_bit(unsigned long w, unsigned long w2, unsigned long w3, int k)
 /* a custom property set on :root, html or body (only colours are kept) */
 struct cvar {
 	unsigned long name;		/* its hash; 0: a free slot */
-	unsigned long ref;		/* fg FG_VAR: var(--ref) */
+	unsigned long ref;		/* fg FG_VAR: var(--ref); lazy: 0xRRGGBB */
 	unsigned char fg, ffb;		/* as in struct tdecl */
+	unsigned char lazy;		/* ref is its colour, not in the palette yet
+					 * (a theme sets hundreds, a page uses few) */
 };
 
 /* width ranges in px (max 0: no upper bound); none: never */
@@ -176,6 +185,7 @@ struct css_sheet {
 	struct cvar *vars;		/* NVSLOT of them, once there is one */
 	int nvars;
 	unsigned char *seen;		/* css_only_for's (NULL: not asked) */
+	const struct doc *only;		/* ... its document, while they are read */
 	struct lvar *lvars;		/* NLSLOT of them, once there is one */
 	int nlvars;
 	struct cmp *cmps;
@@ -394,6 +404,47 @@ static int feature(const char *f, size_t n, long *min, long *max)
 	}
 	for (c = 0; c < n && f[c] != ':'; c++)
 		;
+	if (c == n) {
+		/* (width >= 600px), (400px <= width < 800px) */
+		size_t w, a, z;
+
+		for (w = 0; w + 5 <= n && !starts(f + w, n - w, "width"); w++)
+			;
+		if (w + 5 <= n && (w == 0 || f[w - 1] != '-')) {
+			int any = 0;
+
+			for (z = w + 5; z < n && is_space((unsigned char)f[z]); z++)
+				;
+			if (z < n && (f[z] == '<' || f[z] == '>' || f[z] == '=')) {
+				int op = f[z++], eq = op == '=' || (z < n && f[z] == '=' && z++);
+
+				if ((px = length_px(f + z, n - z)) < 0)
+					return -1;
+				if (op != '<' && px + !eq > *min)
+					*min = px + !eq;
+				if (op != '>' && (*max == 0 || px - !eq < *max))
+					*max = px - !eq > 0 ? px - !eq : 1;
+				any = 1;
+			}
+			for (a = w; a > 0 && is_space((unsigned char)f[a - 1]); a--)
+				;
+			if (a > 0) {
+				int eq = f[a - 1] == '=', op;
+
+				a -= eq;
+				op = a > 0 ? f[--a] : 0;
+				if ((op != '<' && op != '>') || (px = length_px(f, a)) < 0)
+					return -1;
+				if (op == '<' && px + !eq > *min)
+					*min = px + !eq;
+				if (op == '>' && (*max == 0 || px - !eq < *max))
+					*max = px - !eq > 0 ? px - !eq : 1;
+				any = 1;
+			}
+			if (any)
+				return 1;
+		}
+	}
 	if (c == n)
 		return starts(f, n, "color") || starts(f, n, "hover")
 			|| starts(f, n, "pointer") ? 1 : -1;
@@ -1092,7 +1143,8 @@ static struct cvar *var_slot(const struct css_sheet *s, unsigned long name)
 }
 
 /* custom property name set to a colour (later ones replace it) */
-static void set_var(struct css_sheet *s, unsigned long name, const struct tdecl *t)
+static void set_var(struct css_sheet *s, unsigned long name, const struct tdecl *t,
+	const struct cval *c)
 {
 	struct cvar *v;
 
@@ -1111,13 +1163,15 @@ static void set_var(struct css_sheet *s, unsigned long name, const struct tdecl 
 	v->fg = t->fg;
 	v->ref = t->fvar;
 	v->ffb = t->ffb;
+	if ((v->lazy = c->kind == CV_RGB) != 0)
+		v->ref = c->rgb;
 	s->gen++;
 }
 
 /* what custom property name comes to: a palette index, FG_DEFAULT or 0 */
-static int var_fg(const struct css_sheet *s, unsigned long name, int depth)
+static int var_fg(struct css_sheet *s, unsigned long name, int depth)
 {
-	const struct cvar *v = var_slot(s, name);
+	struct cvar *v = var_slot(s, name);
 
 	if (v == NULL || v->name == 0 || depth > 6)
 		return 0;
@@ -1126,7 +1180,40 @@ static int var_fg(const struct css_sheet *s, unsigned long name, int depth)
 
 		return k ? k : v->ffb;
 	}
+	if (v->lazy) {
+		v->fg = (unsigned char)pal_index(s, v->ref);
+		v->lazy = 0;
+	}
 	return v->fg;
+}
+
+/* likewise its colour, if it is one: 1 */
+static int var_rgb(const struct css_sheet *s, unsigned long name, unsigned long *rgb)
+{
+	const struct cvar *v = NULL;
+	int depth, k;
+
+	for (depth = 0; depth < 6; depth++) {
+		const struct cvar *n = var_slot(s, name);
+
+		if (n == NULL || n->name == 0)
+			break;
+		v = n;
+		if (v->fg != FG_VAR || v->lazy)
+			break;
+		name = v->ref;
+	}
+	if (v == NULL)
+		return 0;
+	if (v->lazy) {
+		*rgb = v->ref;
+		return 1;
+	}
+	k = v->fg == FG_VAR ? v->ffb : v->fg;
+	if (k == 0 || k > s->npal)
+		return 0;
+	*rgb = s->pal[k - 1];
+	return 1;
 }
 
 /* the slot of custom property name in s->lvars (NULL: no table) */
@@ -1210,13 +1297,12 @@ static size_t put_vars(const struct css_sheet *s, const char *v, size_t vn, char
 			char hex[8];
 			const char *t = NULL;
 			size_t tn = 0;
-			int c;
+			unsigned long c;
 
 			if (x && x->name)
 				t = x->v;
-			else if (colours && (c = var_fg(s, h, 0)) > 0 && c <= s->npal
-				&& c != FG_DEFAULT) {
-				sprintf(hex, "#%06lx", s->pal[c - 1] & 0xFFFFFFUL);
+			else if (colours && var_rgb(s, h, &c)) {
+				sprintf(hex, "#%06lx", c & 0xFFFFFFUL);
 				t = hex;
 			}
 			if (t)
@@ -1376,20 +1462,50 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 			if (two)
 				return 0;
 			if (strcmp(name, "not") == 0 && p < e && *p == '(') {
-				/* :not(:focus) and the like: always so here */
+				/* :not(:focus) and the like: always so here;
+				 * :not(.a, .b), :not([c]) */
 				static const char *const st[] = { "focus", "focus-within",
 					"focus-visible", "hover", "active", "target", NULL };
 
-				p++;
-				while (p < e && is_space((unsigned char)*p))
-					p++;
-				if (p == e || *p++ != ':' || read_name(&p, e, name, sizeof name) < 0)
-					return 0;
-				for (i = 0; st[i] && strcmp(name, st[i]) != 0; i++)
-					;
-				while (p < e && is_space((unsigned char)*p))
-					p++;
-				if (!st[i] || p == e || *p != ')')
+				do {
+					for (p++; p < e && is_space((unsigned char)*p); p++)
+						;
+					if (p == e)
+						return 0;
+					if (*p == ':') {
+						p++;
+						if (read_name(&p, e, name, sizeof name) < 0)
+							return 0;
+						for (i = 0; st[i] && strcmp(name, st[i]) != 0; i++)
+							;
+						if (!st[i])
+							return 0;
+#ifdef MANX_BIG
+					} else if (*p == '.' && cur.nnot < 2) {
+						p++;
+						if ((k = read_name(&p, e, name, sizeof name)) < 0)
+							return 0;
+						cur.not[cur.nnot++] = hash_bytes(name, (size_t)k);
+					} else if (*p == '[' && !cur.notattr) {
+						struct cmp in[SEL_CMPS];
+						unsigned long sp;
+						const char *q = p;
+
+						while (q < e && *q != ']')
+							q++;
+						if (q == e || compile(p, q + 1, in, &sp) != 1)
+							return 0;
+						cur.notattr = in[0].attr[0];
+						cur.notop = in[0].aop[0];
+						cur.notval = in[0].aval[0];
+						p = q + 1;
+#endif
+					} else
+						return 0;
+					while (p < e && is_space((unsigned char)*p))
+						p++;
+				} while (p < e && *p == ',');
+				if (p == e || *p != ')')
 					return 0;
 				p++;
 			} else if (strcmp(name, "root") == 0) {
@@ -1429,8 +1545,48 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 				return 0;
 			for (i = 0; i < k; i++)
 				name[i] = (char)lower((unsigned char)name[i]);
-			if ((a = attr_lookup(name)) == ATTR_NONE)
-				return 0;	/* (not kept: can't be tested) */
+			if ((a = attr_lookup(name)) == ATTR_NONE) {
+				/* data-x, aria-x: words of ATTR_OTHERS */
+				char all[TOK_OTHER_MAX + 2];
+
+				if (!attr_other(name))
+					return 0;	/* (not kept: can't be tested) */
+				while (p < e && is_space((unsigned char)*p))
+					p++;
+				if (p < e && *p == '=') {
+					const char *v;
+					int vn, q = 0;
+
+					for (p++; p < e && is_space((unsigned char)*p); p++)
+						;
+					if (p < e && (*p == '"' || *p == '\''))
+						q = *p++;
+					for (v = p; p < e && (q ? *p != q : *p != ']'
+						&& !is_space((unsigned char)*p)); p++)
+						;
+					vn = (int)(p - v);
+					if (p == e || k + 1 + vn > TOK_OTHER_MAX)
+						return 0;
+					p += q != 0;
+					name[k] = '=';
+					memcpy(all, name, (size_t)k + 1);
+					for (i = 0; i < vn; i++)
+						all[k + 1 + i] = is_space((unsigned char)v[i])
+							? '\002' : v[i];
+					k += 1 + vn;
+				} else
+					memcpy(all, name, (size_t)k);
+				while (p < e && is_space((unsigned char)*p))
+					p++;
+				if (p == e || *p++ != ']')
+					return 0;
+				cur.attr[cur.nattr] = ATTR_OTHERS;
+				cur.aop[cur.nattr] = '~';
+				cur.aval[cur.nattr++] = hash_bytes(all, (size_t)k);
+				*spec += 1UL << 8;
+				have = 1;
+				continue;
+			}
 			cur.attr[cur.nattr] = (unsigned char)a;
 			while (p < e && is_space((unsigned char)*p))
 				p++;
@@ -1863,6 +2019,8 @@ static int box_mentions(const char *d, int n)
 				|| starts(d + i, (size_t)(n - i), "overflow")
 				|| starts(d + i, (size_t)(n - i), "object-fit")
 				|| starts(d + i, (size_t)(n - i), "vertical-align")
+				|| starts(d + i, (size_t)(n - i), "white-space")
+				|| starts(d + i, (size_t)(n - i), "box-sizing")
 				|| starts(d + i, (size_t)(n - i), "mask")
 				|| starts(d + i, (size_t)(n - i), "inset")
 				|| starts(d + i, (size_t)(n - i), "fill")
@@ -3290,6 +3448,17 @@ static unsigned long box_decl(const char *p, size_t pn, const char *v,
 		*set2 |= CSS_B2_VA;
 		return 0;
 	}
+	if (pn == 11 && starts(p, pn, "white-space")) {
+		b->nowrap = is_kw(v, vn, "nowrap") || is_kw(v, vn, "pre");
+		*set2 |= CSS_B2_WS;
+		return 0;
+	}
+	if (pn == 10 && starts(p, pn, "box-sizing")) {
+		if (!(b->border_box = is_kw(v, vn, "border-box")) && !is_kw(v, vn, "content-box"))
+			return 0;
+		*set2 |= CSS_B2_SZ;
+		return 0;
+	}
 	if (pn == 10 && starts(p, pn, "object-fit")) {
 		static const char *const fit[] = { "fill", "contain", "cover", "none",
 			"scale-down" };	/* (CSS_OF_*) */
@@ -3521,6 +3690,7 @@ void css_only_for(struct css_sheet *s, const struct doc *d)
 	if (s->seen == NULL && (s->seen = xmalloc(SEEN_BYTES)) == NULL)
 		return;
 	memset(s->seen, 0, SEEN_BYTES);
+	s->only = d;
 	for (id = 1; id < d->nnodes; id++) {
 		const char *v;
 
@@ -3552,7 +3722,7 @@ static int may_match(const struct css_sheet *s, const char *p, const char *e)
 {
 	int alive = 1, depth = 0;
 
-	if (s->seen == NULL || memchr(p, '\\', (size_t)(e - p)))
+	if (s->seen == NULL)
 		return 1;
 	while (p < e) {
 		int c = *p++;
@@ -3568,17 +3738,50 @@ static int may_match(const struct css_sheet *s, const char *p, const char *e)
 				return 1;
 			alive = 1;
 		} else if ((c == '.' || c == '#') && alive) {
-			const char *w = p;
+			char name[128];
 			unsigned long h;
+			int k = read_name(&p, e, name, sizeof name);
 
-			while (p < e && is_name((unsigned char)*p))
-				p++;
-			h = hash_bytes(w, (size_t)(p - w));
+			if (k < 0) {		/* (compile's to refuse) */
+				alive = 0;
+				continue;
+			}
+			h = hash_bytes(name, (size_t)k);
 			if (!(SEEN(s, h) & SEEN_BIT(h)))
 				alive = 0;
 		}
 	}
 	return alive;
+}
+
+static void el_info(const struct doc *d, nodeid n, const char *id, const char *cls,
+	struct elinfo *e);
+static int cmp_match(const struct cmp *c, const struct doc *d, const struct elinfo *e);
+
+/* is selector p..e about the page's <html> or <body> alone, as it is
+ * (a theme's: [data-color-mode=light][data-light-theme=light])? */
+static int root_sel(const struct css_sheet *s, const char *p, const char *e)
+{
+	struct cmp sel[SEL_CMPS];
+	unsigned long spec, id;
+	int seen = 0;
+
+	if (s->only == NULL || memchr(p, '[', (size_t)(e - p)) == NULL
+		|| compile(p, e, sel, &spec) != 1 || sel[0].pseudo)
+		return 0;
+	for (id = 1; id < s->only->nnodes && id < 256 && seen < 2; id++) {
+		const struct node *n = &s->only->nodes[id];
+		struct elinfo el;
+
+		if (n->type != NODE_ELEM || (n->tag != TAG_HTML && n->tag != TAG_BODY))
+			continue;
+		seen++;
+		el_info(s->only, (nodeid)id, doc_attr(s->only, (nodeid)id, ATTR_ID),
+			doc_attr(s->only, (nodeid)id, ATTR_CLASS), &el);
+		if (cmp_match(&sel[0], s->only, &el))
+			return 1;
+	}
+	return 0;
 }
 
 static int has_var(const char *v, size_t vn)
@@ -3642,7 +3845,7 @@ static void end_rule(struct css_sheet *s)
 				for (q = s->pre; q < s->pre + s->plen && !global; q = qe + 1) {
 					for (qe = q; qe < s->pre + s->plen && *qe != ','; qe++)
 						;
-					global = global_sel(q, qe);
+					global = global_sel(q, qe) || root_sel(s, q, qe);
 				}
 			}
 			if (!global)
@@ -3659,9 +3862,12 @@ static void end_rule(struct css_sheet *s)
 			if (c.kind == CV_NONE)
 				continue;
 			memset(&vt, 0, sizeof vt);
-			color_decl(s, &c, &vt);
+			if (c.kind == CV_RGB)
+				vt.fg = 1;	/* (into the palette when it is used) */
+			else
+				color_decl(s, &c, &vt);
 			if (vt.fg)
-				set_var(s, hash_bytes(p, pn), &vt);
+				set_var(s, hash_bytes(p, pn), &vt, &c);
 			continue;
 		}
 		vars = css_boxes && vn > 5 && has_var(v, vn);
@@ -4198,6 +4404,19 @@ static int cmp_match(const struct cmp *c, const struct doc *d, const struct elin
 		if (c->aop[i] == '~' && !word_in(v, c->aval[i]))
 			return 0;
 	}
+#ifdef MANX_BIG
+	for (i = 0; i < c->nnot; i++)
+		for (j = 0; j < e->ncls; j++)
+			if (e->cls[j] == c->not[i])
+				return 0;
+	if (c->notattr) {
+		const char *v = doc_attr(d, e->node, c->notattr);
+
+		if (v && (c->notop == '=' ? hash_bytes(v, strlen(v)) == c->notval
+			: c->notop == '~' ? word_in(v, c->notval) : 1))
+			return 0;
+	}
+#endif
 	return 1;
 }
 
@@ -4426,7 +4645,7 @@ static int memo_out(const struct css_sheet *s, unsigned long m, struct css_text 
 }
 
 /* the winners' say on the text, as a memo */
-static unsigned long win_memo(const struct css_sheet *s, const struct winners *w,
+static unsigned long win_memo(struct css_sheet *s, const struct winners *w,
 	int k)
 {
 	int fg = 0;
@@ -4626,6 +4845,10 @@ static void box_take(struct css_box *b, const struct css_box *a, int k)
 			b->va = a->va;
 		} else if (k == 16)
 			;			/* (the bit says it) */
+		else if (k == 17)
+			b->nowrap = a->nowrap;
+		else if (k == 18)
+			b->border_box = a->border_box;
 		else
 			b->clip = a->clip;
 		b->set2 |= 1UL << k;

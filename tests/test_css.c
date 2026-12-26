@@ -500,8 +500,19 @@ int main(void)
 		"<p title=t>a</p><p lang=fr>b</p><p lang=de>c</p>", "c|");
 	check("attribute word", "[rel~=nofollow]{display:none}",
 		"<p><a rel='external nofollow' href=u>a</a> b</p>", "b|");
-	check("unknown attribute: not followed", "[data-x]{display:none} [x-cloak]{display:none}",
-		"<p data-x=1>a</p>", "a|");
+	check("unknown attribute: not followed", "[x-y]{display:none} [x-cloak]{display:none}",
+		"<p x-y=1>a</p>", "a|");
+#ifdef MANX_BIG
+	check("not a class", ".m:not(.open){display:none} .n:not(.a,.b){display:none}",
+		"<p class=m>a</p><p class='m open'>b</p><p class=n>c</p><p class='n b'>d</p>", "b||d|");
+	check("not an attribute", "p:not([data-on=yes]){display:none} b:not([title]){display:none}",
+		"<p data-on=yes>a</p><p data-on=no>b</p><p>c</p><p data-on=yes><b>x</b><b title=t>y</b></p>",
+		"a||y|");
+#endif
+	check("widths as ranges", "@media (width >= 90000px){.a{display:none}}"
+		"@media (width>=10px){.b{display:none}} @media (5px <= width < 60000px){.c{display:none}}"
+		"@media (width < 20px){.d{display:none}}",
+		"<p class=a>a</p><p class=b>b</p><p class=c>c</p><p class=d>d</p>", "a||d|");
 	check("escapes", ".md\\:hide{display:none} .\\31 0{display:none}",
 		"<p class='md:hide'>a</p><p class='10'>b</p><p>c</p>", "c|");
 	check("comments", "/* .y{display:none} */ .z{display:/* x */none}",

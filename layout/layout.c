@@ -72,6 +72,7 @@ struct saved {
 	int cb_prev;			/* L->cb_top before it */
 	struct cbox *cb_in;		/* 2: where (from L->cbs) */
 	unsigned char after;		/* it has an ::after (CSS) */
+	unsigned char nowrap;		/* L->nowrap before it */
 	unsigned char bare;		/* a <button> seen as one without [ ] */
 	struct strut strut;		/* L->strut before it */
 };
@@ -217,6 +218,7 @@ struct lay {
 					 * widths (or inside one that is): a
 					 * table's width="50%" isn't yet known */
 	int pct_wide;			/* ... and such a table was in it */
+	int nowrap;			/* white-space: nowrap */
 	int right_measured;		/* a right float was put left to measure */
 	int layers_ok;			/* laid out as layers here (not in a
 					 * grid's cell or a float: in the flow) */
@@ -1060,6 +1062,20 @@ static void put_text(struct lay *L, const char *s)
 
 		if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
 			s++;
+			if (!L->pre && L->nowrap && L->in_word && L->line_open
+				&& L->m && cs == TCS_UTF8) {
+				const char *q = s;
+
+				/* (a no-break space, but for one at the end) */
+				while (*q == ' ' || *q == '\n' || *q == '\t' || *q == '\r')
+					q++;
+				if (*q) {
+					s = q;
+					n = utf8_put(b, 0xA0);
+					put_run(L, b, n, text_w(L, b, n, 1));
+					continue;
+				}
+			}
 			if (!L->pre) {
 				if (L->line_open)
 					L->pend_space = 1;
@@ -1487,6 +1503,7 @@ static unsigned long side_rgb(const struct lay *L, const struct css_box *b, int 
 static void add_box(struct lay *L, unsigned long line, long dy, int x, int w,
 	long h, unsigned long bg, int border, unsigned long border_rgb, unsigned bgi);
 
+static int box_in(const struct lay *L, const struct css_box *b, int of, int vert);
 static int box_units(const struct lay *L, struct css_len l, int of);
 #ifdef MANX_SVG
 /* a colour the sheet says (0x1000000: that it does; see image.h) */
@@ -1562,6 +1579,22 @@ static int image_dims(struct lay *L, nodeid id, const struct css_box *cb, long a
 			minw = 0;
 		if ((cb->set & CSS_B_MINH) && (minh = img_len(L, cb->minh, -1)) < 0)
 			minh = 0;
+		if (box_in(L, cb, (int)avail, 0) || box_in(L, cb, (int)avail, 1)) {
+			/* (box-sizing: border-box; what an attribute says is its
+			 * own size) */
+			int iw = box_in(L, cb, (int)avail, 0), ih = box_in(L, cb, (int)avail, 1);
+
+			if ((cb->set & CSS_B_W) && w > 0)
+				w = w > iw ? w - iw : 0;
+			if ((cb->set & CSS_B_H) && h > 0)
+				h = h > ih ? h - ih : 0;
+			if (maxw > 0)
+				maxw = maxw > iw ? maxw - iw : 0;
+			if (maxh > 0)
+				maxh = maxh > ih ? maxh - ih : 0;
+			minw = minw > iw ? minw - iw : 0;
+			minh = minh > ih ? minh - ih : 0;
+		}
 	}
 	if (*soft)
 		L->pct_wide = 1;	/* (laid again when it is known) */
@@ -2027,6 +2060,7 @@ static void clear_floats(struct lay *L, const struct css_box *b);
 static int css_table(struct lay *L, nodeid id, int depth, const struct css_box *b);
 static int fg_items(struct lay *L, nodeid id, int depth);
 static int tiny_box(const struct lay *L, const struct css_box *b);
+static int box_w(const struct lay *L, const struct css_box *b, struct css_len l, int of);
 struct fitem;
 static void emit_pend(struct lay *L, int cb, const struct cbox *c);
 static int positioned(struct lay *L, nodeid id, const struct css_box *b,
@@ -2066,7 +2100,7 @@ static int el_box(struct lay *L, nodeid id, const struct eattr *ea,
 		/* (a flex or grid item on its own page: its box is the item's,
 		 * drawn around the page; what it is stays) */
 		b->set &= CSS_B_DISP | CSS_B_LH;
-		b->set2 = 0;
+		b->set2 &= CSS_B2_WS;
 	}
 	return b->set != 0 || b->set2 != 0 || b->set3 != 0;
 }
@@ -2270,6 +2304,26 @@ static int box_shows(const struct css_box *b)
 		|| ((b->set & CSS_B_MINH) && b->minh.u != CSS_U_AUTO);
 }
 
+/* how much of a width (or a height: vert) a box says is its padding's and
+ * border's: with box-sizing: border-box, all they take */
+static int box_in(const struct lay *L, const struct css_box *b, int of, int vert)
+{
+	int m[4], bw[4], pd[4];
+
+	if (!(b->set2 & CSS_B2_SZ) || !b->border_box)
+		return 0;
+	box_sides(L, b, of, m, bw, pd);
+	return vert ? pd[0] + pd[2] + bw[0] + bw[2] : pd[1] + pd[3] + bw[1] + bw[3];
+}
+
+/* width l (its width, min-width...) of box b, as its content's */
+static int box_w(const struct lay *L, const struct css_box *b, struct css_len l, int of)
+{
+	int w = box_units(L, l, of) - box_in(L, b, of, 0);
+
+	return w > 0 ? w : 0;
+}
+
 /* a width (its content's) as max-width, then min-width, have it (of: what
  * a % is of) */
 static int clamp_w(const struct lay *L, const struct css_box *b, int of, int w)
@@ -2277,10 +2331,10 @@ static int clamp_w(const struct lay *L, const struct css_box *b, int of, int w)
 	int k;
 
 	if ((b->set & CSS_B_MAXW) && b->maxw.u != CSS_U_AUTO
-		&& w > (k = box_units(L, b->maxw, of)))
+		&& w > (k = box_w(L, b, b->maxw, of)))
 		w = k;
 	if ((b->set & CSS_B_MINW) && b->minw.u != CSS_U_AUTO
-		&& w < (k = box_units(L, b->minw, of)))
+		&& w < (k = box_w(L, b, b->minw, of)))
 		w = k;
 	return w;
 }
@@ -2300,6 +2354,8 @@ static long box_min_h(const struct lay *L, const struct css_box *b)
 	if ((b->set & CSS_B_MINH) && b->minh.u != CSS_U_AUTO
 		&& h < (k = box_units(L, b->minh, 0)))
 		h = k;
+	if (h > 0)
+		h -= box_in(L, b, L->width, 1);
 	return h > 0 ? h : 0;
 }
 
@@ -2318,7 +2374,10 @@ static long box_max_h(const struct lay *L, const struct css_box *b)
 	if (h >= 0 && (b->set & CSS_B_MINH) && b->minh.u != CSS_U_AUTO
 		&& b->minh.u != CSS_U_PCT && h < (k = box_units(L, b->minh, 0)))
 		h = k;
-	return h < 0 ? -1 : h;
+	if (h < 0)
+		return -1;
+	h -= box_in(L, b, L->width, 1);
+	return h < 0 ? 0 : h;
 }
 
 /* the blank lines owed, made now (a box's edge must be where they end) */
@@ -2482,7 +2541,7 @@ static void box_open(struct lay *L, struct saved *sv, const struct css_box *b,
 		right = L->base_w > L->width ? L->base_w : L->width;
 	sides = pd[1] + pd[3] + bw[1] + bw[3];
 	said = (b->set & CSS_B_W) && b->w.u != CSS_U_AUTO;
-	cw = said ? box_units(L, b->w, of) : right - x - sides;
+	cw = said ? box_w(L, b, b->w, of) : right - x - sides;
 	k = clamp_w(L, b, of, cw);
 	if (k > cw)
 		said = 1;		/* (min-width: as wide as it says) */
@@ -2860,7 +2919,7 @@ static int enter(struct lay *L, nodeid id, int depth)
 	if (ea.style)
 		css_inline_text(L->d->sheet, ea.style, &ct);
 	boxed = 0;
-	bx.set = 0;
+	bx.set = bx.set2 = 0;
 	if (L->m && !L->small && (tag == TAG_HTML || (tag == TAG_BODY && !L->html_bg))
 		&& el_box(L, id, &ea, &bx)
 		&& (((bx.set & CSS_B_BG) && bx.bg != CSS_BG_NONE) || has_pic(&bx))) {
@@ -3074,6 +3133,11 @@ static int enter(struct lay *L, nodeid id, int depth)
 	sv->nomarker = (unsigned char)L->nomarker;
 	sv->fg = (unsigned char)L->fg;
 	sv->align = (unsigned char)L->align;
+	sv->nowrap = (unsigned char)L->nowrap;
+	if (tag == TAG_NOBR)
+		L->nowrap = 1;
+	if (bx.set2 & CSS_B2_WS)
+		L->nowrap = bx.nowrap;
 	sv->fsz = (short)L->fsz;
 	sv->cfsz = (short)L->cfsz;
 	sv->lh = L->lh;
@@ -3145,7 +3209,7 @@ static int enter(struct lay *L, nodeid id, int depth)
 		c->dy = 0;
 		c->x = L->line_open ? L->col : L->indent;
 		c->w = (bx.set & CSS_B_W) && bx.w.u != CSS_U_AUTO
-			? box_units(L, bx.w, L->width - L->indent) : L->width - c->x;
+			? box_w(L, &bx, bx.w, L->width - L->indent) : L->width - c->x;
 		c->h = (bx.set & CSS_B_H) && bx.h.u != CSS_U_AUTO
 			&& bx.h.u != CSS_U_PCT ? box_units(L, bx.h, 0) : 0;
 		sv->cb = 2;
@@ -3278,6 +3342,7 @@ static void leave(struct lay *L, nodeid id, int depth)
 	L->strut = sv->strut;
 	L->fg = sv->fg;
 	L->align = sv->align;
+	L->nowrap = sv->nowrap;
 	L->link = sv->link;
 	L->link_mark = sv->link_mark;
 	L->indent = sv->indent;
@@ -3871,6 +3936,7 @@ static int lay_cell(struct lay *L, struct lay *S, struct gcell *gc, int width,
 	/* (quirks-style, as the pages this matters for are: a table doesn't
 	 * take the alignment around it - a cell's is its own, or its row's) */
 	S->align = 0;
+	S->nowrap = L->nowrap;
 	if (L->fg && L->p->palette)
 		S->fg = page_color(pg, L->p->palette[L->fg - 1]);
 	if (gc->whole) {
@@ -3880,7 +3946,6 @@ static int lay_cell(struct lay *L, struct lay *S, struct gcell *gc, int width,
 		S->align = L->align;
 		S->link = L->link;
 		S->nobox = gc->node;
-		S->fg = L->fg;
 		set_strut(S);
 		set_span(S);
 		if (L->d->nodes[gc->node].type == NODE_TEXT)
@@ -5589,7 +5654,7 @@ static nodeid float_run(struct lay *L, nodeid id)
 		extra = f->m[1] + f->m[3] + f->bw[1] + f->bw[3] + f->pd[1] + f->pd[3];
 		cw = avail - extra;
 		if ((b.set & CSS_B_W) && b.w.u != CSS_U_AUTO)
-			cw = box_units(L, b.w, avail);
+			cw = box_w(L, &b, b.w, avail);
 		cw = clamp_w(L, &b, avail, cw);
 		if (cw < L->em)
 			cw = L->em;
@@ -5780,7 +5845,7 @@ static int css_table(struct lay *L, nodeid id, int depth, const struct css_box *
 		extra = f->m[1] + f->m[3] + f->bw[1] + f->bw[3] + f->pd[1] + f->pd[3];
 		shrink = !((cb.set & CSS_B_W) && cb.w.u != CSS_U_AUTO);
 		autow[i] = (unsigned char)shrink;
-		cw = shrink ? avail - x - extra : box_units(L, cb.w, avail);
+		cw = shrink ? avail - x - extra : box_w(L, &cb, cb.w, avail);
 		cw = clamp_w(L, &cb, avail, cw);
 		if (cw < 1)
 			cw = 1;
@@ -6347,16 +6412,16 @@ static int flex_rows(struct lay *L, struct lay *S, struct fgitem *it, struct fit
 		if (fg_measure(L, S, t, &fi[i], avail) < 0)
 			return -1;
 		if ((t->cb.set3 & CSS_B3_BASIS) && t->cb.basis.u != CSS_U_AUTO)
-			hyp = box_units(L, t->cb.basis, avail);
+			hyp = box_w(L, &t->cb, t->cb.basis, avail);
 		else if (t->has_w)
-			hyp = box_units(L, t->cb.w, avail);
+			hyp = box_w(L, &t->cb, t->cb.w, avail);
 		else
 			hyp = t->maxw;
 		hyp = clamp_w(L, &t->cb, avail, hyp);
 		if (hyp > room)
 			hyp = room;
 		t->floor = (t->cb.set & CSS_B_MINW) && t->cb.minw.u != CSS_U_AUTO
-			? box_units(L, t->cb.minw, avail) : (t->minw < hyp ? t->minw : hyp);
+			? box_w(L, &t->cb, t->cb.minw, avail) : (t->minw < hyp ? t->minw : hyp);
 		if (t->floor > room)
 			t->floor = room;
 		if (t->floor < 0)
@@ -6563,7 +6628,7 @@ static int flex_cols(struct lay *L, struct lay *S, struct fgitem *it, struct fit
 		if (room < 1)
 			room = 1;
 		if (t->has_w)
-			w = box_units(L, t->cb.w, avail);
+			w = box_w(L, &t->cb, t->cb.w, avail);
 		else if (a == CSS_AL_STRETCH)
 			w = room;
 		else {
@@ -7599,7 +7664,7 @@ static int css_grid(struct lay *L, nodeid id, int depth, const struct css_box *b
 		j = t->justify ? t->justify : ji;
 		w = cw - t->ex_w;
 		if (t->has_w)
-			w = box_units(L, t->cb.w, cw);
+			w = box_w(L, &t->cb, t->cb.w, cw);
 		else if (j != CSS_AL_STRETCH || t->am[0] || t->am[1])
 			w = t->maxw < w ? t->maxw : w;
 		w = clamp_w(L, &t->cb, cw, w);
@@ -7965,7 +8030,7 @@ static void lay_layer(struct lay *L, struct pend *pe, const struct cbox *cb,
 	said = (b.set & CSS_B_W) && b.w.u != CSS_U_AUTO;
 	shrink = 0;
 	if (said)
-		cw = box_units(L, b.w, cb->w);
+		cw = box_w(L, &b, b.w, cb->w);
 	else if (rel || (has[1] && has[3]))
 		cw = cb->w - (rel ? 0 : off[1] + off[3]) - ext_w;
 	else {

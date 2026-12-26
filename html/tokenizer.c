@@ -109,6 +109,22 @@ static void text_char(struct tokenizer *t, int c)
 /* attribute value bytes */
 static void aval_put(struct tokenizer *t, const char *s, size_t n)
 {
+#ifdef MANX_BIG
+	if (t->oat >= 0) {
+		size_t i;
+
+		if (t->obuf_len - (size_t)t->oat + n > TOK_OTHER_MAX
+			|| t->obuf_len + n + 2 > sizeof t->obuf) {
+			t->obuf_len = (size_t)t->oat;	/* (too long: only that it's there) */
+			t->oat = -1;
+			return;
+		}
+		for (i = 0; i < n; i++)
+			t->obuf[t->obuf_len++] = s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r')
+				? '\002' : s[i];
+		return;
+	}
+#endif
 	if (t->acur < 0)
 		return;
 	if (t->abuf_len + n + 1 > sizeof t->abuf)
@@ -140,6 +156,10 @@ static void tag_begin(struct tokenizer *t, int end)
 	t->t.end = end;
 	t->abuf_len = 0;
 	t->acur = -1;
+#ifdef MANX_BIG
+	t->obuf_len = 0;
+	t->oat = -1;
+#endif
 }
 
 static void name_char(struct tokenizer *t, int c)
@@ -174,6 +194,22 @@ static void attr_named(struct tokenizer *t)
 		t->aname[t->aname_len] = '\0';
 		id = attr_lookup(t->aname);
 	}
+#ifdef MANX_BIG
+	t->oat = -1;
+	if (id == ATTR_OTHERS)
+		return;
+	if (id == ATTR_NONE && !t->t.end && t->aname_len < sizeof t->aname
+		&& attr_other(t->aname) && t->obuf_len + 2 * t->aname_len + 4 < sizeof t->obuf) {
+		memcpy(t->obuf + t->obuf_len, t->aname, t->aname_len);
+		t->obuf_len += t->aname_len;
+		t->obuf[t->obuf_len++] = ' ';
+		t->oat = (int)t->obuf_len;
+		memcpy(t->obuf + t->obuf_len, t->aname, t->aname_len);
+		t->obuf_len += t->aname_len;
+		t->obuf[t->obuf_len++] = '=';
+		return;
+	}
+#endif
 	if (id == ATTR_NONE || t->t.end || t->t.nattr == TOK_MAX_ATTRS)
 		return;
 	for (i = 0; i < t->t.nattr; i++)
@@ -188,6 +224,11 @@ static void attr_named(struct tokenizer *t)
 
 static void attr_done(struct tokenizer *t)
 {
+#ifdef MANX_BIG
+	if (t->oat >= 0)
+		t->obuf[t->obuf_len++] = ' ';
+	t->oat = -1;
+#endif
 	if (t->acur >= 0)
 		t->abuf[t->abuf_len++] = '\0';
 	t->acur = -1;
@@ -257,6 +298,13 @@ static void tag_emit(struct tokenizer *t)
 	}
 	if (t->t.tag == TAG_IMAGE)
 		t->t.tag = TAG_IMG;		/* HTML5 does this too */
+#ifdef MANX_BIG
+	if (t->obuf_len && t->t.nattr < TOK_MAX_ATTRS) {
+		t->obuf[t->obuf_len] = '\0';
+		t->t.attr[t->t.nattr] = ATTR_OTHERS;
+		t->t.value[t->t.nattr++] = t->obuf;
+	}
+#endif
 	if (t->sink.tag)
 		t->sink.tag(t->sink.ctx, &t->t);
 #ifdef MANX_SVG
