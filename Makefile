@@ -353,13 +353,15 @@ build/test/test_snprintf: tests/test_snprintf.c os/sysv4/snprintf.c
 # stored/empty streams) when the corpus is there
 INFLATE_PAGES = $(wordlist 1,6,$(wildcard build/corpus/*.html))
 
-test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli
-	@for t in $(filter-out build/test/test_inflate build/test/test_image,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
+test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch
+	@for t in $(filter-out build/test/test_inflate build/test/test_image build/test/test_pss,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
 	build/test/test_inflate $$(python3 tests/gen_deflate.py build/test/deflate $(INFLATE_PAGES))
 	@mkdir -p build/test/img
 	python3 tests/gen_images.py build/test/img > build/test/img/manifest
 	build/test/test_image build/test/img
 	$(B)/tlsbench 50 kat
+	@if openssl version > /dev/null 2>&1; then sh tests/test_pss.sh build/test/test_pss \
+		&& python3 tests/test_tls13.py $(B)/ufetch; else echo 'no openssl: TLS 1.3 not tested'; fi
 	python3 tests/test_maillib.py $(B)/mailcli
 
 # TARGET=no64: BearSSL's tests of its code for compilers without 64-bit

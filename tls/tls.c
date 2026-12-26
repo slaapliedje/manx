@@ -296,7 +296,9 @@ static void load_hostprefs(void)
 		if (!h || !what || strlen(h) >= 256)
 			continue;
 		p = strcmp(what, "full") == 0 ? TLS_FULL
-			: strcmp(what, "full-x25519") == 0 ? TLS_FULL_X : TLS_FAST;
+			: strcmp(what, "full-x25519") == 0 ? TLS_FULL_X
+			: strcmp(what, "fast") == 0 ? TLS_FAST
+			: strcmp(what, "tls13") == 0 ? TLS_13 : TLS_FIRST;
 		strcpy(s_prefs[s_nprefs].host, h);
 		s_prefs[s_nprefs++].profile = p;
 	}
@@ -305,8 +307,8 @@ static void load_hostprefs(void)
 
 const char *tls_profile_name(int profile)
 {
-	return profile == TLS_FULL ? "full" : profile == TLS_FULL_X
-		? "full-x25519" : "fast";
+	return profile == TLS_13 ? "tls13" : profile == TLS_FULL ? "full"
+		: profile == TLS_FULL_X ? "full-x25519" : "fast";
 }
 
 int tls_host_profile(const char *host)
@@ -316,7 +318,7 @@ int tls_host_profile(const char *host)
 	for (i = 0; i < s_nprefs; i++)
 		if (strcmp(s_prefs[i].host, host) == 0)
 			return s_prefs[i].profile;
-	return TLS_FAST;
+	return TLS_FIRST;
 }
 
 void tls_host_set_profile(const char *host, int profile)
@@ -342,7 +344,7 @@ void tls_host_set_profile(const char *host, int profile)
 	if ((path = datapath("hosts")) == NULL)
 		return;
 	for (i = 0; i < s_nprefs; i++)
-		if (s_prefs[i].profile != TLS_FAST)
+		if (s_prefs[i].profile != TLS_FIRST)
 			n += (size_t)sprintf(buf + n, "%s %s\n", s_prefs[i].host,
 				tls_profile_name(s_prefs[i].profile));
 	os_write_file(path, buf, n, 0644);
@@ -653,7 +655,9 @@ int tls_connect(struct tls_conn *c, int fd, const char *host, unsigned port,
 		return TLS_ERR_NO_ANCHORS;
 
 	br_ssl_client_init_full(&c->sc, &c->xc, s_all.ta, s_all.n);
-	if (profile == TLS_FAST) {
+	if (profile == TLS_13)
+		;
+	else if (profile == TLS_FAST) {
 		br_ssl_engine_set_suites(&c->sc.eng, suites_fast,
 			sizeof suites_fast / sizeof suites_fast[0]);
 		br_ssl_engine_set_ec(&c->sc.eng, &s_ec_x25519);
@@ -680,6 +684,40 @@ int tls_connect(struct tls_conn *c, int fd, const char *host, unsigned port,
 	br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof c->iobuf, 1);
 	xdefer_install(&c->xd, &c->sc);
 	c->xd.iec = &EC_ALL;	/* not the key exchange's subset */
+#ifdef MANX_TLS13
+	if (profile == TLS_13) {
+		struct tls13 *t = &c->t13;
+
+		memset(t, 0, sizeof *t);
+		t->eng = &c->sc.eng;
+		t->ec = &s_ec_all;
+		t->xd = &c->xd;
+		t->rd = low_read;
+		t->wr = low_write;
+		t->io = &c->fd;
+		t->buf = c->iobuf;
+		t0 = os_msec();
+		net0 = s_t_net;
+		ec0 = s_t_ec;
+		reads0 = s_reads;
+		err = tls13_handshake(t, host, seed);
+		memset(seed, 0, sizeof seed);
+		c->info.t_handshake = ms_since(t0);
+		c->info.t_hs_net = s_t_net - net0;
+		c->info.t_hs_ec = s_t_ec - ec0;
+		c->info.hs_reads = s_reads - reads0;
+		c->info.version = 0x0304;
+		c->info.suite = t->suite;
+		if (err)
+			return err;
+		c->open = 1;
+		if (early) {
+			c->verify_pending = 1;
+			return 0;
+		}
+		return tls_verify(c);
+	}
+#endif
 	br_ssl_engine_inject_entropy(&c->sc.eng, seed, sizeof seed);
 	memset(seed, 0, sizeof seed);
 
@@ -758,7 +796,12 @@ int tls_verify(struct tls_conn *c)
 	c->info.pre_used = c->xd.pre_used;
 	c->info.leaf_memo = known;
 	if (err) {
-		session_drop(host, port);
+#ifdef MANX_TLS13
+		if (c->info.profile == TLS_13)
+			tls13_close(&c->t13);
+		else
+#endif
+			session_drop(host, port);
 		c->open = 0;
 		c->verify_err = err;
 		return err;
@@ -774,7 +817,8 @@ int tls_verify(struct tls_conn *c)
 		if (anchor_at > 0)
 			c->info.learned = learn_chain(&c->xd, anchor_at);
 	}
-	session_store(host, port, &c->sc.eng.session);
+	if (c->info.profile != TLS_13)
+		session_store(host, port, &c->sc.eng.session);
 	return 0;
 }
 
@@ -788,6 +832,15 @@ int tls_read(struct tls_conn *c, void *buf, size_t len)
 		return -1;
 	if (!c->open)
 		return -1;
+#ifdef MANX_TLS13
+	if (c->info.profile == TLS_13) {
+		if ((n = tls13_read(&c->t13, buf, len)) <= 0 && len > 0) {
+			tls13_close(&c->t13);
+			c->open = 0;
+		}
+		return n;
+	}
+#endif
 	n = br_sslio_read(&c->io, buf, len);
 	if (n < 0) {
 		/* a clean close_notify is the end of the stream */
@@ -803,6 +856,16 @@ int tls_write(struct tls_conn *c, const void *buf, size_t len)
 {
 	if (!c->open)
 		return -1;
+#ifdef MANX_TLS13
+	if (c->info.profile == TLS_13) {
+		if (tls13_write(&c->t13, buf, len) < 0) {
+			tls13_close(&c->t13);
+			c->open = 0;
+			return -1;
+		}
+		return 0;
+	}
+#endif
 	if (br_sslio_write_all(&c->io, buf, len) < 0 || br_sslio_flush(&c->io) < 0) {
 		c->open = 0;
 		return -1;
@@ -826,6 +889,12 @@ void tls_close(struct tls_conn *c)
 	if (!c->open)
 		return;
 	c->open = 0;
+#ifdef MANX_TLS13
+	if (c->info.profile == TLS_13) {
+		tls13_close(&c->t13);
+		return;
+	}
+#endif
 	if (br_ssl_engine_recvapp_buf(e, &len) != NULL)
 		br_ssl_engine_recvapp_ack(e, len);
 	br_ssl_engine_close(e);
@@ -839,14 +908,38 @@ void tls_close(struct tls_conn *c)
 	}
 }
 
-int tls_retry_full(int err)
+static int refused(int err)
 {
 	/* the server refused what FAST offered (no RSA certificate, no
 	 * X25519, ...) or hung up on it: an alert, or a close before any
 	 * validation happened */
 	return (err >= BR_ERR_RECV_FATAL_ALERT && err < BR_ERR_RECV_FATAL_ALERT + 256)
 		|| err == BR_ERR_IO || err == BR_ERR_UNEXPECTED
-		|| err == BR_ERR_BAD_HANDSHAKE;
+		|| err == BR_ERR_BAD_HANDSHAKE || err == TLS_ERR_OLD
+		|| err == BR_ERR_UNSUPPORTED_VERSION;
+}
+
+int tls_next_profile(int profile, int err, unsigned *tried)
+{
+	static const signed char order[] = { TLS_FAST, TLS_FULL_X, TLS_FULL,
+#ifdef MANX_TLS13
+		TLS_13,
+#endif
+	};
+	unsigned i;
+
+	*tried |= 1U << profile;
+	if (!refused(err))
+		return -1;
+	/* (up from where the host last worked; round to the ones below when
+	 * it takes none of those any more, as one that has dropped 1.2) */
+	for (i = 0; i < sizeof order; i++)
+		if (order[i] > profile && !(*tried & 1U << order[i]))
+			return order[i];
+	for (i = 0; i < sizeof order; i++)
+		if (!(*tried & 1U << order[i]))
+			return order[i];
+	return -1;
 }
 
 /* --- preloading intermediates ---------------------------------------------- */
@@ -958,6 +1051,7 @@ const char *tls_strerror(int err)
 	switch (err) {
 	case 0: return "ok";
 	case TLS_ERR_NOT_SEEDED: return "random pool not seeded (run: manxtrust seed)";
+	case TLS_ERR_OLD: return "server has no TLS 1.3";
 	case TLS_ERR_NO_ANCHORS: return "no trusted certificates (run: manxtrust roots FILE)";
 	case BR_ERR_IO: return "connection closed by the server";
 	case BR_ERR_X509_EXPIRED: return "certificate expired or not yet valid";

@@ -30,6 +30,8 @@ struct xdefer {
 	unsigned char key[520];		/* the leaf key's bytes */
 	/* the ServerKeyExchange signature, checked later */
 	int ske_seen, ske_rsa;
+	const br_hash_class *ske_pss;	/* RSA: PSS with this hash (TLS 1.3);
+					 * NULL: PKCS#1 */
 	const unsigned char *ske_oid;
 	unsigned char ske_hv[64];
 	size_t ske_hvlen;

@@ -88,6 +88,7 @@ struct conn *conn_open(const char *host, unsigned port, int is_tls,
 	unsigned char ip[4];
 	unsigned long t0;
 	int rc, profile;
+	unsigned tried = 0;
 
 	if ((c = from_pool(host, port, is_tls)) != NULL)
 		return c;
@@ -130,10 +131,12 @@ struct conn *conn_open(const char *host, unsigned port, int is_tls,
 	/* climb the ladder of offers from where this host last worked */
 	profile = tls_host_profile(host);
 	for (;;) {
+		int next;
+
 		rc = tls_connect(c->tls, c->fd, host, port, profile, early);
-		if (rc == 0 || profile == TLS_FULL || !tls_retry_full(rc))
+		if (rc == 0 || (next = tls_next_profile(profile, rc, &tried)) < 0)
 			break;
-		profile++;
+		profile = next;
 		tcp_close(c->fd);
 		if (tcp_open(c, ip, err, errlen) < 0) {
 			conn_free(c);

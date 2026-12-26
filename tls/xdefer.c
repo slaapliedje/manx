@@ -6,6 +6,8 @@
 #include <string.h>
 #include "sigpre.h"
 #include "xdefer.h"
+#include "rsavrfy.h"
+#include "tls13.h"
 
 /* the handshake in progress; one connection handshakes at a time */
 static struct xdefer *g_active;
@@ -147,6 +149,7 @@ static int xd_ske(br_ssl_client_context *sc, int use_rsa,
 		return 0;
 	xd->ske_seen = 1;
 	xd->ske_rsa = use_rsa;
+	xd->ske_pss = NULL;
 	xd->ske_oid = hash_oid;		/* points into BearSSL's constant table */
 	memcpy(xd->ske_hv, hv, hv_len);
 	xd->ske_hvlen = hv_len;
@@ -221,7 +224,32 @@ static int verify(struct xdefer *xd, br_ssl_client_context *sc,
 		return BR_ERR_X509_NOT_TRUSTED;
 
 signature:
-	/* 2. the ServerKeyExchange signature, with the validated key */
+	/* 2. the ServerKeyExchange signature (TLS 1.3: CertificateVerify's),
+	 * with the validated key */
+#ifdef MANX_TLS13
+	if (xd->ske_rsa && xd->ske_pss) {
+		unsigned char em[512];
+		const unsigned char *n = pk->key.rsa.n;
+		size_t nlen = pk->key.rsa.nlen;
+		unsigned nbits;
+
+		if (pk->key_type != BR_KEYTYPE_RSA)
+			return BR_ERR_BAD_SIGNATURE;
+		while (nlen > 0 && *n == 0) {
+			n++;
+			nlen--;
+		}
+		if (nlen < 128 || nlen > sizeof em || xd->ske_siglen != nlen)
+			return BR_ERR_BAD_SIGNATURE;
+		for (nbits = (unsigned)nlen * 8, i = 0x80; !(*n & i); i >>= 1)
+			nbits--;
+		memcpy(em, xd->ske_sig, nlen);
+		if (!rsavrfy_public(em, nlen, &pk->key.rsa)
+			|| !tls13_pss_ok(em, nlen, nbits, xd->ske_pss, xd->ske_hv))
+			return BR_ERR_BAD_SIGNATURE;
+		return 0;
+	}
+#endif
 	if (xd->ske_rsa) {
 		unsigned char tmp[64];
 

@@ -1,6 +1,6 @@
 /*
- * tls.h - TLS 1.2 client connections, shaped by what a 68030 can do (see
- * docs/phase0-results.md):
+ * tls.h - TLS 1.2 and 1.3 client connections, shaped by what a 68030 can do
+ * (see docs/phase0-results.md):
  *
  *   - validation is deferred: the handshake finishes first (servers give
  *     up after 10-20 s), then the chain and the server's signature are
@@ -14,6 +14,10 @@
  *     certificates, still X25519 only; FULL also offers P-256/P-384 (a
  *     P-256 key exchange costs ~5 s on the TT, which some servers won't
  *     wait for mid-handshake). A host that refused a rung is remembered.
+ *   - TLS 1.3 (tls13.h; the others are 1.2, by BearSSL) is the first rung
+ *     on fast machines (MANX_BIG): one round trip less. On the slow ones,
+ *     where 1.2 resumes a session without any public-key work, it is the
+ *     last, for the servers that take nothing else.
  */
 #ifndef MANX_TLS_H
 #define MANX_TLS_H
@@ -22,8 +26,14 @@
 #include "bearssl.h"
 #include "anchors.h"
 #include "xdefer.h"
+#include "tls13.h"
 
-enum { TLS_FAST = 0, TLS_FULL_X = 1, TLS_FULL = 2 };
+enum { TLS_FAST = 0, TLS_FULL_X = 1, TLS_FULL = 2, TLS_13 = 3 };
+#if defined(MANX_BIG) && defined(MANX_TLS13)
+#define TLS_FIRST	TLS_13		/* tried first */
+#else
+#define TLS_FIRST	TLS_FAST
+#endif
 
 /* what happened, for the caller's status line and diagnostics */
 struct tls_info {
@@ -52,13 +62,17 @@ struct tls_conn {
 	char host[256];
 	unsigned port;
 	struct tls_info info;
+#ifdef MANX_TLS13
+	struct tls13 t13;		/* profile TLS_13: its records */
+#endif
 	unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
 };
 
 /* errors beyond BearSSL's BR_ERR_* codes (which are < 1000) */
 enum {
 	TLS_ERR_NOT_SEEDED = 1001,	/* entropy pool not ready */
-	TLS_ERR_NO_ANCHORS = 1002
+	TLS_ERR_NO_ANCHORS = 1002,
+	TLS_ERR_OLD = 1003		/* TLS 1.3 asked for: it has 1.2 at most */
 };
 
 /*
@@ -104,8 +118,9 @@ int tls_read(struct tls_conn *c, void *buf, size_t len);	/* >0, 0 eof, -1 */
 int tls_write(struct tls_conn *c, const void *buf, size_t len); /* 0 / -1 */
 void tls_close(struct tls_conn *c);	/* sends close_notify; not the fd */
 
-/* Should a handshake that failed with err be retried one rung up? */
-int tls_retry_full(int err);
+/* The rung to try after a handshake at profile failed with err, or -1; *tried:
+ * a bit for each tried, 0 at first */
+int tls_next_profile(int profile, int err, unsigned *tried);
 
 /* The rung to start at for a host, and remembering one that worked
  * (in memory and in the data directory) */

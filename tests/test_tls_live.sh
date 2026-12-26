@@ -30,7 +30,9 @@ done
 # -n: no connection reuse, so the redirect and the second URL each need
 # a new connection, which should resume
 out=`$U -n https://en.wikipedia.org/ https://en.wikipedia.org/ 2>&1`
-if [ "`echo "$out" | grep -c 'resumed handshake'`" = 2 ]
+# (TLS 1.3, tried first on fast machines, isn't resumed: the leaf is known)
+if [ "`echo "$out" | grep -c 'resumed handshake'`" = 2 ] \
+	|| [ "`echo "$out" | grep -c 'tls13 known-leaf handshake'`" = 2 ]
 then
 	echo "ok   in-process session resumption"
 else
