@@ -57,9 +57,10 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   cookie jar, a disk cache (Back without the network), bookmarks, gopher,
   `file:` (a directory as a list of its files).
 - The known advertising and tracking hosts are never asked for
-  (`~/.manx/block` adds more), and only the page's own site gets and
-  sets cookies with its pictures and sheets. `Sec-GPC: 1` goes with
-  every request.
+  (`~/.manx/block` adds more), cookie-consent bars and ad boxes are not
+  shown (`~/.manx/hide`, EasyList's syntax), and only the page's own
+  site gets and sets cookies with its pictures and sheets. `Sec-GPC: 1`
+  goes with every request.
 - Pages that send you on (a `Refresh` header, `<meta
   http-equiv=refresh>`) after the wait they ask for; `z` or Esc stays.
   That passes [Anubis](https://anubis.techaro.lol)'s check for browsers
@@ -267,6 +268,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `block` | `off`: ask the known advertising and tracking hosts too (see below) |
 | `agent` | the User-Agent sent (`Manx/VERSION (PLATFORM)`); the sites file's per-site one comes first |
 | `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
+| `hide` | `off`: show the cookie-consent bars and advertising boxes the hide list takes out (see below) |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048; 0 for none) |
 | `downloads` | where `d`, `s` and followed files go (`~/Downloads` where there is one, else `~/.manx/downloads`; `%USERPROFILE%\Downloads` on Windows) |
@@ -312,6 +314,20 @@ hosts whose parent is listed, so that it stays small: four bytes an
 entry in memory, and at most 50,000. The page's own site is the only
 one whose cookies are sent or kept with its pictures and sheets, unless
 `cookies = all`.
+
+Cookie-consent bars and advertising boxes are not shown: without
+scripts a consent bar's buttons do nothing and an ad slot is an empty
+box with a height. A built-in list names the common ones, and
+`~/.manx/hide` adds more, a line each, in EasyList's element-hiding
+syntax: `##.cookie-bar` everywhere, `example.com##.promo` on that site
+and those under it (`~sub.example.com` in the list: not there),
+`example.com#@#.ad` an exception that stops a rule there (`#@#.ad`
+alone stops one everywhere, a built-in too); a bare selector counts as
+`##`. Selectors use what the engine matches (tags, ids, classes,
+`[attr]`, `[attr=v]`, `[attr~=v]`, descendants, `>`, `+`, `~`); a rule
+with a pseudo-class or `^=` `*=` `$=` is dropped. `tools/mkhide.py`
+makes a file from EasyList Cookie or EasyList, keeping what applies.
+The rules reach the page as one more sheet, last in the cascade.
 
 ### Mail
 

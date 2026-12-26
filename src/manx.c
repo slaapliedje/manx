@@ -41,6 +41,7 @@
 #include "cookie.h"
 #include "sites.h"
 #include "block.h"
+#include "hide.h"
 #include "config.h"
 #include "cache.h"
 #include "pageimg.h"
@@ -1471,6 +1472,8 @@ static const char help_html[] =
 	"                       (~/.manx/block lists more, a host a line)\n"
 	"agent = STRING         the User-Agent sent (Manx/VERSION (PLATFORM))\n"
 	"gpc = off              don't send Sec-GPC: 1, the do-not-sell signal\n"
+	"hide = off             show the cookie bars and ad boxes the hide list\n"
+	"                       hides (~/.manx/hide lists more, EasyList's ##)\n"
 	"geometry = 120x40+0+0  xmanx: the window's columns, rows (and place;\n"
 	"                       or: xmanx -geometry 120x40 URL)\n"
 	"images = off           xmanx: no pictures, only their alt text\n"
@@ -1687,6 +1690,25 @@ static void frames_page(void)
 	g_frames = state;
 }
 
+/* the hide list's sheet (hide.h) for this page: its cookie bars and ad
+ * boxes, last in the cascade, whatever the page's own sheets say */
+static void hide_page(void)
+{
+	size_t n;
+	char *css = hide_sheet(g_base.host, &n);
+
+	if (css == NULL)
+		return;
+	if (g_doc.sheet == NULL)
+		g_doc.sheet = css_new();
+	if (g_doc.sheet != NULL) {
+		css_begin(g_doc.sheet, NULL, (nodeid)0xffff);
+		css_feed(g_doc.sheet, css, n);
+		css_end(g_doc.sheet);
+	}
+	xfree(css);
+}
+
 /* the document is complete: its base URL, forms, layout, the fragment */
 static void finish_doc(const char *frag)
 {
@@ -1717,6 +1739,7 @@ static void finish_doc(const char *frag)
 		pcss_begin(&g_doc, &g_base, g_url);
 		g_css_busy = 1;
 	}
+	hide_page();
 	relayout(0);
 	g_top = 0;
 	snprintf(g_frag, sizeof g_frag, "%s", frag);
@@ -4612,6 +4635,10 @@ int main(int argc, char **argv)
 		block_load(os_datapath(path, sizeof path, "block"));
 	fetch_agent = config_str("agent", NULL);
 	http_gpc = config_bool("gpc", 1);
+	/* the cookie bars and ad boxes not shown */
+	hide_enabled = config_bool("hide", 1);
+	if (hide_enabled)
+		hide_load(os_datapath(path, sizeof path, "hide"));
 	/* a site's own User-Agent, cookies (a browser's pass through a wall) */
 	sites_load(os_datapath(path, sizeof path, "sites"));
 	if (config_long("cache_kb", 2048) > 0)

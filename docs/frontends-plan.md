@@ -617,6 +617,14 @@ hosts take no room and show no alt text; the status line counts them;
 the blocked page comes before the HTTPS setup prompt. The TT timing is
 still to be measured there.
 
+Step (2) followed on the same branch: style/hide.c reads ~/.manx/hide
+in EasyList's element-hiding syntax (##, domains##, #@# exceptions,
+~domain) plus a built-in list of server-rendered consent bars and ad
+containers, and src/manx.c feeds the matching rules to the page as a
+last sheet of display:none!important; `hide = off`; tools/mkhide.py
+filters a published list to the selectors the engine matches (no
+pseudo-classes, no ^= *= $=; attribute names the engine keeps only).
+
 **The K6 PC.** TOS/x86 runs on the user's ASUS P5A-B (K6-III+, 3Com
 3C905C) since 2026-12-24. Its kernel has a small IP of its own
 (arch/pc/net: DHCP, ARP, ping, UDP for the remote link) and no TCP or
