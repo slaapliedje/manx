@@ -431,6 +431,16 @@ static void check_flexgrid(void)
 #define B "<div style='width:100px;height:10px;background:#00f'></div>"
 #define G "<div style='width:100px;height:10px;background:#0f0'></div>"
 	/* a row: side by side */
+	/* an empty float shrinks to nothing: all the room is the text's */
+	check_text("float: an empty one", "<div style='float:right'></div>"
+		"<div style='margin:0 -8px'>ab cd ef gh</div>", 0, "ab cd ef gh");
+	check_text("float: an empty one, a flex row beside it",
+		"<div style='float:right;display:flex'></div>"
+		"<div style='display:flex;margin:0 -8px'>ab cd ef gh</div>", 0, "ab cd ef gh");
+	check_text("float: an empty left one", "<div style='float:left'></div>"
+		"<div style='display:flex'>ab cd ef gh</div>", 0, "ab cd ef gh");
+	check_box("float: an empty one's padding", "<div style='float:right;padding:5px;"
+		"background:#f00'></div><div>ab</div>", 0xff0000, 390, 10, 10, 0);
 	check_box("flex: the second beside the first", "<div style='display:flex'>" R B "</div>",
 		0xffUL, 100, 100, 10, 0);
 	check_box("flex: the container", "<div style='display:flex;background:#0f0'>" R B

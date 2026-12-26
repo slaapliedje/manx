@@ -5184,9 +5184,10 @@ static void fl_start(struct lay *L, struct fitem *f)
 			&p->boxes[L->fl_box + 2], &p->boxes[L->fl_box + 3], f->bw);
 	L->fl_level = L->in_box;
 	L->fl_cx = bx + f->bw[3] + f->pd[3];
-	L->fl_cut = L->fl_right ? ow + L->em : 0;
+	/* (an em between it and the text; one of no width takes none) */
+	L->fl_cut = L->fl_right && ow > 0 ? ow + L->em : 0;
 	L->width -= L->fl_cut;
-	L->fl_edge = L->fl_right ? 0 : f->x + ow + L->em;
+	L->fl_edge = L->fl_right || ow <= 0 ? 0 : f->x + ow + L->em;
 	L->fl_ln = 0;
 	L->fl_y = 0;
 	L->fl_seen = p->nlines;
@@ -5256,17 +5257,19 @@ static nodeid float_run(struct lay *L, nodeid id)
 		}
 		if (shrink) {
 			/* (shrunk to fit its widest line) */
-			int w = f->gc.pg.need_w, lw, word, again = S->right_measured;
+			int w = f->gc.pg.need_w, lw, word, again = S->right_measured, empty;
 
 			for (ln = 0; ln < f->gc.pg.nlines; ln++) {
 				line_widths(L, &f->gc.pg, ln, &lw, &word);
 				if (lw > w)
 					w = lw;
 			}
-			/* (no narrower than min-width says) */
-			if (w > 0 && (w = clamp_w(L, &b, avail, w)) < cw) {
+			/* (no narrower than min-width says; with nothing in it,
+			 * nothing wide) */
+			empty = w == 0;
+			if ((w = clamp_w(L, &b, avail, w)) < cw) {
 				cw = w;
-				again = 1;
+				again = !empty;
 			}
 			f->gc.measure = 0;
 			if (again && lay_cell(L, S, &f->gc, cw, 0, 1, NULL) < 0) {
