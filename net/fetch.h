@@ -35,6 +35,8 @@ struct fetch_result {
 	long body_bytes;		/* as delivered (decoded) */
 	long wire_bytes;		/* as sent (compressed, if it was) */
 	int redirects;
+	int blocked;			/* refused: the host is on the block list
+					   (error names it); nothing was sent */
 	/* for the curious (ufetch -v): of the last connection */
 	int tls, tls_resumed, tls_leaf_memo, tls_learned, tls_profile, reused,
 		reconnected;
@@ -52,6 +54,10 @@ extern int fetch_early_requests;
 
 /* Keep connections for reuse (default 1). */
 extern int fetch_keep_alive;
+
+/* The User-Agent sent: NULL for Manx/VERSION (PLATFORM). A site's own
+ * from the sites file comes first either way. */
+extern const char *fetch_agent;
 
 /*
  * HTTP Basic authentication. A name and password for the pages under
@@ -77,6 +83,9 @@ struct fetch_opts {
 	const char *body_type;		/* its Content-Type */
 	const char *referer;		/* sent only to the same origin */
 	const char *extra;		/* more header lines ("X: y\r\n"...) */
+	const char *page_host;		/* a page's picture or sheet: the page's
+					   host, so that cookies stay on the
+					   page's own site (NULL: this is the page) */
 };
 
 /* fetch with opts (may be NULL). A body is never sent before the

@@ -63,6 +63,10 @@ int http_resp_feed(struct http_resp *r, const unsigned char *data,
  * any other unfinished response. */
 int http_resp_eof(struct http_resp *r);
 
+/* Send Sec-GPC: 1 with every request (default 1): Global Privacy
+ * Control, the do-not-sell-or-share signal some laws give force. */
+extern int http_gpc;
+
 /* Build a GET (or HEAD) request for u. Returns its length, or -1 if it
  * doesn't fit. extra: more header lines, each ending in \r\n, or NULL;
  * agent: the User-Agent, NULL for Manx's own. */

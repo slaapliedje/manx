@@ -134,6 +134,18 @@ int main(void)
 		printf("FAIL request default port:\n%s", req);
 		fails++;
 	}
+	/* Global Privacy Control goes with every request unless turned off */
+	if (!strstr(req, "\r\nSec-GPC: 1\r\n")) {
+		printf("FAIL request without Sec-GPC:\n%s", req);
+		fails++;
+	}
+	http_gpc = 0;
+	http_request(req, sizeof req, "HEAD", &u, NULL, "Agent/1");
+	if (strstr(req, "Sec-GPC") || !strstr(req, "\r\nUser-Agent: Agent/1\r\n")) {
+		printf("FAIL request gpc off / agent:\n%s", req);
+		fails++;
+	}
+	http_gpc = 1;
 	/* refresh contents: seconds, URL */
 	{
 		static const struct { const char *in; int rc; long secs;

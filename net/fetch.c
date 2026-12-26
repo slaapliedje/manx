@@ -23,6 +23,8 @@
 #include "fetch.h"
 #include "inflate.h"
 #include "sites.h"
+#include "block.h"
+#include "update.h"
 #include "cookie.h"
 
 int fetch_early_requests = 1;
@@ -44,6 +46,43 @@ static int fail(struct fetch_result *res, const char *msg)
 	return -1;
 }
 
+/* -1 with res->blocked when u's host is on the block list */
+static int blocked(const struct url *u, struct fetch_result *res)
+{
+	if (!block_host(u->host))
+		return 0;
+	res->blocked = 1;
+	snprintf(res->error, sizeof res->error, "%.150s is on the block list",
+		u->host);
+	return -1;
+}
+
+const char *fetch_agent;
+
+/* the User-Agent for host: the site's own, the setting, Manx's */
+static const char *agent_for(const char *host)
+{
+	static char dflt[80];
+	const char *a = sites_agent(host);
+
+	if (a != NULL)
+		return a;
+	if (fetch_agent != NULL && fetch_agent[0])
+		return fetch_agent;
+	if (!dflt[0])
+		snprintf(dflt, sizeof dflt, "Manx/%s (%s)", update_version(),
+			update_platform());
+	return dflt;
+}
+
+/* a page's picture or sheet on another site: its cookies stay out of
+ * it, both ways (unless the setting lets third parties have them) */
+static int third_party(const struct url *u, const struct fetch_opts *o)
+{
+	return o != NULL && o->page_host != NULL && !cookie_third_party
+		&& !url_same_site(u->host, o->page_host);
+}
+
 /* --- http and https ---------------------------------------------------- */
 
 /* one response's parser callbacks: straight through to cb (through a
@@ -52,6 +91,7 @@ static int fail(struct fetch_result *res, const char *msg)
 struct hctx {
 	const struct fetch_cb *cb;
 	const struct url *u;
+	const struct fetch_opts *o;	/* (whose page_host) */
 	struct http_resp *r;
 	struct inflate *z;
 	int decided;			/* whether to decode, looked at */
@@ -86,7 +126,8 @@ static void h_header(void *ctx, const char *name, const char *value)
 
 	/* cookies from every response, redirects too (logins set them on
 	 * the redirect that follows the form) */
-	if (cookie_enabled && same_word(name, "set-cookie"))
+	if (cookie_enabled && same_word(name, "set-cookie")
+		&& !third_party(h->u, h->o))
 		cookie_set(h->u, value, (long)time(NULL));
 	if (h->cb->header)
 		h->cb->header(h->cb->ctx, name, value);
@@ -287,7 +328,8 @@ static int extra_headers(const struct url *u, const struct fetch_opts *o,
 	int private = 0;
 
 	buf[0] = '\0';
-	if (cookie_header(u, (long)time(NULL), cookies, sizeof cookies) > 0
+	if (!third_party(u, o)
+		&& cookie_header(u, (long)time(NULL), cookies, sizeof cookies) > 0
 		&& strlen(cookies) + 12 < n) {
 		len += (size_t)sprintf(buf, "Cookie: %s\r\n", cookies);
 		private = 1;
@@ -352,7 +394,7 @@ static int http_once(const struct url *u, const char *method,
 		res->t_connect = c->t_connect;
 	}
 
-	n = http_request(req, sizeof req, method, u, extra, sites_agent(u->host));
+	n = http_request(req, sizeof req, method, u, extra, agent_for(u->host));
 	if (n < 0) {
 		conn_release(c, 0);
 		return fail(res, "URL too long for a request");
@@ -369,6 +411,7 @@ static int http_once(const struct url *u, const char *method,
 	h.cb = cb;
 	h.u = u;
 	h.r = r;
+	h.o = opts;
 	h.t0 = os_msec();
 	sink.ctx = &h;
 	sink.header = h_header;
@@ -571,6 +614,8 @@ static int http_fetch(struct url *u, const char *method,
 		/* follow the redirect */
 		if (url_resolve(u, r.location, &next) != URL_OK)
 			return fail(res, "bad redirect location");
+		if (blocked(&next, res))
+			return -1;
 		if (strcmp(next.scheme, "http") && strcmp(next.scheme, "https"))
 			return fail(res, "redirect to an unsupported scheme");
 		/* (a fragment the target doesn't give is the one asked for) */
@@ -916,10 +961,14 @@ int fetch_ex(const char *url, const char *method, const struct fetch_opts *opts,
 	if (strcmp(u.scheme, "http") == 0 || strcmp(u.scheme, "https") == 0) {
 		if (u.host[0] == '\0')
 			return fail(res, "URL without a host");
+		if (blocked(&u, res))
+			return -1;
 		rc = http_fetch(&u, method, opts, cb, res);
 	} else if (strcmp(u.scheme, "gopher") == 0) {
 		if (u.host[0] == '\0')
 			return fail(res, "URL without a host");
+		if (blocked(&u, res))
+			return -1;
 		rc = gopher_fetch(&u, cb, res);
 	} else if (strcmp(u.scheme, "file") == 0)
 		rc = file_fetch(&u, cb, res);

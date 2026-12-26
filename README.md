@@ -56,6 +56,10 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
 - Forms (GET and POST, every field type, `$EDITOR` for text areas), a
   cookie jar, a disk cache (Back without the network), bookmarks, gopher,
   `file:` (a directory as a list of its files).
+- The known advertising and tracking hosts are never asked for
+  (`~/.manx/block` adds more), and only the page's own site gets and
+  sets cookies with its pictures and sheets. `Sec-GPC: 1` goes with
+  every request.
 - Pages that send you on (a `Refresh` header, `<meta
   http-equiv=refresh>`) after the wait they ask for; `z` or Esc stays.
   That passes [Anubis](https://anubis.techaro.lol)'s check for browsers
@@ -259,7 +263,10 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `font` | `xmanx`'s font for its title and status lines, a fixed-width X font (`fixed`) |
 | `proportional` | `off`: `xmanx` shows the page in that font too, as on a terminal |
 | `geometry` | `xmanx`'s window in columns and rows, `120x40` or `120x40+0+0` (also `xmanx -geometry 120x40 URL`); `Z` makes it fill the screen, and back |
-| `cookies` | `off` for none |
+| `cookies` | `off` for none; `all` for other sites' pictures and sheets too (`on`: only the page's own site gets and sets them) |
+| `block` | `off`: ask the known advertising and tracking hosts too (see below) |
+| `agent` | the User-Agent sent (`Manx/VERSION (PLATFORM)`); the sites file's per-site one comes first |
+| `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048; 0 for none) |
 | `downloads` | where `d`, `s` and followed files go (`~/Downloads` where there is one, else `~/.manx/downloads`; `%USERPROFILE%\Downloads` on Windows) |
@@ -290,6 +297,21 @@ yourself (`chmod 600`). It won't carry another browser's pass through Cloudflare
 moment...": that is tied to the browser's TLS handshake too (tried with
 AtariAge's forums), which nothing here can match. `F` often gets past
 such a wall to the site's feed.
+
+The known advertising and tracking hosts are never asked for: a few
+dozen are built in, and `~/.manx/block` lists more, one host a line
+(hosts-file lines, `0.0.0.0 host`, paste in as they are; a host covers
+its subdomains). A picture from one shows nothing, not even its alt
+text; a sheet from one is skipped; a page on one shows `about:blocked`
+with a link that goes there anyway. The status line counts what a page
+had refused. Without scripts the trackers get only requests, but each
+host a page names costs a 68030 a TLS session of 5-10 s, so this is the
+TT's biggest saving on a cluttered page. `tools/mkblock.py` makes a
+list from a published one (StevenBlack's hosts, say), leaving out the
+hosts whose parent is listed, so that it stays small: four bytes an
+entry in memory, and at most 50,000. The page's own site is the only
+one whose cookies are sent or kept with its pictures and sheets, unless
+`cookies = all`.
 
 ### Mail
 

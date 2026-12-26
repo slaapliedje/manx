@@ -383,6 +383,7 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 	cb.reset = on_reset;
 	memset(&opts, 0, sizeof opts);
 	opts.referer = g_referer[0] ? g_referer : NULL;
+	opts.page_host = g_local ? NULL : g_base.host;
 	if ((res = xmalloc(sizeof *res)) == NULL)
 		return PCSS_WORKED;
 	g_fetch_len = 0;
@@ -392,6 +393,13 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 		xfree(f.buf);
 		xfree(res);
 		return PCSS_STOPPED;	/* (from the start next time) */
+	}
+	if (res->blocked) {
+		/* an ad or tracker host: skipped */
+		p->state = S_DONE;
+		xfree(f.buf);
+		xfree(res);
+		return PCSS_WORKED;
 	}
 	if (rc < 0 && !f.answered && ++p->tries < 3) {
 		/* no answer at all: again later, not given up */

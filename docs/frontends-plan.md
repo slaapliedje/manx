@@ -608,6 +608,15 @@ GPC on one branch, measured on the TT by the page times before and
 after; (2) `~/.manx/hide` and the consent list; (3) tracking parameters;
 (4) the proxy setting, with the gateway work.
 
+Step (1) was done the same day on branch `block` (net/block.c, the
+`block`, `cookies = all`, `agent` and `gpc` settings, about:blocked and
+about:unblock, tools/mkblock.py, tests/test_block.c). Checked on the
+host against two local sites: a picture from the other site neither
+sends nor keeps its cookie unless `cookies = all`; pictures on blocked
+hosts take no room and show no alt text; the status line counts them;
+the blocked page comes before the HTTPS setup prompt. The TT timing is
+still to be measured there.
+
 **The K6 PC.** TOS/x86 runs on the user's ASUS P5A-B (K6-III+, 3Com
 3C905C) since 2026-12-24. Its kernel has a small IP of its own
 (arch/pc/net: DHCP, ARP, ping, UDP for the remote link) and no TCP or

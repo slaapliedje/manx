@@ -331,3 +331,42 @@ int url_target(const struct url *u, char *buf, size_t n)
 		return URL_TOOLONG;
 	return URL_OK;
 }
+
+/* where host's registrable domain starts (url.h) */
+static const char *site_of(const char *h)
+{
+	const char *p, *d1, *d2, *d3;
+	int labels = 1, digits = 1;
+
+	for (p = h; *p; p++) {
+		if (*p == '.')
+			labels++;
+		else if (!isdigit((unsigned char)*p))
+			digits = 0;
+	}
+	if (digits || strchr(h, ':') != NULL || labels < 3)
+		return h;
+	d1 = strrchr(h, '.');
+	for (d2 = d1 - 1; d2 > h && *d2 != '.'; d2--)
+		;
+	if (*d2 != '.')
+		return h;
+	if (d1 - d2 - 1 > 3)
+		return d2 + 1;
+	/* a short second label (co.uk, com.au): three labels */
+	for (d3 = d2 - 1; d3 > h && *d3 != '.'; d3--)
+		;
+	return *d3 == '.' ? d3 + 1 : h;
+}
+
+int url_same_site(const char *a, const char *b)
+{
+	const char *sa = site_of(a), *sb = site_of(b);
+	size_t na = strlen(sa), nb = strlen(sb);
+
+	while (na > 0 && sa[na - 1] == '.')
+		na--;
+	while (nb > 0 && sb[nb - 1] == '.')
+		nb--;
+	return na == nb && strncmp(sa, sb, na) == 0;
+}

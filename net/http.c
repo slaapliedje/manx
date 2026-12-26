@@ -15,7 +15,9 @@ enum {
 	S_CHUNK_SIZE, S_CHUNK_DATA, S_CHUNK_CRLF, S_TRAILER, S_DONE
 };
 
-#define USER_AGENT	"Manx/0.4 (68030; System V)"
+#define USER_AGENT	"Manx"		/* (fetch.c gives the real one) */
+
+int http_gpc = 1;
 
 void http_resp_init(struct http_resp *r, const struct http_sink *sink,
 	int head_only)
@@ -348,9 +350,9 @@ int http_request(char *buf, size_t n, const char *method,
 		"User-Agent: %s\r\n"
 		"Accept: text/html, text/plain;q=0.9, */*;q=0.5\r\n"
 		"Accept-Encoding: gzip, deflate\r\n"
-		"%s"
+		"%s%s"
 		"\r\n", method, target, host, agent ? agent : USER_AGENT,
-		extra ? extra : "");
+		http_gpc ? "Sec-GPC: 1\r\n" : "", extra ? extra : "");
 	return len < 0 || (size_t)len >= n ? -1 : len;
 }
 

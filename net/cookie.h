@@ -15,6 +15,10 @@
 /* 0: no cookies are stored or sent */
 extern int cookie_enabled;
 
+/* 1: a page's pictures and sheets on other sites get and set cookies
+ * too (default 0: only the page's own site does; fetch.c) */
+extern int cookie_third_party;
+
 /* Load persistent cookies from path (kept for cookie_save). */
 void cookie_init(const char *path);
 

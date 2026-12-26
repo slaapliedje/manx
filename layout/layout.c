@@ -1493,14 +1493,17 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	int m[4], bw[4], pd[4], left = 0, right = 0, i, x0;
 	long aw = dim(L, doc_attr(L->d, id, ATTR_WIDTH), avail);
 	long ah = dim(L, doc_attr(L->d, id, ATTR_HEIGHT), 0);
-	int iw = 0, ih = 0, face = L->face;
+	int iw = 0, ih = 0, face = L->face, known;
 	unsigned long k;
 	char b[LAYOUT_IMG_BYTES];
 
+	known = L->m->image(L->m->image_ctx, id, &iw, &ih);
+	if (known && (iw <= 0 || ih <= 0))
+		return 0;	/* known to be nothing (a blocked host): no box, no alt text */
 	if (aw > 0 && ah > 0) {
 		w = aw;
 		h = ah;
-	} else if (L->m->image(L->m->image_ctx, id, &iw, &ih) && iw > 0 && ih > 0) {
+	} else if (known && iw > 0 && ih > 0) {
 		if (aw > 0) {
 			w = aw;
 			h = ((long)ih * aw + iw / 2) / iw;
