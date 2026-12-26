@@ -848,7 +848,7 @@ static int file_fetch(const struct url *u, const struct fetch_cb *cb,
 			path[n++] = *p;
 	}
 	path[n] = '\0';
-#ifdef _WIN32
+#if defined _WIN32 || defined __MINT__
 	/* file:///C:/dir/file: the path is C:/dir/file */
 	if (path[0] == '/' && isalpha((unsigned char)path[1]) && path[2] == ':')
 		memmove(path, path + 1, n--);
@@ -876,6 +876,8 @@ static int file_fetch(const struct url *u, const struct fetch_cb *cb,
 		ctype = "image/jpeg";
 	else if (dot && strcmp(dot, ".webp") == 0)
 		ctype = "image/webp";
+	else if (dot && strcmp(dot, ".svg") == 0)
+		ctype = "image/svg+xml";
 	res->status = 200;
 	snprintf(res->content_type, sizeof res->content_type, "%s", ctype);
 	if (cb->head) {

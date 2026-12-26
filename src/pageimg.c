@@ -261,7 +261,11 @@ static int shown_type(const char *t)
 {
 	return strncmp(t, "image/jpeg", 10) == 0 || strncmp(t, "image/jpg", 9) == 0
 		|| strncmp(t, "image/png", 9) == 0 || strncmp(t, "image/gif", 9) == 0
-		|| strncmp(t, "image/pjpeg", 11) == 0 || strncmp(t, "image/webp", 10) == 0;
+		|| strncmp(t, "image/pjpeg", 11) == 0 || strncmp(t, "image/webp", 10) == 0
+#ifdef MANX_SVG
+		|| strncmp(t, "image/svg+xml", 13) == 0
+#endif
+		;
 }
 
 /*
@@ -631,15 +635,30 @@ static int hexv(int c)
 		: c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
-/* a data: URL's bytes (base64 only: the images worth showing are) */
+/* a data: URL's bytes: base64, or an SVG's text, escaped */
 static int data_url(struct pent *e, const char *s)
 {
 	const char *comma = strchr(s, ',');
 	unsigned long acc = 0;
 	int bits = 0;
 
-	if (comma == NULL || comma - s < 7 || strncmp(comma - 7, ";base64", 7) != 0)
+	if (comma == NULL)
 		return -1;
+	if (comma - s < 7 || strncmp(comma - 7, ";base64", 7) != 0) {
+		if (strncmp(s, "data:image/svg+xml", 18) != 0)
+			return -1;
+		for (s = comma + 1; *s; s++) {
+			unsigned char c = (unsigned char)*s;
+
+			if (c == '%' && hexv(s[1]) >= 0 && hexv(s[2]) >= 0) {
+				c = (unsigned char)(hexv(s[1]) * 16 + hexv(s[2]));
+				s += 2;
+			}
+			if (append(e, &c, 1) < 0)
+				return -1;
+		}
+		return 0;
+	}
 	for (s = comma + 1; *s; s++) {
 		int v = b64((unsigned char)*s);
 		unsigned char c;

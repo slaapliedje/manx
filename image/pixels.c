@@ -440,6 +440,10 @@ static int on_size(void *ctx, struct img_info *in, int *shift)
 	memset(st, 0, sizeof *st);
 	st->sw = (int)((fw + (1L << s) - 1) >> s);
 	st->sh = (int)((fh + (1L << s) - 1) >> s);
+	if (in->vector) {		/* drawn at the size shown */
+		in->w = st->sw = (int)tw;
+		in->h = st->sh = (int)th;
+	}
 	st->tw = (int)tw;
 	st->th = (int)th;
 	st->masked = in->alpha != 0;

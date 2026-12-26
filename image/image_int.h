@@ -56,4 +56,20 @@ void webp_free(struct img_dec *d);
 /* a WebP's canvas size from its chunks' headers */
 int webp_probe(const unsigned char *b, size_t n, int *w, int *h);
 
+#ifdef MANX_SVG
+int svg_new(struct img_dec *d);
+int svg_feed(struct img_dec *d, const unsigned char *b, size_t n);
+int svg_finish(struct img_dec *d);
+void svg_free(struct img_dec *d);
+int svg_sniff(const unsigned char *b, size_t n);
+int svg_probe(const unsigned char *b, size_t n, int *w, int *h);
+#else
+#define svg_new(d)		(-1)
+#define svg_feed(d, b, n)	(-1)
+#define svg_finish(d)		(-1)
+#define svg_free(d)		((void)0)
+#define svg_sniff(b, n)		0
+#define svg_probe(b, n, w, h)	0
+#endif
+
 #endif /* MANX_IMAGE_INT_H */

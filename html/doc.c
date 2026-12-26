@@ -314,6 +314,12 @@ static int ends_ci(const char *s, size_t n, const char *suf)
 	return 1;
 }
 
+#ifdef MANX_SVG
+#define IS_SVG(t)	(strncmp(t, "image/svg+xml", 13) == 0)
+#else
+#define IS_SVG(t)	0
+#endif
+
 const char *doc_object_image(const struct doc *d, nodeid id)
 {
 	const char *v = doc_attr(d, id, ATTR_DATA), *t = doc_attr(d, id, ATTR_TYPE);
@@ -324,14 +330,15 @@ const char *doc_object_image(const struct doc *d, nodeid id)
 	if (t && *t)
 		return strncmp(t, "image/png", 9) == 0 || strncmp(t, "image/gif", 9) == 0
 			|| strncmp(t, "image/jpeg", 10) == 0 || strncmp(t, "image/jpg", 9) == 0
-			|| strncmp(t, "image/webp", 10) == 0 ? v : NULL;
+			|| strncmp(t, "image/webp", 10) == 0 || IS_SVG(t) ? v : NULL;
 	if (strncmp(v, "data:", 5) == 0)
 		return strncmp(v + 5, "image/png", 9) == 0 || strncmp(v + 5, "image/gif", 9) == 0
 			|| strncmp(v + 5, "image/jpeg", 10) == 0 || strncmp(v + 5, "image/jpg", 9) == 0
-			|| strncmp(v + 5, "image/webp", 10) == 0 ? v : NULL;
+			|| strncmp(v + 5, "image/webp", 10) == 0 || IS_SVG(v + 5) ? v : NULL;
 	n = strcspn(v, "?#");
 	return ends_ci(v, n, ".png") || ends_ci(v, n, ".gif") || ends_ci(v, n, ".jpg")
-		|| ends_ci(v, n, ".jpeg") || ends_ci(v, n, ".webp") ? v : NULL;
+		|| ends_ci(v, n, ".jpeg") || ends_ci(v, n, ".webp")
+		|| (IS_SVG("image/svg+xml") && ends_ci(v, n, ".svg")) ? v : NULL;
 }
 
 void doc_attr_add(struct doc *d, int attr, const char *value)

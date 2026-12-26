@@ -1,5 +1,6 @@
 /*
- * image.h - image decoders: GIF (the first frame), PNG, JPEG and WebP.
+ * image.h - image decoders: GIF (the first frame), PNG, JPEG, WebP and,
+ * where built in (MANX_SVG), SVG.
  *
  * Bytes go in as they arrive, in pieces of any size; rows of RGBA pixels
  * come out to a sink as they are decoded, so that no whole image need be
@@ -19,7 +20,7 @@
 
 #include <stddef.h>
 
-enum img_type { IMG_NONE, IMG_GIF, IMG_PNG, IMG_JPEG, IMG_WEBP };
+enum img_type { IMG_NONE, IMG_GIF, IMG_PNG, IMG_JPEG, IMG_WEBP, IMG_SVG };
 
 enum {
 	IMG_OK = 0,		/* feed more */
@@ -36,6 +37,8 @@ struct img_info {
 	int alpha;		/* it has transparent pixels */
 	int scalable;		/* the decoder honours *shift (a JPEG) */
 	int interlaced;		/* rows come out of order (an interlaced GIF) */
+	int vector;		/* it can be drawn at any size (SVG): the sink may
+				 * set w and h to the one it wants */
 };
 
 struct img_sink {
@@ -58,7 +61,7 @@ struct img_sink {
 
 struct img_dec;
 
-/* What the first bytes are (12 are enough). */
+/* What the first bytes are (12 are enough, but for SVG: all there are). */
 enum img_type img_sniff(const unsigned char *b, size_t n);
 
 /* An image's size from its header, without decoding it: 1, or 0 when the

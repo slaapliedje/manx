@@ -19,6 +19,8 @@ enum img_type img_sniff(const unsigned char *b, size_t n)
 		return IMG_JPEG;
 	if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0)
 		return IMG_WEBP;
+	if (svg_sniff(b, n))
+		return IMG_SVG;
 	return IMG_NONE;
 }
 
@@ -73,6 +75,8 @@ int img_probe(const unsigned char *b, size_t n, int *w, int *h)
 		return 0;
 	case IMG_WEBP:
 		return webp_probe(b, n, w, h);
+	case IMG_SVG:
+		return svg_probe(b, n, w, h);
 	default:
 		return 0;
 	}
@@ -146,7 +150,8 @@ struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	struct img_dec *d;
 	int r;
 
-	if (t != IMG_GIF && t != IMG_PNG && t != IMG_JPEG && t != IMG_WEBP)
+	if (t != IMG_GIF && t != IMG_PNG && t != IMG_JPEG && t != IMG_WEBP
+		&& t != IMG_SVG)
 		return NULL;
 	if ((d = xmalloc(sizeof *d)) == NULL)
 		return NULL;
@@ -155,7 +160,7 @@ struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	d->sink = *sink;
 	d->cap = cap ? cap : DEFAULT_CAP;
 	r = t == IMG_GIF ? gif_new(d) : t == IMG_PNG ? png_new(d)
-		: t == IMG_JPEG ? jpeg_new(d) : webp_new(d);
+		: t == IMG_JPEG ? jpeg_new(d) : t == IMG_SVG ? svg_new(d) : webp_new(d);
 	if (r < 0) {
 		img_free(d);
 		return NULL;
@@ -169,7 +174,8 @@ int img_feed(struct img_dec *d, const unsigned char *b, size_t n)
 		return d->result;
 	d->result = d->type == IMG_GIF ? gif_feed(d, b, n)
 		: d->type == IMG_PNG ? png_feed(d, b, n)
-		: d->type == IMG_JPEG ? jpeg_feed(d, b, n) : webp_feed(d, b, n);
+		: d->type == IMG_JPEG ? jpeg_feed(d, b, n)
+		: d->type == IMG_SVG ? svg_feed(d, b, n) : webp_feed(d, b, n);
 	return d->result;
 }
 
@@ -179,7 +185,8 @@ int img_finish(struct img_dec *d)
 		return d->result == IMG_END ? IMG_END : d->result;
 	d->result = d->type == IMG_GIF ? gif_finish(d)
 		: d->type == IMG_PNG ? png_finish(d)
-		: d->type == IMG_JPEG ? jpeg_finish(d) : webp_finish(d);
+		: d->type == IMG_JPEG ? jpeg_finish(d)
+		: d->type == IMG_SVG ? svg_finish(d) : webp_finish(d);
 	return d->result;
 }
 
@@ -193,6 +200,7 @@ void img_free(struct img_dec *d)
 		case IMG_PNG: png_free(d); break;
 		case IMG_JPEG: jpeg_free(d); break;
 		case IMG_WEBP: webp_free(d); break;
+		case IMG_SVG: svg_free(d); break;
 		default: break;
 		}
 	img_release(d, d->hold, d->hold_cap);

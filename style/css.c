@@ -1987,7 +1987,7 @@ static void bg_initial(struct bgsay *o)
 }
 
 /* is a picture at this URL (n bytes) one Manx can show? (data: of
- * PNG, GIF or JPEG; not SVG) */
+ * PNG, GIF or JPEG; SVG only where it's built in) */
 static int pic_shown(const char *u, size_t n)
 {
 	size_t k;
@@ -1995,10 +1995,19 @@ static int pic_shown(const char *u, size_t n)
 	if (n >= 5 && starts(u, 5, "data:"))
 		return (n > 14 && (starts(u, 14, "data:image/png") || starts(u, 14, "data:image/gif")))
 			|| (n > 15 && starts(u, 15, "data:image/jpeg"))
-			|| (n > 14 && starts(u, 14, "data:image/jpg"));
+			|| (n > 14 && starts(u, 14, "data:image/jpg"))
+#ifdef MANX_SVG
+			|| (n > 18 && starts(u, 18, "data:image/svg+xml"))
+#endif
+			;
+#ifdef MANX_SVG
+	(void)k;
+	return 1;
+#else
 	for (k = 0; k < n && u[k] != '?' && u[k] != '#'; k++)
 		;
 	return !(k >= 4 && starts(u + k - 4, 4, ".svg"));
+#endif
 }
 
 /* a url(...)'s URL (quoted or not): 1 and *src, *n, or 0 */
@@ -2122,8 +2131,11 @@ static unsigned long bg_long(const char *p, size_t pn, const char *v, size_t vn,
 		b->bgbase = NULL;
 		for (a = v; a + 4 < e; a++)
 			if (starts(a, (size_t)(e - a), "url(")) {
-				for (q = a; q < e && *q != ')'; q++)
-					;
+				char in = 0;		/* (a quoted one may have ')') */
+
+				for (q = a; q < e && (in || *q != ')'); q++)
+					if (in ? *q == in : *q == '"' || *q == '\'')
+						in = in ? 0 : *q;
 				/* (one not shown here, SVG: as none) */
 				url = q < e;
 				if (url && url_of(a, (size_t)(q + 1 - a), &w[0], &n)) {

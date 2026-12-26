@@ -383,4 +383,52 @@ webp_case("webp_lossy_17x17", 17, 17, mode="RGB", quality=90)
 webp_case("webp_anim_lossless", 20, 12, lossless=True, wrap=animated)
 webp_case("webp_anim_lossy", 20, 12, mode="RGB", wrap=animated)
 
+
+
+# SVG (only builds with MANX_SVG take it): boxes on whole pixels, so that the
+# reference is exact
+def svg_case(name, w, h, text, boxes):
+    """boxes: (x0, y0, x1, y1, rgba), painted over a transparent picture"""
+    px = [(0, 0, 0, 0)] * (w * h)
+    for x0, y0, x1, y1, c in boxes:
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                px[y * w + x] = c
+    with open(os.path.join(OUT, name + ".svg"), "wb") as f:
+        f.write(text.encode())
+    with open(os.path.join(OUT, name + ".rgba"), "wb") as f:
+        f.write(b"".join(bytes(p) for p in px))
+    lines.append("%s %s.svg %d %d 0 2 ok" % (name, name, w, h))
+
+# (every feature, for the fuzzer; what the test compares is the blue box over it all)
+SVG_ALL = ('<svg width="60" height="40" viewBox="0 0 60 40" preserveAspectRatio="xMidYMid slice"><defs>'
+    '<linearGradient id="a" x1="0" x2="100%" gradientTransform="rotate(30) scale(.5)"><stop offset="0" stop-color="red"/>'
+    '<stop offset="1" stop-color="#00f8" stop-opacity=".5"/></linearGradient>'
+    '<radialGradient id="b" xlink:href="#a" cx="50%" cy="50%" r="9" spreadMethod="reflect" gradientUnits="userSpaceOnUse"/>'
+    '</defs><style>.c{fill:url(#b);stroke:rgb(1,2,3)}</style><g transform="translate(3 4) skewX(5)" opacity=".7">'
+    '<circle class="c" cx="9" cy="9" r="8" stroke-dasharray="3 1.5" stroke-dashoffset="-2"/>'
+    '<ellipse cx="30" cy="9" rx="8" ry="4" fill="url(#a)" stroke="lime" stroke-width="2"/>'
+    '<rect x="40" y="2" width="9" height="9" rx="3" stroke-linejoin="round" stroke="#123456"/>'
+    '<polygon points="1,20 9,30 1,30" stroke="red" stroke-linejoin="miter" stroke-miterlimit="9"/>'
+    '<polyline points="12,20 20,30 25,20" fill="none" stroke="red" stroke-linecap="round" stroke-width="3"/>'
+    '<line x1="28" y1="20" x2="36" y2="33" stroke="#0f0" stroke-linecap="square"/>'
+    '<path fill-rule="evenodd" d="M40 20a5 9 30 1 0 9 3l-3.5.5-2-2h3v4H42zM45 25c1 1 2 2 3 0s2-2 3 0q1 1 2 0t2 0A1 1 0 0 1 50 30z"/>'
+    '</g><rect width="60" height="40" fill="blue"/></svg>')
+
+RED, BLACK, BLUE = (255, 0, 0, 255), (0, 0, 0, 255), (0, 0, 255, 255)
+svg_case("svg_rect", 20, 10, '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">'
+    '<rect x="2" y="3" width="10" height="5" fill="#f00"/></svg>', [(2, 3, 12, 8, RED)])
+svg_case("svg_viewbox", 40, 20, '\ufeff<?xml version="1.0"?>\n<!-- a > b -->\n<!DOCTYPE svg [<!ENTITY a "b">]>\n'
+    '<svg height="20px" viewBox="0 0 20 10"><path fill="currentColor" d="M1 1h4v4h-4z"/></svg>',
+    [(2, 2, 10, 10, BLACK)])
+svg_case("svg_middle", 30, 10, '<svg width="30" height="10" viewBox="0 0 10 10">'
+    '<rect width="10" height="10" style="fill:blue"/></svg>', [(10, 0, 20, 10, BLUE)])
+svg_case("svg_bands", 400, 300, '<svg viewBox="0 0 400 300"><rect y="60" width="400" height="200" fill="red"/>'
+    '<path stroke="blue" stroke-width="10" d="M100 0v300"/></svg>',
+    [(0, 60, 400, 260, RED), (95, 0, 105, 300, BLUE)])
+svg_case("svg_all", 60, 40, SVG_ALL, [(0, 0, 60, 40, BLUE)])
+svg_case("svg_dash_tiny", 20, 20, '<svg width="20" height="20"><path stroke="red" stroke-width="4" '
+    'stroke-dasharray="1e-30 1e-30" d="M0 10h20"/></svg>', [(0, 8, 20, 12, RED)])
+svg_case("svg_far", 10, 10, '<svg width="10" height="10"><rect width="1e30" height="5" fill="red"/>'
+    '<rect width="5" height="5" fill="blue"/></svg>', [(0, 0, 5, 5, BLUE)])
 print("\n".join(lines))

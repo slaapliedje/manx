@@ -705,6 +705,11 @@ static int boxes_with(const struct page *pg, unsigned k)
 	return n;
 }
 
+#ifdef MANX_SVG
+#define SVGS	1
+#else
+#define SVGS	0
+#endif
 /* background pictures: blocks', the page's, floats', layers', cells' */
 static void check_bg_pics(void)
 {
@@ -720,11 +725,11 @@ static void check_bg_pics(void)
 	k = bgi_of(&pg, "a.png");
 	g = k ? &pg.bgimgs[k - 1] : NULL;
 	ok = pg.page_bgi && pg.page_bgi == bgi_of(&pg, "p.gif")
-		&& pg.bgimgs[pg.page_bgi - 1].fixed && pg.nbgimgs == 2
+		&& pg.bgimgs[pg.page_bgi - 1].fixed && pg.nbgimgs == 2 + SVGS
 		&& g && g->rep == CSS_BR_NONE && g->pct[0] && g->pos[0] == 500
 		&& !g->pct[1] && g->pos[1] == 10 && g->in[0] == 3 && g->in[3] == 3
 		&& boxes_with(&pg, k) == 2 && box_bg(&pg, 0xff0000UL) != NULL
-		&& box_bg(&pg, 0xff0000UL)->bgi == 0;
+		&& (box_bg(&pg, 0xff0000UL)->bgi != 0) == SVGS;
 	runs++;
 	if (!ok) {
 		fails++;

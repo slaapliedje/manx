@@ -147,6 +147,13 @@ else
 PLATFORM := $(shell uname -s | tr A-Z a-z)-$(shell uname -m)
 endif
 
+# SVG pictures (image/svg.c, third_party/nanosvg): floating point, so only
+# where it is quick
+ifneq ($(filter host win32 tosx86,$(TARGET)),)
+CFLAGS += -DMANX_SVG
+LDLIBS += -lm
+endif
+
 CRYPT68K := third_party/crypt68k
 INC := -Ios -Inet -Itls -Itext -Ihtml -Istyle -Ilayout -Iimage -Ifrontend -Isrc -Imail -I$(BEARSSL)/inc \
 	-I$(CRYPT68K)/include
@@ -228,6 +235,8 @@ $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 
 # TOS/x86: the same browser in a GEM window (frontend/gem), its fonts in
 # MANX\FONTS (stb_truetype draws them)
+# (or the compiler makes floorf of floorf's own (float)floor(x))
+$(B)/os/tosx86/fmath.o: CFLAGS += -fno-builtin
 GEM_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/gem/*.c))
 $(GEM_OBJ): CFLAGS += -Ithird_party/stb -Wno-pointer-sign
 $(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
@@ -377,7 +386,7 @@ build/fuzz/fuzz_html: tests/fuzz_html.c $(wildcard text/*.c html/*.c style/*.c l
 build/fuzz/fuzz_image: tests/fuzz_image.c $(wildcard image/*.c) net/inflate.c os/mem.c
 	@mkdir -p build/fuzz
 	cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-		-Ios -Inet -Iimage -o $@ $^
+		-DMANX_SVG -Ios -Inet -Iimage -o $@ $^ -lm
 
 # manxmail's IMAP reader and MIME, a server's mutated transcripts through
 # a stand-in connection
