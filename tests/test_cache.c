@@ -62,6 +62,33 @@ int main(void)
 	got_len = 0;
 	check(cache_read("http://a.test/", &m, sink, NULL) == 0 && got_len == 8
 		&& memcmp(got, "<p>hello", 8) == 0, "read back");
+	/* at once, over what was there, and many (the limit kept) */
+	memset(&m, 0, sizeof m);
+	strcpy(m.url, "http://a.test/");
+	m.fresh_until = 6000;
+	cache_put(&m, (const unsigned char *)"<p>again, longer", 16);
+	got_len = 0;
+	check(cache_read("http://a.test/", &m, sink, NULL) == 0 && got_len == 16
+		&& m.fresh_until == 6000 && memcmp(got, "<p>again, longer", 16) == 0, "put");
+	{
+		int there = 0;
+
+		memset(big, 'x', sizeof big);
+		for (i = 0; i < 30; i++) {
+			memset(&m, 0, sizeof m);
+			sprintf(m.url, "http://many.test/%d", i);
+			cache_put(&m, (const unsigned char *)big, 10000);
+		}
+		for (i = 0; i < 30; i++) {
+			sprintf(m.url, "http://many.test/%d", i);
+			there += cache_lookup(m.url, &m);
+			memset(&m, 0, sizeof m);
+			sprintf(m.url, "http://many.test/%d", i);
+			cache_remove(m.url);
+		}
+		check(there >= 8 && there <= 10, "put: the limit");
+	}
+	put("http://a.test/", "<p>hello", 8, 5000);
 	check(!cache_lookup("http://b.test/", &m), "miss");
 	/* the limit: 100000 bytes; files of 30000 push the oldest out */
 	memset(big, 'x', sizeof big);

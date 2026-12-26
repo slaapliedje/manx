@@ -688,9 +688,6 @@ static void keep(const char *key, const char *final_url, const struct pent *e,
 		cache_remove(key);
 		return;
 	}
-	if (cache_begin(key) < 0)
-		return;
-	cache_write(e->data, e->len);
 	snprintf(m.url, sizeof m.url, "%s", key);
 	snprintf(m.location, sizeof m.location, "%s", final_url);
 	snprintf(m.type, sizeof m.type, "%s", f->ctype[0] || !old ? f->ctype : old->type);
@@ -699,7 +696,7 @@ static void keep(const char *key, const char *final_url, const struct pent *e,
 	snprintf(m.last_modified, sizeof m.last_modified, "%s",
 		f->lastmod[0] || !old ? f->lastmod : old->last_modified);
 	m.size = (long)e->len;
-	cache_commit(&m);
+	cache_put(&m, e->data, e->len);
 }
 
 static int fetch_one(struct pent *e, int (*poll)(void *ctx, int shown), void *ctx)

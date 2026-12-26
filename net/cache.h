@@ -39,6 +39,9 @@ void cache_write(const unsigned char *d, size_t n);
 void cache_commit(const struct cache_meta *m);
 void cache_abort(void);
 
+/* The same at once, for a body that is all in memory. */
+void cache_put(const struct cache_meta *m, const unsigned char *d, size_t n);
+
 /* Forget key. */
 void cache_remove(const char *key);
 

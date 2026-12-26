@@ -24,6 +24,8 @@
 
 static char s_dir[512];
 static long s_max;
+static long s_total = -1;		/* what the files take, about (-1: not known) */
+static int s_puts;			/* files written since they were counted */
 static FILE *s_w;
 static char s_wkey_path[600], s_wtmp[620];
 static long s_wsize;
@@ -37,6 +39,7 @@ void cache_init(const char *dir, long max_bytes)
 	mkdir(dir, 0700);
 	strcpy(s_dir, dir);
 	s_max = max_bytes;
+	s_total = -1;
 }
 
 static void path_of(const char *key, char *out, size_t n)
@@ -174,8 +177,9 @@ void cache_abort(void)
 	}
 }
 
-/* over the limit: the oldest files go */
-static void trim(void)
+/* The files looked through and, over the limit, the oldest removed. (Each is
+ * asked its size and age: with some hundreds, slower than writing one.) */
+static void count_and_trim(void)
 {
 	DIR *d = opendir(s_dir);
 	struct dirent *e;
@@ -210,6 +214,65 @@ static void trim(void)
 		remove(oldest);
 	}
 	closedir(d);
+	s_total = total;
+	s_puts = 0;
+}
+
+/* a file of n bytes came: they are only counted anew when they may be over
+ * the limit, and now and then (another Manx may write here too) */
+static void trim(long n)
+{
+	if (s_total >= 0)
+		s_total += n;
+	if (s_total < 0 || s_total > s_max || ++s_puts >= 200)
+		count_and_trim();
+}
+
+/* the head of a file for m, its body size bytes: its length, or -1 */
+static int make_head(char *head, size_t cap, const struct cache_meta *m, long size)
+{
+	int n = snprintf(head, cap, MAGIC "\nurl %s\nloc %s\ntype %s\n"
+		"charset %s\nstored %ld\nfresh %ld\netag %s\nlastmod %s\n"
+		"size %ld\n\n", m->url, m->location[0] ? m->location : m->url,
+		m->type, m->charset, m->stored, m->fresh_until, m->etag,
+		m->last_modified, size);
+
+	return n < 0 || n >= (int)cap ? -1 : n;
+}
+
+/* tmp, written, becomes path: 0, or -1 (and it is gone) */
+static int into_place(const char *tmp, const char *path)
+{
+#if defined(MANX_HELIOS) || defined(_WIN32) || defined(__MINT__)
+	remove(path);		/* (GEMDOS's and Windows' rename won't replace a file) */
+#endif
+	if (rename(tmp, path) == 0)
+		return 0;
+	remove(tmp);
+	return -1;
+}
+
+void cache_put(const struct cache_meta *m, const unsigned char *d, size_t n)
+{
+	static char head[5200], iobuf[16384];
+	char path[600], tmp[620];
+	FILE *f;
+	int k, ok;
+
+	if (!s_dir[0] || (long)n > s_max / 2
+		|| (k = make_head(head, sizeof head, m, (long)n)) < 0)
+		return;
+	path_of(m->url, path, sizeof path);
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	if ((f = fopen(tmp, "wb")) == NULL)
+		return;
+	setvbuf(f, iobuf, _IOFBF, sizeof iobuf);
+	ok = fwrite(head, 1, (size_t)k, f) == (size_t)k && fwrite(d, 1, n, f) == n;
+	ok = fclose(f) == 0 && ok;
+	if (!ok)
+		remove(tmp);
+	else if (into_place(tmp, path) == 0)
+		trim((long)n + k);
 }
 
 void cache_commit(const struct cache_meta *m)
@@ -231,12 +294,8 @@ void cache_commit(const struct cache_meta *m)
 	}
 	s_w = NULL;
 	/* the head first, then the body copied after it */
-	n = snprintf(head, sizeof head, MAGIC "\nurl %s\nloc %s\ntype %s\n"
-		"charset %s\nstored %ld\nfresh %ld\netag %s\nlastmod %s\n"
-		"size %ld\n\n", m->url, m->location[0] ? m->location : m->url,
-		m->type, m->charset, m->stored, m->fresh_until, m->etag,
-		m->last_modified, s_wsize);
-	if (n < 0 || n >= (int)sizeof head) {
+	n = make_head(head, sizeof head, m, s_wsize);
+	if (n < 0) {
 		remove(s_wtmp);
 		return;
 	}
@@ -267,17 +326,14 @@ void cache_commit(const struct cache_meta *m)
 		if (fclose(f) != 0)
 			ok = 0;
 		remove(s_wtmp);
-#if defined(MANX_HELIOS) || defined(_WIN32)
-		if (ok)
-			remove(s_wkey_path);	/* (GEMDOS's and Windows' rename won't
-					 * replace a file) */
-#endif
-		if (!ok || rename(final_tmp, s_wkey_path) != 0) {
+		if (!ok) {
 			remove(final_tmp);
 			return;
 		}
+		if (into_place(final_tmp, s_wkey_path) < 0)
+			return;
 	}
-	trim();
+	trim(s_wsize + n);
 }
 
 void cache_remove(const char *key)
