@@ -6,7 +6,9 @@
  * changed, through the window's rectangle list. On a screen of 16 bits a
  * pixel the picture has its pixels too, and the VDI copies it as it is;
  * else it has 32, made into the screen's on the way. A frame like the one
- * before is not drawn again, only the pictures in it that gained rows.
+ * before is not drawn again, only the pictures in it that gained rows; one
+ * that is the last one scrolled is moved, on the screen by the VDI (a
+ * graphics card's own copying), and only what came into view is drawn.
  *
  * Text is UTF-8. The glyphs come from TrueType fonts in the browser's
  * directory (FONTS\SANS.TTF, SANSB, SANSI, SANSBI, MONO, MONOB: Liberation
@@ -103,6 +105,9 @@ static int desk_w, desk_h;
 static unsigned char *bbits;		/* the picture, top-down: 5-6-5 bits a pixel */
 static int b16;				/* (b16), or BGRX */
 static int bb_w, bb_h, bb_s;		/* its size; pixels a row takes */
+static int ry0, ry1, ring;		/* its rows ry0..ry1 (the pane's) go round: the
+					 * first of them is kept ring rows on, so that
+					 * scrolling moves nothing in memory */
 static int win_x, win_y, win_w, win_h;	/* the work area */
 static int closing;
 static int sized;			/* the work area changed size */
@@ -261,8 +266,17 @@ static int font_width(struct wfont *f, const char *s, int n)
 	return x;
 }
 
+/* where in memory row y of the picture is */
+static int bb_row(int y)
+{
+	if (ring && y >= ry0 && y < ry1 && (y += ring) >= ry1)
+		y -= ry1 - ry0;
+	return y;
+}
+
 static unsigned char *bb_px(int x, int y)
 {
+	y = bb_row(y);
 	return bbits + ((size_t)y * (size_t)bb_s + (size_t)x) * (b16 ? 2 : 4);
 }
 
@@ -528,7 +542,7 @@ static void dirt(int x0, int y0, int x1, int y1)
 static int make_backbuffer(int w, int h)
 {
 	unsigned char *nb, *old = bbits;
-	int y, ow = bb_w, oh = bb_h, os = bb_s, px = b16 ? 2 : 4;
+	int y, ow = bb_w, oh = bb_h, os = bb_s, px = b16 ? 2 : 4, was = ring, k;
 
 	if (w < 1)
 		w = 1;
@@ -540,16 +554,21 @@ static int make_backbuffer(int w, int h)
 	if ((nb = xmalloc((size_t)((w + 15) & ~15) * (size_t)h * (size_t)px)) == NULL)
 		return -1;
 	bbits = nb;
+	ring = 0;
 	bb_w = w;
 	bb_s = (w + 15) & ~15;
 	bb_h = h;
 	clip_all();
 	fill(0, 0, w, h, c_bg);
 	/* what was there stays until it is drawn again */
-	for (y = 0; old && y < h && y < oh; y++)
+	for (y = 0; old && y < h && y < oh; y++) {
+		ring = was;
+		k = bb_row(y);
+		ring = 0;
 		memcpy(nb + (size_t)y * (size_t)bb_s * (size_t)px,
-			old + (size_t)y * (size_t)os * (size_t)px,
+			old + (size_t)k * (size_t)os * (size_t)px,
 			(size_t)(w < ow ? w : ow) * (size_t)px);
+	}
 	xfree(old);
 	return 0;
 }
@@ -557,7 +576,7 @@ static int make_backbuffer(int w, int h)
 /* Box x0, y0 - x1, y1 of the picture onto the screen, wherever the window
  * shows: copied by the VDI a rectangle of the window's list at a time (made
  * into the screen's pixels first, where the picture has others). */
-static void show(int x0, int y0, int x1, int y1)
+static void show_part(int x0, int y0, int x1, int y1)
 {
 	static unsigned char *vbuf;
 	static size_t vcap;
@@ -580,7 +599,8 @@ static void show(int x0, int y0, int x1, int y1)
 	memset(&src, 0, sizeof src);
 	memset(&dst, 0, sizeof dst);
 	if (b16) {			/* as it is */
-		ox = oy = 0;
+		ox = 0;
+		oy = y0 - bb_row(y0);	/* (its rows follow each other: show) */
 		src.fd_addr = bbits;
 		src.fd_w = (short)bb_s;
 		src.fd_h = (short)bb_h;
@@ -655,6 +675,86 @@ copy:
 		}
 		wind_get_grect(win, WF_NEXTXYWH, &r);
 	}
+	graf_mouse(M_ON, NULL);
+	wind_update(END_UPDATE);
+}
+
+static void show(int x0, int y0, int x1, int y1)
+{
+	int y = y0, e;
+
+	if (y1 > bb_h)
+		y1 = bb_h;
+	while (y < y1) {		/* as many rows as follow in memory */
+		e = y1;
+		if (ring && y < ry0)
+			e = ry0;
+		else if (ring && y < ry1)
+			e = y < ry1 - ring ? ry1 - ring : ry1;
+		if (e > y1)
+			e = y1;
+		show_part(x0, y, x1, e);
+		y = e;
+	}
+}
+
+/* rows ry0..ry1 of the window moved down by dy (up: < 0) on the screen,
+ * and what that uncovers copied from the picture: in each rectangle of the
+ * window's list by itself, so that nothing over the window comes along */
+static void scroll_screen(int dy)
+{
+	GRECT list[32], r;
+	MFDB scr;
+	int n = 0, i, d = dy < 0 ? -dy : dy;
+	short xy[8];
+
+	memset(&scr, 0, sizeof scr);
+	wind_update(BEG_UPDATE);
+	graf_mouse(M_OFF, NULL);
+	wind_get_grect(win, WF_FIRSTXYWH, &r);
+	while (r.g_w > 0 && r.g_h > 0) {
+		int a = r.g_x, b = r.g_y, c = r.g_x + r.g_w, e = r.g_y + r.g_h;
+
+		if (a < win_x)
+			a = win_x;
+		if (a < 0)
+			a = 0;
+		if (b < win_y + ry0)
+			b = win_y + ry0;
+		if (c > win_x + win_w)
+			c = win_x + win_w;
+		if (c > desk_w)
+			c = desk_w;
+		if (e > win_y + ry1)
+			e = win_y + ry1;
+		if (e > desk_h)
+			e = desk_h;
+		if (a < c && b < e) {
+			if (e - b > d) {
+				xy[0] = xy[4] = (short)a;
+				xy[2] = xy[6] = (short)(c - 1);
+				xy[1] = (short)(dy < 0 ? b + d : b);
+				xy[3] = (short)(dy < 0 ? e - 1 : e - 1 - d);
+				xy[5] = (short)(dy < 0 ? b : b + d);
+				xy[7] = (short)(dy < 0 ? e - 1 - d : e - 1);
+				vro_cpyfm((short)vh, S_ONLY, xy, &scr, &scr);
+				if (dy < 0)
+					b = e - d;
+				else
+					e = b + d;
+			}
+			if (n < (int)(sizeof list / sizeof list[0])) {
+				list[n].g_x = (short)(a - win_x);
+				list[n].g_y = (short)(b - win_y);
+				list[n].g_w = (short)(c - win_x);	/* (the box's far */
+				list[n++].g_h = (short)(e - win_y);	/* corner) */
+			} else
+				dirt(0, ry0, win_w, ry1);
+		}
+		wind_get_grect(win, WF_NEXTXYWH, &r);
+	}
+	for (i = 0; i < n; i++)
+		show(list[i].g_x, list[i].g_y, list[i].g_w, list[i].g_h);
 	graf_mouse(M_ON, NULL);
 	wind_update(END_UPDATE);
 }
@@ -1358,6 +1458,7 @@ struct wimg {
 /* an image's place on the window freed under it (scr_image_free): never
  * the same as a new one's, and painted as a frame */
 static struct wimg gone;
+static void forget_image(const struct wimg *im);
 
 static struct px_format pxf;
 static int pxf_state;
@@ -1408,6 +1509,7 @@ void scr_image_free(void *img)
 	for (i = 0; i < nrdraws; i++)
 		if (rdraws[i].tile == im)
 			rdraws[i].tile = &gone;
+	forget_image(im);		/* (the kept frame may have it) */
 	xfree(im->px);
 	xfree(im->mask);
 	xfree(im->rgba);
@@ -2069,16 +2171,227 @@ static unsigned long frame_hash(void)
 	return h;
 }
 
+/* --- is it the last frame, scrolled? --- */
+
+static struct frame {			/* the frame in the picture */
+	struct run *runs;
+	struct rdraw *rects;
+	struct idraw *images;
+	char *text;
+	int nruns, nrects, nimages;
+	int cruns, crects, cimages;
+	unsigned ctext;
+	int cells;			/* there were cells over it */
+	unsigned long look;		/* the colours and the text's size */
+	int ok;
+} last;
+
+static void forget_image(const struct wimg *im)
+{
+	int i;
+
+	for (i = 0; i < last.nimages; i++)
+		if (last.images[i].im == im)
+			last.images[i].im = &gone;
+	for (i = 0; i < last.nrects; i++)
+		if (last.rects[i].tile == im)
+			last.rects[i].tile = &gone;
+}
+
+static int keep(void **to, int *cap, const void *from, int n, size_t size)
+{
+	if (n > *cap) {
+		void *q = xrealloc(*to, (size_t)n * 2 * size);
+
+		if (q == NULL)
+			return -1;
+		*to = q;
+		*cap = n * 2;
+	}
+	if (n)
+		memcpy(*to, from, (size_t)n * size);
+	return 0;
+}
+
+static int cells_over(void)
+{
+	size_t i, n = (size_t)(scr_rows - 1) * (size_t)scr_cols;
+
+	for (i = (size_t)scr_cols; i < n; i++)
+		if (nxt[i].n != CELL_NONE)
+			return 1;
+	return 0;
+}
+
+static unsigned long look_now(void)
+{
+	return hash(hash(2166136261UL, text_px, sizeof text_px), &zoom_pct, sizeof zoom_pct);
+}
+
+static void keep_frame(void)
+{
+	int ct = (int)last.ctext;
+
+	last.ok = keep((void **)&last.runs, &last.cruns, runs, nruns, sizeof *runs) == 0
+		&& keep((void **)&last.rects, &last.crects, rdraws, nrdraws, sizeof *rdraws) == 0
+		&& keep((void **)&last.images, &last.cimages, idraws, nidraws, sizeof *idraws) == 0
+		&& keep((void **)&last.text, &ct, rtext, (int)rtext_len, 1) == 0;
+	last.ctext = (unsigned)ct;
+	last.nruns = nruns;
+	last.nrects = nrdraws;
+	last.nimages = nidraws;
+	last.cells = cells_over();
+	last.look = look_now();
+}
+
+/* does what lies from y0 to y1 (of the pane) touch rows a..b? */
+#define TOUCHES(y0, y1)	((y0) < b && (y1) > a)
+
+static int run_in(const struct run *r, int dy, int a, int b)
+{
+	const struct wfont *f = face_font(r->attr, r->face);
+	int base = r->y + r->a + dy;
+
+	return TOUCHES(base - f->ascent - 3, base + f->descent + 3);
+}
+
+static int same_text(const struct run *r, const struct run *o)
+{
+	return r->n == o->n && memcmp(rtext + r->off, last.text + o->off, r->n) == 0;
+}
+
+/* are rows a..b of this frame those of the last one, dy lower? */
+static int moved_by(int dy, int a, int b)
+{
+	int i, j;
+
+	for (i = j = 0; ; i++, j++) {
+		struct run o;
+
+		while (i < nruns && !run_in(&runs[i], 0, a, b))
+			i++;
+		while (j < last.nruns && !run_in(&last.runs[j], dy, a, b))
+			j++;
+		if (i == nruns || j == last.nruns)
+			break;
+		memcpy(&o, &last.runs[j], sizeof o);
+		o.y = (short)(o.y + dy);
+		if (!same_text(&runs[i], &o))
+			return 0;
+		o.off = runs[i].off;
+		if (memcmp(&o, &runs[i], sizeof o) != 0)
+			return 0;
+	}
+	if (i < nruns || j < last.nruns)
+		return 0;
+	for (i = j = 0; ; i++, j++) {
+		struct rdraw o;
+
+		while (i < nrdraws && !TOUCHES(rdraws[i].y, rdraws[i].y + rdraws[i].h))
+			i++;
+		while (j < last.nrects && !TOUCHES(last.rects[j].y + dy,
+				last.rects[j].y + dy + last.rects[j].h))
+			j++;
+		if (i == nrdraws || j == last.nrects)
+			break;
+		memcpy(&o, &last.rects[j], sizeof o);
+		o.y += dy;
+		if (o.tile)
+			o.ty += dy;
+		if (memcmp(&o, &rdraws[i], sizeof o) != 0)
+			return 0;
+	}
+	if (i < nrdraws || j < last.nrects)
+		return 0;
+	/* (a selected picture has a frame round it, two pixels) */
+	for (i = j = 0; ; i++, j++) {
+		struct idraw o;
+
+		while (i < nidraws && !TOUCHES(idraws[i].y - 2, idraws[i].y + idraws[i].h + 2))
+			i++;
+		while (j < last.nimages && !TOUCHES(last.images[j].y + dy - 2,
+				last.images[j].y + dy + last.images[j].h + 2))
+			j++;
+		if (i == nidraws || j == last.nimages)
+			break;
+		memcpy(&o, &last.images[j], sizeof o);
+		o.y = (short)(o.y + dy);
+		if (memcmp(&o, &idraws[i], sizeof o) != 0)
+			return 0;
+	}
+	return i == nidraws && j == last.nimages;
+}
+
+#define EDGE	8		/* rows drawn again at each end of what was moved: a line
+				 * just out of the frame may reach into it */
+
+/* how far down this frame is the last one moved (up: < 0); 0: it isn't */
+static int scrolled(void)
+{
+	int h = pane_hpx(), i, j, tried[6], n = 0, k, looked = 0;
+
+	if (!last.ok || last.cells || cells_over() || last.look != look_now())
+		return 0;
+	/* text that was there too says how far; a few guesses are tried */
+	for (i = 0; i < nruns && looked < 12; i++) {
+		if (runs[i].n < 4)
+			continue;
+		looked++;
+		for (j = 0; j < last.nruns; j++) {
+			int dy = runs[i].y - last.runs[j].y;
+
+			if (dy == 0 || dy > h * 9 / 10 || dy < -h * 9 / 10
+				|| runs[i].x != last.runs[j].x || runs[i].face != last.runs[j].face
+				|| !same_text(&runs[i], &last.runs[j]))
+				continue;
+			for (k = 0; k < n && tried[k] != dy; k++)
+				;
+			if (k < n)
+				continue;
+			if (n == (int)(sizeof tried / sizeof tried[0]))
+				return 0;
+			tried[n++] = dy;
+			if (moved_by(dy, (dy > 0 ? dy : 0) + EDGE, (dy > 0 ? h : h + dy) - EDGE))
+				return dy;
+		}
+	}
+	return 0;
+}
+
 /* the pane again, as far as it changed (all: whatever it was) */
 static void refresh_pane(int all)
 {
 	static unsigned long shown;
 	unsigned long h = drawn_gen != pane_gen || all ? frame_hash() : shown;
-	int i;
+	int i, dy = 0, pics = img_dirty;
 
-	if (all || h != shown)
-		paint_pane(0, 0, bb_w, bb_h);
-	else if (img_dirty) {
+	if (all || h != shown) {
+		int p0 = pane_y(), p1 = pane_y() + pane_hpx();
+
+		if (p1 > bb_h)
+			p1 = bb_h;
+		if (all || p0 != ry0 || p1 != ry1 || (dy = scrolled()) == 0) {
+			ring = 0;
+			ry0 = p0;
+			ry1 = p1;
+			paint_pane(0, 0, bb_w, bb_h);
+			pics = 0;
+		} else {
+			/* what waits to be shown first, where it is now */
+			show_dirty();
+			ring = (ring - dy) % (ry1 - ry0);
+			if (ring < 0)
+				ring += ry1 - ry0;
+			paint_pane(0, ry0, bb_w, ry0 + (dy > 0 ? dy : 0) + EDGE);
+			paint_pane(0, ry1 + (dy < 0 ? dy : 0) - EDGE, bb_w, ry1);
+			ndirty = 0;	/* (scroll_screen shows it) */
+			scroll_screen(dy);
+			dirt(0, ry0, win_w, ry0 + (dy > 0 ? dy : 0) + EDGE);
+			dirt(0, ry1 + (dy < 0 ? dy : 0) - EDGE, win_w, ry1);
+		}
+		keep_frame();
+	}
+	if (pics) {
 		/* only pictures' new rows: each where it is */
 		for (i = 0; i < nrdraws; i++)
 			if (rdraws[i].tile && rdraws[i].tile->new0 < rdraws[i].tile->new1)
@@ -2113,6 +2426,7 @@ void scr_flush(int full)
 		return;
 	clip_all();
 	if (full) {
+		ring = 0;
 		fill(0, 0, bb_w, bb_h, c_bg);
 		drawn_row = drawn_col = -1;
 		controls_dirty = scroll_dirty = 1;
