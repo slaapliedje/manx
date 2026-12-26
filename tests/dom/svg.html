@@ -1,0 +1,13 @@
+<title>Pictures in the page</title><svg id=s viewBox="0 0 16 16" width=16><title>a %</title><g fill=red><path d="M0 0h9"/><circle r="4"/></g></svg><p id=p></p>
+<script>
+const L = (...a) => console.log(...a);
+L(s.childNodes.length, s.querySelector('path').getAttribute('d'), s.firstChild.textContent, s.getAttributeNames().join());
+L(s.outerHTML);
+const n = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); n.setAttribute('viewBox', '0 0 8 8'); n.append(document.createElementNS('http://www.w3.org/2000/svg', 'path')); n.firstChild.setAttribute('d', 'M1 1h50%');
+p.append(n); setTimeout(() => { L(n.getAttribute('src')); s.querySelector('circle').remove(); setTimeout(() => L(s.getAttribute('src')), 20); }, 0);
+const d = new Date(Date.UTC(2026, 11, 6, 15, 4, 5)), u = { timeZone: 'UTC' };
+L((1234567.891).toLocaleString(), new Intl.NumberFormat('en', { notation: 'compact' }).format(1734), new Intl.NumberFormat('en', { style: 'currency', currency: 'USD' }).format(-5), (0.256).toLocaleString('en', { style: 'percent' }));
+L(d.toLocaleDateString('en-US', u), '|', d.toLocaleString('en-US', u), '|', d.toLocaleDateString('en', { ...u, dateStyle: 'full' }), '|', d.toLocaleDateString('en', { ...u, month: 'short', day: 'numeric', year: 'numeric' }), '|', d.toLocaleTimeString('en', { ...u, hour: '2-digit', minute: '2-digit', hour12: false }));
+L(new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(-1, 'day'), new Intl.RelativeTimeFormat('en').format(-3, 'months'), new Intl.PluralRules('en', { type: 'ordinal' }).select(22), new Intl.ListFormat('en').format(['a', 'b', 'c']), ['b10', 'B2', 'a'].sort(Intl.Collator('en', { numeric: true }).compare).join());
+const cs = new CSSStyleSheet(); cs.replaceSync('.x{color:red}'); document.adoptedStyleSheets = [cs]; L(document.head.lastChild.textContent);
+</script>

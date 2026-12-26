@@ -24,6 +24,9 @@ struct node {
 #define NF_COPY		1	/* the parser's copy of a formatting element
 				 * (HTML5 opens them again past a block) */
 #define NF_CLICK	2	/* a script listens for clicks on it */
+#define NF_OPENED	8	/* an <svg>'s insides are nodes, too */
+#define NF_REDRAW	16	/* ... and changed: its picture is made again */
+#define NF_SHADOW	4	/* styles in it are for it alone (not read) */
 
 #define DOC_MAX_NODES	65535U
 

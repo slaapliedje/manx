@@ -36,6 +36,7 @@ InternalError: interrupted
 
 after a loop
 put in true
+a module
 200 true yes http://test.example/api?x=1
 GET http://test.example/api?x=1
 404 hi

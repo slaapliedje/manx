@@ -1,0 +1,8 @@
+2 M0 0h9 a % id,width,viewbox
+<svg id="s" width="16" viewbox="0 0 16 16"><title>a %</title><g fill="red"><path d="M0 0h9"></path><circle r="4"></circle></g></svg>
+1,234,567.891 1.7K -$5.00 26%
+12/6/2026 | 12/6/2026, 3:04:05 PM | Sunday, December 6, 2026 | Dec 6, 2026 | 15:04
+yesterday 3 months ago two a, b, and c a,B2,b10
+.x{color:red}
+data:image/svg+xml,<svg viewBox="0 0 8 8"><path d="M1 1h50%25"></path></svg>
+data:image/svg+xml,<svg id="s" width="16" viewBox="0 0 16 16"><title>a %25</title><g fill="red"><path d="M0 0h9"></path></g></svg>

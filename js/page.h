@@ -55,6 +55,15 @@ void js_page_close(struct js_page *p);
 nodeid js_page_next(struct js_page *p, const char **src);
 /* Run it: its text, or what came from src (NULL: it didn't). */
 void js_page_run(struct js_page *p, nodeid script, const char *text, size_t n);
+/* Modules (<script type=module>, import()): the next file one needs, or NULL. It
+ * is given with js_page_module (text NULL: it didn't come), and then what it
+ * needs may be wanted; when nothing is, js_page_modules runs those that wait: 0
+ * there were none. */
+const char *js_page_wants(const struct js_page *p);
+void js_page_module(struct js_page *p, const char *url, const char *text, size_t n);
+int js_page_modules(struct js_page *p);
+int js_page_busy(const struct js_page *p);	/* is there any of that to do? */
+int js_page_waiting(const struct js_page *p);	/* how many files are wanted */
 /* No more: DOMContentLoaded; when pictures and all are there, load. */
 void js_page_ready(struct js_page *p);
 void js_page_loaded(struct js_page *p);

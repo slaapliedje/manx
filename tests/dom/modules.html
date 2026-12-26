@@ -1,0 +1,17 @@
+<title>Modules</title><script type=importmap>{"imports":{"thing":"./m1.js","lib/":"./","./old.js":"./m2.js"}}</script>
+<script>globalThis.L = (...a) => console.log(...a); L('classic first', HTMLScriptElement.supports('module')); addEventListener('DOMContentLoaded', () => L('ready'));</script>
+<script nomodule>L('NOT for this one')</script>
+<script type=module id=a>
+import thing, { two, count } from "thing"; import * as m2 from "lib/m2.js"; import "./old.js";
+L(thing, two, count, m2.name, m2.up(), typeof this, document.currentScript);
+L(import.meta.url, m2.where);
+const late = await import('./m3.js'); L('late', late.default, late.same === m2.up);
+import('nothing').catch(e => L(e.name, e.message));
+import('./missing.js').catch(e => L(e.name));
+import('./bad.js').catch(e => L(e.name));
+</script>
+<script type=module src="m2.js"></script>
+<script type=module>throw new Error('one goes wrong')</script>
+<script type=module>import { nope } from './m2.js';</script>
+<script type=module>L('the last'); document.body.append(Object.assign(document.createElement('script'), { type: 'module', textContent: 'console.log("put in by one")' }));</script>
+<script>L('classic second'); import('thing').then(m => L('from a classic', m.two)); document.querySelector('[src]').onload = () => L('m2 loaded')</script>

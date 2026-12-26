@@ -1,0 +1,19 @@
+classic first true
+classic second
+m1 of m2 2 3 m2 1 undefined null
+http://test.example/dir/page.html?q=1#top http://test.example/dir/m2.js
+m2 loaded
+Error: one goes wrong
+    at <anonymous> (<script 15>:1:11)
+
+SyntaxError: Could not find export 'nope' in module 'http://test.example/dir/m2.js'
+
+the last
+from a classic 2
+m3 runs
+late m3 true
+TypeError no module is known as "nothing"
+TypeError
+SyntaxError
+put in by one
+ready

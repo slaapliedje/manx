@@ -445,6 +445,8 @@ void doc_names(const struct doc *d, nodeid id, char *out, size_t n)
 						o += (size_t)(e - v);
 						out[o++] = '\0';
 					}
+			} else if (*p == ATTR_SRC && d->nodes[id].tag == TAG_SVG) {
+				;	/* (tree_svg's: not the page's) */
 			} else if (strchr(nm, ':') == NULL && o + strlen(nm) + 2 < n) {
 				strcpy(out + o, nm);
 				o += strlen(nm) + 1;

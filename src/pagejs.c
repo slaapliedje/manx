@@ -175,15 +175,25 @@ static int same_origin(const struct url *a, const struct url *b)
 		&& url_port(a) == url_port(b);
 }
 
+/* the page's site, as Origin: has it */
+static void make_origin(char *b, size_t n)
+{
+	if (url_port(&g_page) == (strcmp(g_page.scheme, "https") == 0 ? 443U : 80U))
+		snprintf(b, n, "%s://%.250s", g_page.scheme, g_page.host);
+	else
+		snprintf(b, n, "%s://%.240s:%u", g_page.scheme, g_page.host, url_port(&g_page));
+}
+
 /* src's script, from the cache or the network, into g: 0, 1 stopped (again
  * later), -1 it can't be had */
-static int script(const char *src, struct got *g)
+static int script(const char *src, struct got *g, int module)
 {
 	static struct cache_meta m;
 	static struct url u;
 	static char url[URL_MAX], final[URL_MAX];
+	static char origin[300];
 	struct fetch_opts o;
-	int no_store;
+	int no_store, own;
 	long now = (long)time(NULL);
 
 	if (url_resolve(&g_base, src, &u) < 0 || url_format(&u, url, sizeof url, 0) < 0
@@ -203,9 +213,23 @@ static int script(const char *src, struct got *g)
 	}
 	memset(&o, 0, sizeof o);
 	o.referer = g_url;
-	if (get(url, "GET", &o, g, final) < 0)
+	/* (a module of another site only if that site lets this one have it) */
+	own = !module || g_local || same_origin(&u, &g_page);
+	if (!own) {
+		char line[320];
+
+		make_origin(origin, sizeof origin);
+		snprintf(line, sizeof line, "Origin: %s\r\n", origin);
+		o.extra = line;
+		o.no_cookies = 1;
+		if (get(url, "GET", &o, g, final) < 0)
+			return g->stopped ? 1 : -1;
+		if (strcmp(g->allow, "*") && strcmp(g->allow, origin))
+			return -1;
+	} else if (get(url, "GET", &o, g, final) < 0)
 		return g->stopped ? 1 : -1;
-	if (g->status != 200)
+	if (g->status != 200 || (module && strncmp(url, "file:", 5) != 0
+		&& strstr(g->type, "javascript") == NULL && strstr(g->type, "ecmascript") == NULL))
 		return -1;
 	if (strncmp(url, "file:", 5) != 0) {
 		memset(&m, 0, sizeof m);
@@ -336,11 +360,7 @@ static int request(void)
 		special = their_headers(r.headers, extra, sizeof extra - 400, type, sizeof type);
 		if (own || (!special && (strcmp(r.method, "GET") == 0 || strcmp(r.method, "POST") == 0
 			|| strcmp(r.method, "HEAD") == 0))) {
-			if (url_port(&g_page) == (strcmp(g_page.scheme, "https") == 0 ? 443U : 80U))
-				snprintf(origin, sizeof origin, "%s://%.250s", g_page.scheme, g_page.host);
-			else
-				snprintf(origin, sizeof origin, "%s://%.240s:%u", g_page.scheme,
-					g_page.host, url_port(&g_page));
+			make_origin(origin, sizeof origin);
 			if (!own || (strcmp(r.method, "GET") && strcmp(r.method, "HEAD")))
 				snprintf(extra + strlen(extra), 400, "Origin: %s\r\n", origin);
 			o.body = r.body;
@@ -494,7 +514,7 @@ int pagejs_step(int pictures, int (*poll)(void *ctx, int shown), void *ctx)
 			g.poll = poll;
 			g.ctx = ctx;
 			if (g_bytes < 10 * g.max)
-				r = script(g_src, &g);
+				r = script(g_src, &g, 0);
 			else
 				r = -1;
 			if (r > 0) {
@@ -514,6 +534,39 @@ int pagejs_step(int pictures, int (*poll)(void *ctx, int shown), void *ctx)
 		drop(&g);
 		g_next = 0;
 		g_done++;
+		g_timed = 0;
+		return PJS_RAN;
+	}
+	if ((src = js_page_wants(g_p)) != NULL) {
+		/* a file a module needs */
+		static char url[URL_MAX];
+		struct got g;
+		int r;
+
+		snprintf(url, sizeof url, "%s", src);
+		memset(&g, 0, sizeof g);
+		g.max = (size_t)pagejs_max_kb * 1024;
+		g.poll = poll;
+		g.ctx = ctx;
+		r = g_bytes < 10 * g.max ? script(url, &g, 1) : -1;
+		if (r > 0) {
+			drop(&g);
+			return PJS_STOPPED;
+		}
+		if (r < 0 && g_host.log) {
+			static char line[600];
+
+			snprintf(line, sizeof line, "%.500s: %s", url, g.bad
+				? "too large a module" : "no such module");
+			g_host.log(g_host.ctx, line);
+		}
+		g_bytes += g.n;
+		js_page_module(g_p, url, r == 0 ? g.b : NULL, g.n);
+		drop(&g);
+		g_done++;
+		return PJS_RAN;
+	}
+	if (js_page_modules(g_p)) {
 		g_timed = 0;
 		return PJS_RAN;
 	}
@@ -549,7 +602,7 @@ long pagejs_wait(void)
 
 	if (g_p == NULL || g_state == ST_OFF)
 		return -1;
-	if (g_next || g_nr || g_state == ST_SCRIPTS || g_timed == 0)
+	if (g_next || g_nr || g_state == ST_SCRIPTS || g_timed == 0 || js_page_busy(g_p))
 		return 0;
 	if (g_timed < 0)
 		return -1;
@@ -588,8 +641,10 @@ int pagejs_running(void)
 
 void pagejs_count(int *total, int *done)
 {
-	*total = g_total > g_done ? g_total : g_done;
 	*done = g_done;
+	*total = g_done + (g_p ? js_page_waiting(g_p) : 0);
+	if (*total < g_total)
+		*total = g_total;
 }
 
 void pagejs_cancel(void)

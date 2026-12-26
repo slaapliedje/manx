@@ -114,6 +114,32 @@ static void sync(void)
 	}
 }
 
+/* what modules need, from the page's folder (http://test.example/dir/) */
+static int modules(const char *name)
+{
+	const char *u;
+	int any = 0;
+
+	for (;;) {
+		while ((u = js_page_wants(pg)) != NULL) {
+			char f[400], url[400];
+			size_t n = 0;
+			char *t;
+
+			snprintf(url, sizeof url, "%s", u);
+			snprintf(f, sizeof f, "%.*s/%s", (int)(strrchr(name, '/') - name), name,
+				strrchr(url, '/') + 1);
+			t = (char *)os_read_file(f, &n);
+			js_page_module(pg, url, t, n);
+			xfree(t);
+		}
+		if (!js_page_modules(pg))
+			return any;
+		any = 1;
+		sync();
+	}
+}
+
 static int one(const char *name)
 {
 	static const struct js_host h = { NULL, h_log, h_go, h_submit, h_title, h_ask, h_cookies, h_cookie,
@@ -136,6 +162,7 @@ static int one(const char *name)
 	asked = 0;
 	doc_init(&d, 8UL << 20);
 	d.scripts = 1;
+	d.img_w = 800;
 	html_load_begin(&l, &d, "utf-8", 0);
 	html_load_feed(&l, (unsigned char *)s, n);
 	html_load_end(&l);
@@ -144,19 +171,21 @@ static int one(const char *name)
 	snprintf(url, sizeof url, "http://test.example/dir/page.html?q=1#top");
 	if ((pg = js_page_open(&d, url, &h)) == NULL)
 		return 1;
-	while ((k = js_page_next(pg, &src)) != 0) {
-		char f[400];
-		char *t = NULL;
+	do {
+		while ((k = js_page_next(pg, &src)) != 0) {
+			char f[400];
+			char *t = NULL;
 
-		n = 0;
-		if (src) {
-			snprintf(f, sizeof f, "%.*s/%s", (int)(strrchr(name, '/') - name), name, src);
-			t = (char *)os_read_file(f, &n);
+			n = 0;
+			if (src) {
+				snprintf(f, sizeof f, "%.*s/%s", (int)(strrchr(name, '/') - name), name, src);
+				t = (char *)os_read_file(f, &n);
+			}
+			js_page_run(pg, k, t, n);
+			xfree(t);
+			sync();
 		}
-		js_page_run(pg, k, t, n);
-		xfree(t);
-		sync();
-	}
+	} while (modules(name));
 	js_page_ready(pg);
 	sync();
 	js_page_loaded(pg);
@@ -175,6 +204,7 @@ static int one(const char *name)
 			;
 		memmove(q, q + i, sizeof *q * (size_t)(asked - i));
 		asked -= i;
+		modules(name);
 		ms = js_page_timers(pg);
 		sync();
 		if (ms < 0 && !asked)

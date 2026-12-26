@@ -9,11 +9,27 @@
 #include "css.h"
 #include "load.h"
 #include "engine.h"
+#include "url.h"
 #include "page.h"
 
 extern const char js_dom_text[];	/* js/dom.js (made by the Makefile) */
 
 #define STACK		(400UL * 1024)
+
+/* a module's file: by its full URL */
+struct mod {
+	char *url, *text;
+	size_t n;
+	enum { M_WANT, M_HAVE, M_USED, M_FAILED } st;
+};
+/* a module to run: a script's (its text, or its url), or what import() asks */
+struct task {
+	nodeid script;			/* 0: an import() */
+	char *base, *name, *text;
+	size_t n;
+	JSValue token;
+	int tries;
+};
 
 struct js_page {
 	JSContext *c;
@@ -26,6 +42,15 @@ struct js_page {
 	nodeid ran_to;			/* scripts up to here have been seen */
 	unsigned char *done;		/* a bit for each node: seen */
 	unsigned long done_n;
+	char *url;
+	struct url base;
+	struct mod *mods;
+	int nmods, mods_cap;
+	struct task *tasks;
+	int ntasks, tasks_cap;
+	int svgs;			/* some <svg> has NF_REDRAW */
+	int missed;			/* a module's file wasn't there yet */
+	JSValue imap, prefix;		/* an import map's: all, its names with a / last */
 };
 
 #define PAGE(c)	((struct js_page *)JS_GetContextOpaque(c))
@@ -52,8 +77,32 @@ static void touched(struct js_page *p, nodeid id, int what)
 	return JS_NewInt32(c, i ? PAGE(c)->d->nodes[i].field : 0); }
 LINK(m_type, type)
 LINK(m_parent, parent)
-LINK(m_first, first)
-LINK(m_last, last)
+
+/* An <svg> is a picture to the rest of Manx, its text in ATTR_SRC (tree_svg). A
+ * script that looks into it gets its insides as nodes, made then; one that
+ * changes them, or makes an <svg> of its own, has the picture made from them. */
+static void svg_open(struct js_page *p, nodeid id);
+
+#define LINK2(fn, field) F(fn) { nodeid i = arg_id(c, a[0]); \
+	if (i && PAGE(c)->d->nodes[i].tag == TAG_SVG) svg_open(PAGE(c), i); \
+	return JS_NewInt32(c, i ? PAGE(c)->d->nodes[i].field : 0); }
+LINK2(m_first, first)
+LINK2(m_last, last)
+
+/* node id, or something in it, was changed: is that in an <svg>? */
+static void svg_touched(struct js_page *p, nodeid id)
+{
+	nodeid top = 0;
+
+	for (; id; id = p->d->nodes[id].parent)
+		if (p->d->nodes[id].tag == TAG_SVG && p->d->nodes[id].type == NODE_ELEM)
+			top = id;
+	if (top) {
+		p->d->nodes[top].flags |= NF_REDRAW;
+		p->svgs = 1;
+	}
+}
+
 LINK(m_next, next)
 
 F(m_prev)
@@ -135,6 +184,9 @@ static void read_style(struct js_page *p, nodeid id)
 	if (d->nodes[id].type != NODE_ELEM || d->nodes[id].tag != TAG_STYLE || !html_stylesheets
 		|| (d->sheet == NULL && (d->sheet = css_new()) == NULL))
 		return;
+	for (k = id; k; k = d->nodes[k].parent)
+		if (d->nodes[k].flags & NF_SHADOW)
+			return;
 	css_whole(d->sheet);
 	css_begin(d->sheet, doc_attr(d, id, ATTR_MEDIA), (nodeid)(DOC_MAX_NODES - 1));
 	for (k = d->nodes[id].first; k; k = d->nodes[k].next)
@@ -151,6 +203,11 @@ static void arrived(struct js_page *p, nodeid id)
 	if (d->nodes[id].type == NODE_ELEM) {
 		if (css_news(d->sheet, doc_attr(d, id, ATTR_ID), doc_attr(d, id, ATTR_CLASS)))
 			p->changed |= JS_CLASS;
+		if (d->nodes[id].tag == TAG_SVG) {
+			if (d->nodes[id].first || !doc_attr(d, id, ATTR_SRC))
+				svg_touched(p, id);
+			return;
+		}
 		read_style(p, id);
 	}
 	for (k = d->nodes[id].first; k; k = d->nodes[k].next)
@@ -167,6 +224,7 @@ F(m_insert)
 	touched(p, i, JS_TEXT | JS_NODES);
 	if (doc_insert(p->d, par, i, before) < 0)
 		return JS_FALSE;
+	svg_touched(p, par);
 	if (doc_connected(p->d, i)) {
 		p->changed |= JS_TEXT | JS_NODES;
 		arrived(p, i);
@@ -183,9 +241,19 @@ F(m_remove)
 
 	if (i > 1 && p->d->nodes[i].parent) {
 		touched(p, i, JS_TEXT | JS_NODES);
+		svg_touched(p, p->d->nodes[i].parent);
 		doc_unlink(p->d, i);
 		p->d->nodes[i].parent = 0;
 	}
+	return JS_UNDEFINED;
+}
+
+F(m_shadow)
+{
+	nodeid i = arg_id(c, a[0]);
+
+	if (i)
+		PAGE(c)->d->nodes[i].flags |= NF_SHADOW;
 	return JS_UNDEFINED;
 }
 
@@ -225,6 +293,9 @@ F(m_set)
 	if (i && doc_set(p->d, i, s, v) == 0 && doc_connected(p->d, i)) {
 		int tag = p->d->nodes[i].tag;
 
+		if (tag != TAG_SVG || strcmp(s, "viewbox") == 0 || strcmp(s, "fill") == 0
+			|| strcmp(s, "stroke") == 0)
+			svg_touched(p, i);
 		/* (a script's marks of its own, data-this and that, show only by
 		 * style sheets: so they do count) */
 		p->changed |= JS_TEXT;
@@ -292,6 +363,9 @@ F(m_find)
 	int tag = how && *how == 't' ? tag_lookup(s ? s : "") : 0, hit;
 	JSValue r = JS_NewArray(c);
 	uint32_t m = 0;
+
+	if (PAGE(c)->d->nodes[arg_id(c, a[0])].tag == TAG_SVG)
+		svg_open(PAGE(c), arg_id(c, a[0]));
 
 	for (k = root ? d->nodes[root].first : 0; k && how; ) {
 		const struct node *nd = &d->nodes[k];
@@ -416,12 +490,24 @@ static void write_html(const struct doc *d, nodeid id, struct out *o, int inside
 	}
 }
 
+static void svg_open_all(struct js_page *p, nodeid id)
+{
+	nodeid k;
+
+	if (p->d->nodes[id].type == NODE_ELEM && p->d->nodes[id].tag == TAG_SVG)
+		svg_open(p, id);
+	for (k = p->d->nodes[id].first; k; k = p->d->nodes[k].next)
+		svg_open_all(p, k);
+}
+
 F(m_html)
 {
 	struct out o = { NULL, 0, 0, 0 };
 	nodeid i = arg_id(c, a[0]);
 	JSValue r;
 
+	if (i)
+		svg_open_all(PAGE(c), i);
 	if (i)
 		write_html(PAGE(c)->d, i, &o, n > 1 && JS_ToBool(c, a[1]));
 	r = JS_NewStringLen(c, o.b ? o.b : "", o.n);
@@ -514,6 +600,7 @@ F(m_parse)
 			if (copy(p->d, i, &t, k, 1) == 0)
 				break;
 		doc_free(&t);
+		svg_touched(p, i);
 		if (doc_connected(p->d, i)) {
 			p->changed |= JS_TEXT | JS_NODES;
 			arrived(p, i);
@@ -526,6 +613,155 @@ F(m_parse)
 }
 
 /* --- the browser ------------------------------------------------------------------------ */
+
+static void svg_open(struct js_page *p, nodeid id)
+{
+	struct doc *d = p->d, t;
+	const char *s = doc_attr(d, id, ATTR_SRC), *e, *q;
+	struct out o = { NULL, 0, 0, 0 };
+	struct html_load *l;
+	nodeid from, k;
+
+	if (d->nodes[id].flags & NF_OPENED)
+		return;
+	d->nodes[id].flags |= NF_OPENED;
+	if (d->nodes[id].first || s == NULL || strncmp(s, "data:image/svg+xml,", 19) != 0
+		|| (s = strchr(s, '>')) == NULL)
+		return;
+	/* <x/> as <x></x>: to HTML, which knows none of its names, it is open */
+	put(&o, "<body>", 6);
+	for (s++; *s; s = e) {
+		if (*s != '<') {
+			e = s + strcspn(s, "<%");
+			if (e > s)
+				put(&o, s, (size_t)(e - s));
+			if (*e == '%') {	/* (%25) */
+				put(&o, "%", 1);
+				e += strncmp(e, "%25", 3) == 0 ? 3 : 1;
+			}
+			continue;
+		}
+		for (e = s + 1; *e && *e != '>'; e++)
+			if (*e == '"' || *e == '\'') {
+				if ((q = strchr(e + 1, *e)) == NULL)
+					break;
+				e = q;
+			}
+		if (*e != '>')
+			break;
+		e++;
+		if (e[-2] == '/') {
+			put(&o, s, (size_t)(e - 2 - s));
+			put(&o, "></", 3);
+			put(&o, s + 1, strcspn(s + 1, " \t\r\n/>"));
+			put(&o, ">", 1);
+		} else if (strncmp(s, "</svg", 5) != 0 || strstr(e, "</svg"))
+			put(&o, s, (size_t)(e - s));
+	}
+	l = xmalloc(sizeof *l);
+	if (l && o.b && !o.bad && doc_init(&t, d->byte_cap) == 0) {
+		t.scripts = DOC_PIECE;
+		html_load_begin(l, &t, "utf-8", 0);
+		html_load_feed(l, (const unsigned char *)o.b, o.n);
+		html_load_end(l);
+		from = first_tag(&t, 1, TAG_BODY);
+		for (k = from ? t.nodes[from].first : 0; k; k = t.nodes[k].next)
+			if (copy(d, id, &t, k, 1) == 0)
+				break;
+		doc_free(&t);
+	}
+	xfree(l);
+	xfree(o.b);
+}
+
+/* SVG's names have capitals, which HTML forgets */
+static const char *svg_case(const char *n)
+{
+	static const char *const w[] = { "viewBox", "linearGradient", "radialGradient", "clipPath",
+		"gradientUnits", "gradientTransform", "preserveAspectRatio", "clipPathUnits",
+		"patternUnits", "patternTransform", "maskUnits", "textPath", "foreignObject",
+		"spreadMethod", NULL };
+	int i, k;
+
+	for (i = 0; w[i]; i++) {
+		for (k = 0; n[k] && (w[i][k] | 32) == n[k]; k++)
+			;
+		if (n[k] == '\0' && w[i][k] == '\0')
+			return w[i];
+	}
+	return n;
+}
+
+static void put_svg(const struct doc *d, nodeid id, struct out *o)
+{
+	const char *name;
+	char names[2048], *s;
+	nodeid k;
+
+	if (d->nodes[id].type == NODE_TEXT) {
+		put_esc(o, doc_text(d, id), 0);
+		return;
+	}
+	if (d->nodes[id].type != NODE_ELEM)
+		return;
+	name = svg_case(doc_name(d, id));
+	put(o, "<", 1);
+	put(o, name, strlen(name));
+	doc_names(d, id, names, sizeof names);
+	for (s = names; *s; s += strlen(s) + 1) {
+		const char *v = doc_get(d, id, s), *n = svg_case(s);
+
+		put(o, " ", 1);
+		put(o, n, strlen(n));
+		put(o, "=\"", 2);
+		put_esc(o, v ? v : "", 1);
+		put(o, "\"", 1);
+	}
+	put(o, ">", 1);
+	for (k = d->nodes[id].first; k; k = d->nodes[k].next)
+		put_svg(d, k, o);
+	put(o, "</", 2);
+	put(o, name, strlen(name));
+	put(o, ">", 1);
+}
+
+/* the pictures of the <svg>s that were changed */
+static void svg_pictures(struct js_page *p)
+{
+	struct doc *d = p->d;
+	unsigned long i;
+
+	p->svgs = 0;
+	for (i = 2; i < d->nnodes; i++) {
+		struct out o = { NULL, 0, 0, 0 }, u = { NULL, 0, 0, 0 };
+		const char *s, *e, *was;
+
+		if (!(d->nodes[i].flags & NF_REDRAW) || !doc_connected(d, (nodeid)i))
+			continue;		/* (not in the page: when it is) */
+		svg_open(p, (nodeid)i);
+		d->nodes[i].flags &= (unsigned short)~NF_REDRAW;
+		d->nodes[i].flags |= NF_OPENED;
+		put_svg(d, (nodeid)i, &o);
+		put(&o, "", 1);
+		put(&u, "data:image/svg+xml,", 19);
+		for (s = o.b; s && *s; s = e) {
+			e = s + strcspn(s, "%");
+			put(&u, s, (size_t)(e - s));
+			if (*e) {
+				put(&u, "%25", 3);
+				e++;
+			}
+		}
+		put(&u, "", 1);
+		was = doc_attr(d, (nodeid)i, ATTR_SRC);
+		if (o.b && u.b && !o.bad && !u.bad && (was == NULL || strcmp(was, u.b) != 0)) {
+			doc_set(d, (nodeid)i, "src", u.b);
+			p->changed |= JS_TEXT | JS_NODES;
+		}
+		xfree(o.b);
+		xfree(u.b);
+	}
+}
 
 F(m_log)
 {
@@ -810,6 +1046,490 @@ static JSValue call(struct js_page *p, const char *name, int k, JSValue *v)
 	return r;
 }
 
+/* --- modules ------------------------------------------------------------------------
+ * The engine wants a module's file the moment it is asked for, and getting it takes
+ * a while. So a file is looked through for what it imports as soon as it is there,
+ * and nothing is run before all of that is, too. What the search didn't see is
+ * found when the engine asks: that try is given up, and made again later. */
+
+#define MODS_MAX	2000
+#define TRIES		60
+
+/* <base href>, or the page */
+static void find_base(struct js_page *p)
+{
+	unsigned long i;
+	struct url page;
+	const char *h;
+
+	if (url_parse(p->url, &page) != URL_OK)
+		memset(&page, 0, sizeof page);
+	p->base = page;
+	for (i = 2; i < p->d->nnodes; i++)
+		if (p->d->nodes[i].type == NODE_ELEM && p->d->nodes[i].tag == TAG_BASE
+			&& (h = doc_attr(p->d, (nodeid)i, ATTR_HREF)) != NULL) {
+			if (url_resolve(&page, h, &p->base) < 0)
+				p->base = page;
+			return;
+		}
+}
+
+/* is it a URL's beginning (or a bare name, which only an import map knows)? */
+static int url_like(const char *s)
+{
+	return *s == '/' || strncmp(s, "./", 2) == 0 || strncmp(s, "../", 3) == 0
+		|| strncmp(s, "https:", 6) == 0 || strncmp(s, "http:", 5) == 0
+		|| strncmp(s, "file:", 5) == 0;
+}
+
+static int full(const struct url *base, const char *s, char *out)
+{
+	static struct url u;
+
+	return url_like(s) && url_resolve(base, s, &u) >= 0
+		&& url_format(&u, out, URL_MAX, 0) >= 0;
+}
+
+/* what spec means in the module at base: its URL to out (URL_MAX), 0; -1 */
+static int resolve(struct js_page *p, const char *base, const char *spec, char *out)
+{
+	static struct url b;
+	JSContext *c = p->c;
+	JSValue v;
+	const char *s;
+	int is = 0, ok = 0;
+
+	if (strlen(spec) >= URL_MAX)
+		return -1;
+	if (base == NULL || !url_like(base) || url_parse(base, &b) != URL_OK)
+		b = p->base;		/* (an inline script's) */
+	if (full(&b, spec, out) == 0) {
+		if (url_like(spec))
+			return -1;
+		snprintf(out, URL_MAX, "%s", spec);
+	} else
+		is = 1;
+	if (JS_IsUndefined(p->imap))
+		return is ? 0 : -1;
+	v = JS_GetPropertyStr(c, p->imap, out);
+	if (JS_IsString(v) && (s = JS_ToCString(c, v)) != NULL) {
+		snprintf(out, URL_MAX, "%s", s);
+		JS_FreeCString(c, s);
+		ok = 1;
+	} else {
+		int64_t n = 0, i;
+		size_t best = 0;
+		static char to[URL_MAX];
+
+		JS_GetLength(c, p->prefix, &n);
+		for (i = 0; i < n; i++) {
+			JSValue k = JS_GetPropertyInt64(c, p->prefix, i);
+
+			if ((s = JS_ToCString(c, k)) != NULL) {
+				size_t l = strlen(s);
+
+				if (l > best && strncmp(out, s, l) == 0) {
+					JSValue t = JS_GetPropertyStr(c, p->imap, s);
+					const char *ts = JS_ToCString(c, t);
+
+					if (ts) {
+						snprintf(to, sizeof to, "%s%s", ts, out + l);
+						best = l;
+					}
+					JS_FreeCString(c, ts);
+					JS_FreeValue(c, t);
+				}
+				JS_FreeCString(c, s);
+			}
+			JS_FreeValue(c, k);
+		}
+		if (best) {
+			strcpy(out, to);
+			ok = 1;
+		}
+	}
+	JS_FreeValue(c, v);
+	return ok || is ? 0 : -1;
+}
+
+/* <script type=importmap>: names and what they stand for, both made full URLs */
+static void import_map(struct js_page *p, nodeid id)
+{
+	static char k1[URL_MAX], v1[URL_MAX];
+	JSContext *c = p->c;
+	struct out o = { NULL, 0, 0, 0 };
+	JSPropertyEnum *e = NULL;
+	uint32_t n = 0, i;
+	unsigned was = begin(p);
+	JSValue j, m;
+	int64_t np = 0;
+
+	write_html(p->d, id, &o, 1);
+	put(&o, "", 1);
+	j = o.b ? JS_ParseJSON(c, o.b, o.n - 1, "<import map>") : JS_UNDEFINED;
+	xfree(o.b);
+	if (JS_IsException(j))
+		complain(p);
+	if (JS_IsObject(j)) {
+		if (JS_IsUndefined(p->imap)) {
+			p->imap = JS_NewObjectProto(c, JS_NULL);
+			p->prefix = JS_NewArray(c);
+		}
+		JS_GetLength(c, p->prefix, &np);
+		m = JS_GetPropertyStr(c, j, "imports");
+		if (JS_IsObject(m) && JS_GetOwnPropertyNames(c, &e, &n, m,
+			JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+			for (i = 0; i < n; i++) {
+				const char *k = JS_AtomToCString(c, e[i].atom);
+				JSValue v = JS_GetProperty(c, m, e[i].atom);
+				const char *s = JS_IsString(v) ? JS_ToCString(c, v) : NULL;
+
+				if (k && s && strlen(k) < URL_MAX && full(&p->base, s, v1)) {
+					if (!full(&p->base, k, k1))
+						strcpy(k1, k);
+					JS_SetPropertyStr(c, p->imap, k1, JS_NewString(c, v1));
+					if (*k1 && k1[strlen(k1) - 1] == '/')
+						JS_SetPropertyInt64(c, p->prefix, np++, JS_NewString(c, k1));
+				}
+				JS_FreeCString(c, k);
+				JS_FreeCString(c, s);
+				JS_FreeValue(c, v);
+			}
+			JS_FreePropertyEnum(c, e, n);
+		}
+		JS_FreeValue(c, m);
+	}
+	JS_FreeValue(c, j);
+	end(p, was);
+}
+
+static struct mod *mod_find(struct js_page *p, const char *url)
+{
+	int i;
+
+	for (i = 0; i < p->nmods; i++)
+		if (strcmp(p->mods[i].url, url) == 0)
+			return &p->mods[i];
+	return NULL;
+}
+
+/* url is needed: wanted, if it isn't known */
+static struct mod *mod_want(struct js_page *p, const char *url)
+{
+	struct mod *m = mod_find(p, url);
+
+	if (m) {
+		if (m->st == M_USED && m->text == NULL)
+			m->st = M_WANT;		/* (asked for again) */
+		return m;
+	}
+	if (p->nmods == MODS_MAX)
+		return NULL;
+	if (p->nmods == p->mods_cap) {
+		int cap = p->mods_cap ? 2 * p->mods_cap : 32;
+		struct mod *q = xrealloc(p->mods, (size_t)cap * sizeof *q);
+
+		if (q == NULL)
+			return NULL;
+		p->mods = q;
+		p->mods_cap = cap;
+	}
+	m = &p->mods[p->nmods];
+	memset(m, 0, sizeof *m);
+	if ((m->url = xstrdup(url)) == NULL)
+		return NULL;
+	m->st = M_WANT;
+	p->nmods++;
+	return m;
+}
+
+static int word(char ch)
+{
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		|| ch == '_' || ch == '$' || ch == '.' || (unsigned char)ch >= 128;
+}
+
+/* What text (NUL past its end) imports, wanted: each from "x" and import "x". One
+ * in a string or a comment too many does no harm. */
+static void look(struct js_page *p, const char *base, const char *text)
+{
+	static char spec[URL_MAX], url[URL_MAX];
+	static const char *const w[2] = { "from", "import" };
+	const char *s, *e;
+	int i;
+
+	for (i = 0; i < 2; i++)
+		for (s = text; (s = strstr(s, w[i])) != NULL; ) {
+			const char *at = s;
+			char q;
+
+			s += strlen(w[i]);
+			if (at > text && word(at[-1]))
+				continue;
+			while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')
+				s++;
+			if ((q = *s) != '"' && q != '\'')
+				continue;
+			for (e = s + 1; *e && *e != q && *e != '\n' && e - s < URL_MAX; e++)
+				;
+			if (*e != q || e == s + 1)
+				continue;
+			memcpy(spec, s + 1, (size_t)(e - s - 1));
+			spec[e - s - 1] = '\0';
+			s = e + 1;
+			if (resolve(p, base, spec, url) == 0)
+				mod_want(p, url);
+		}
+}
+
+static char *m_normalize(JSContext *c, const char *base, const char *name, void *o)
+{
+	static char url[URL_MAX];
+
+	if (resolve(o, base, name, url) < 0) {
+		JS_ThrowTypeError(c, "no module is known as \"%.200s\"", name);
+		return NULL;
+	}
+	return js_strdup(c, url);
+}
+
+static JSModuleDef *m_load(JSContext *c, const char *name, void *o)
+{
+	struct js_page *p = o;
+	struct mod *m = mod_want(p, name);
+	JSModuleDef *def;
+	JSValue f, meta;
+
+	if (m == NULL || m->st == M_FAILED || m->st == M_WANT) {
+		if (m && m->st == M_WANT)
+			p->missed = 1;
+		JS_ThrowTypeError(c, "the module %.300s can't be had", name);
+		return NULL;
+	}
+	f = JS_Eval(c, m->text, m->n, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	if (JS_IsException(f))
+		return NULL;
+	def = JS_VALUE_GET_PTR(f);
+	JS_FreeValue(c, f);		/* (the engine's list has it) */
+	meta = JS_GetImportMeta(c, def);
+	if (JS_IsObject(meta))
+		JS_SetPropertyStr(c, meta, "url", JS_NewString(c, name));
+	JS_FreeValue(c, meta);
+	return def;
+}
+
+static struct task *task_new(struct js_page *p)
+{
+	struct task *t;
+
+	if (p->ntasks == p->tasks_cap) {
+		int cap = p->tasks_cap ? 2 * p->tasks_cap : 16;
+
+		if ((t = xrealloc(p->tasks, (size_t)cap * sizeof *t)) == NULL)
+			return NULL;
+		p->tasks = t;
+		p->tasks_cap = cap;
+	}
+	t = &p->tasks[p->ntasks++];
+	memset(t, 0, sizeof *t);
+	t->token = JS_UNDEFINED;
+	return t;
+}
+
+static void task_free(struct task *t)
+{
+	xfree(t->base);
+	xfree(t->name);
+	xfree(t->text);
+}
+
+/* import(name) in the script at base */
+static void m_import(JSContext *c, const char *base, const char *name, JSValue token,
+	JSValueConst attrs, void *o)
+{
+	static char url[URL_MAX];
+	struct js_page *p = o;
+	struct task *t;
+
+	if (resolve(p, base, name, url) < 0)
+		JS_ThrowTypeError(c, "no module is known as \"%.200s\"", name);
+	else if ((t = task_new(p)) == NULL)
+		JS_ThrowTypeError(c, "no memory");
+	else {
+		t->base = xstrdup(base);
+		t->name = xstrdup(url);
+		t->token = token;
+		mod_want(p, url);
+		return;
+	}
+	JS_FinishDynamicImport(c, token, JS_EXCEPTION, JS_GetException(c));
+}
+
+/* <script type=module>: it waits for its files */
+static void module_script(struct js_page *p, nodeid id)
+{
+	static char url[URL_MAX];
+	const char *src = doc_attr(p->d, id, ATTR_SRC);
+	struct task *t = task_new(p);
+
+	if (t == NULL)
+		return;
+	t->script = id;
+	if (src && *src) {
+		static struct url u;
+
+		if (url_resolve(&p->base, src, &u) < 0 || url_format(&u, url, sizeof url, 0) < 0)
+			snprintf(url, sizeof url, "%.1000s", src);
+		t->name = xstrdup(url);
+		mod_want(p, url);
+	} else {
+		struct out o = { NULL, 0, 0, 0 };
+
+		write_html(p->d, id, &o, 1);
+		put(&o, "", 1);
+		t->text = o.b;
+		t->n = o.n ? o.n - 1 : 0;
+		if (o.b)
+			look(p, NULL, o.b);
+	}
+}
+
+const char *js_page_wants(const struct js_page *p)
+{
+	int i;
+
+	for (i = 0; i < p->nmods; i++)
+		if (p->mods[i].st == M_WANT)
+			return p->mods[i].url;
+	return NULL;
+}
+
+int js_page_busy(const struct js_page *p)
+{
+	return p->ntasks > 0 || js_page_wants(p) != NULL;
+}
+
+int js_page_waiting(const struct js_page *p)
+{
+	int i, n = 0;
+
+	for (i = 0; i < p->nmods; i++)
+		n += p->mods[i].st == M_WANT;
+	return n;
+}
+
+void js_page_module(struct js_page *p, const char *url, const char *text, size_t n)
+{
+	struct mod *m = mod_find(p, url);
+	unsigned was;
+
+	if (m == NULL)
+		return;
+	xfree(m->text);
+	m->text = text ? xmalloc(n + 1) : NULL;
+	if (m->text == NULL) {
+		m->st = M_FAILED;
+		return;
+	}
+	memcpy(m->text, text, n);
+	m->text[n] = '\0';
+	m->n = n;
+	m->st = M_HAVE;
+	was = begin(p);
+	{
+		/* (the table may move: not m from here) */
+		char *t = m->text, *u = m->url;
+
+		look(p, u, t);
+	}
+	end(p, was);
+}
+
+/* run task t: 0 a file is missing after all */
+static int task_run(struct js_page *p, struct task *t)
+{
+	JSContext *c = p->c;
+	JSValue r, v[3];
+
+	p->missed = 0;
+	if (t->script && t->text) {
+		char name[80];
+
+		snprintf(name, sizeof name, "<script %u>", (unsigned)t->script);
+		r = JS_Eval(c, t->text, t->n, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+		if (!JS_IsException(r)) {
+			JSValue meta = JS_GetImportMeta(c, JS_VALUE_GET_PTR(r));
+
+			if (JS_IsObject(meta))
+				JS_SetPropertyStr(c, meta, "url", JS_NewString(c, p->url));
+			JS_FreeValue(c, meta);
+			if (JS_ResolveModule(c, r) < 0) {
+				JS_FreeValue(c, r);
+				r = JS_EXCEPTION;
+			} else
+				r = JS_EvalFunction(c, r);
+		}
+	} else
+		r = JS_LoadModule(c, NULL, t->name, JS_UNDEFINED);
+	if (p->missed && ++t->tries < TRIES) {
+		if (JS_IsException(r))
+			JS_FreeValue(c, JS_GetException(c));
+		JS_FreeValue(c, r);
+		return 0;
+	}
+	if (!t->script) {
+		JS_FinishDynamicImport(c, t->token, r, JS_IsException(r) ? JS_GetException(c)
+			: JS_UNDEFINED);
+		return 1;
+	}
+	v[0] = JS_NewInt32(c, t->script);
+	if (JS_IsException(r)) {
+		v[1] = JS_UNDEFINED;
+		v[2] = JS_GetException(c);
+	} else {
+		v[1] = r;
+		v[2] = JS_UNDEFINED;
+	}
+	JS_FreeValue(c, call(p, "module", 3, v));
+	return 1;
+}
+
+int js_page_modules(struct js_page *p)
+{
+	struct task t;
+	unsigned was;
+	int i;
+
+	if (p->ntasks == 0 || js_page_wants(p))
+		return 0;
+	t = p->tasks[0];
+	memmove(p->tasks, p->tasks + 1, (size_t)--p->ntasks * sizeof t);
+	was = begin(p);
+	if (!task_run(p, &t)) {
+		/* (its place is the first still) */
+		if (task_new(p)) {
+			memmove(p->tasks + 1, p->tasks, (size_t)(p->ntasks - 1) * sizeof t);
+			p->tasks[0] = t;
+			end(p, was);
+			return 1;
+		}
+		if (!t.script)
+			JS_FinishDynamicImport(p->c, t.token, JS_EXCEPTION, JS_UNDEFINED);
+	}
+	task_free(&t);
+	end(p, was);
+	if (p->ntasks == 0)
+		for (i = 0; i < p->nmods; i++)
+			if (p->mods[i].st == M_HAVE) {
+				/* (the engine has what it is; asked for again, it is
+				 * fetched again) */
+				xfree(p->mods[i].text);
+				p->mods[i].text = NULL;
+				p->mods[i].st = M_USED;
+			}
+	return 1;
+}
+
 struct js_page *js_page_open(struct doc *d, const char *url, const struct js_host *h)
 {
 	static const struct {
@@ -828,7 +1548,7 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "title", m_title, 1 }, { "ask", m_ask, 2 }, { "cookie", m_cookie, 0 },
 		{ "field", m_field, 2 }, { "window", m_window, 0 }, { "box", m_box, 1 },
 		{ "scroll", m_scroll, 1 }, { "focus", m_focus, 1 }, { "listen", m_listen, 2 },
-		{ "request", m_request, 5 }, { "random", m_random, 0 },
+		{ "request", m_request, 5 }, { "shadow", m_shadow, 1 }, { "random", m_random, 0 },
 	};
 	struct js_page *p = xmalloc(sizeof *p);
 	JSValue m, f, v[2];
@@ -839,16 +1559,25 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 	memset(p, 0, sizeof *p);
 	p->d = d;
 	p->h = *h;
-	p->in = JS_UNDEFINED;
+	p->in = p->imap = p->prefix = JS_UNDEFINED;
+	p->url = xstrdup(url);
+	if (p->url == NULL) {
+		xfree(p);
+		return NULL;
+	}
+	find_base(p);
 	was = js_enter();
 	p->c = js_open(STACK);
 	js_leave(was);
 	if (p->c == NULL) {
+		xfree(p->url);
 		xfree(p);
 		return NULL;
 	}
 	JS_SetContextOpaque(p->c, p);
 	JS_SetInterruptHandler(JS_GetRuntime(p->c), interrupt, p);
+	JS_SetModuleLoaderFunc(JS_GetRuntime(p->c), m_normalize, m_load, p);
+	JS_SetDynamicImportFunc(JS_GetRuntime(p->c), m_import, p);
 	was = begin(p);
 	m = JS_NewObject(p->c);
 	for (i = 0; i < sizeof fn / sizeof *fn; i++)
@@ -876,12 +1605,25 @@ void js_page_close(struct js_page *p)
 	if (p == NULL)
 		return;
 	JS_FreeValue(p->c, p->in);
+	JS_FreeValue(p->c, p->imap);
+	JS_FreeValue(p->c, p->prefix);
+	while (p->ntasks > 0) {
+		JS_FreeValue(p->c, p->tasks[--p->ntasks].token);
+		task_free(&p->tasks[p->ntasks]);
+	}
 	js_close(p->c);
+	while (p->nmods > 0) {
+		xfree(p->mods[--p->nmods].url);
+		xfree(p->mods[p->nmods].text);
+	}
+	xfree(p->mods);
+	xfree(p->tasks);
+	xfree(p->url);
 	xfree(p->done);
 	xfree(p);
 }
 
-/* a <script>'s type: one that runs */
+/* a <script>'s type: one that runs; 2 a module, 3 an import map */
 static int runs(const struct doc *d, nodeid id)
 {
 	const char *t = doc_attr(d, id, ATTR_TYPE);
@@ -889,10 +1631,16 @@ static int runs(const struct doc *d, nodeid id)
 	size_t i;
 
 	if (t == NULL || *t == '\0')
-		return 1;
+		return doc_get(d, id, "nomodule") == NULL;	/* (for browsers without) */
 	for (i = 0; t[i] && t[i] != ';' && i < sizeof low - 1; i++)
 		low[i] = (char)(t[i] >= 'A' && t[i] <= 'Z' ? t[i] + 32 : t[i]);
 	low[i] = '\0';
+	if (strcmp(low, "module") == 0)
+		return 2;
+	if (strcmp(low, "importmap") == 0)
+		return 3;
+	if (doc_get(d, id, "nomodule"))
+		return 0;
 	return strcmp(low, "text/javascript") == 0 || strcmp(low, "application/javascript") == 0
 		|| strcmp(low, "application/x-javascript") == 0 || strcmp(low, "text/ecmascript") == 0;
 }
@@ -917,7 +1665,10 @@ nodeid js_page_next(struct js_page *p, const char **src)
 		if (d->nodes[k].type == NODE_ELEM && d->nodes[k].tag == TAG_SCRIPT
 			&& !(p->done[k / 8] & 1 << k % 8)) {
 			p->done[k / 8] |= (unsigned char)(1 << k % 8);
-			if (runs(d, k)) {
+			switch (runs(d, k)) {
+			case 2: module_script(p, k); break;
+			case 3: import_map(p, k); break;
+			case 1:
 				*src = doc_attr(d, k, ATTR_SRC);
 				if (*src && !**src)
 					*src = NULL;
@@ -939,7 +1690,9 @@ nodeid js_page_next(struct js_page *p, const char **src)
 void js_page_run(struct js_page *p, nodeid script, const char *text, size_t n)
 {
 	const char *src = doc_attr(p->d, script, ATTR_SRC);
-	char name[200], *own = NULL;
+	static char name[URL_MAX];
+	static struct url u;
+	char *own = NULL;
 	unsigned was;
 	JSValue v[2], r;
 
@@ -951,7 +1704,7 @@ void js_page_run(struct js_page *p, nodeid script, const char *text, size_t n)
 		text = own = o.b;
 		n = o.n ? o.n - 1 : 0;
 		snprintf(name, sizeof name, "<script %u>", (unsigned)script);
-	} else
+	} else if (url_resolve(&p->base, src, &u) < 0 || url_format(&u, name, sizeof name, 0) < 0)
 		snprintf(name, sizeof name, "%.190s", src);
 	was = begin(p);
 	v[0] = JS_NewInt32(p->c, script);
@@ -1038,8 +1791,11 @@ void js_page_answer(struct js_page *p, int id, int status, const char *url,
 
 int js_page_changed(struct js_page *p)
 {
-	int r = p->changed;
+	int r;
 
+	if (p->svgs)
+		svg_pictures(p);
+	r = p->changed;
 	p->changed = 0;
 	return r;
 }
