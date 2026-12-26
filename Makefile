@@ -154,6 +154,19 @@ CFLAGS += -DMANX_SVG -DMANX_BIG
 LDLIBS += -lm
 endif
 
+# JavaScript (QuickJS-ng, third_party/quickjs-ng): so far $(B)/jsrun alone, which
+# runs scripts without a page and measures them. Not on the retro machines.
+ifneq ($(filter host win32 tosx86,$(TARGET)),)
+JS ?= 1
+endif
+QJS := third_party/quickjs-ng
+QJS_OBJ := $(patsubst %,$(B)/$(QJS)/%.o,quickjs libregexp libunicode dtoa)
+QJSFLAGS := -std=gnu11 -O2 $(G) -w -D_GNU_SOURCE
+ifeq ($(TARGET),tosx86)
+# (no threads, as for DJGPP; -O3 for a K6 is 5-10% quicker there)
+QJSFLAGS += -O3 -march=k6 -fomit-frame-pointer -D__DJGPP -include os/tosx86/tosmath.h
+endif
+
 CRYPT68K := third_party/crypt68k
 INC := -Ios -Inet -Itls -Itext -Ihtml -Istyle -Ilayout -Iimage -Ifrontend -Isrc -Imail -I$(BEARSSL)/inc \
 	-I$(CRYPT68K)/include
@@ -206,6 +219,10 @@ ifeq ($(TARGET),tosx86)
 SPIKES :=
 BENCH  :=
 TOOLS  := $(B)/ufetch $(B)/xmanx.app
+endif
+
+ifeq ($(JS),1)
+TOOLS += $(B)/jsrun
 endif
 
 all: $(SPIKES) $(TOOLS) $(BENCH)
@@ -266,6 +283,15 @@ $(B)/mailcli: $(B)/tests/mailcli.o $(MAILLIB)
 # a local port relayed to another machine's: mail tested on the TT against
 # tests/mailserver.py on the development machine
 $(B)/tcprelay: $(B)/tests/tcprelay.o $(OS_OBJ)
+	$(LD) -o $@ $^ $(LDLIBS)
+
+$(B)/$(QJS)/%.o: $(QJS)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(QJSFLAGS) -c $< -o $@
+
+$(B)/js/engine.o $(B)/src/jsrun.o: CFLAGS += -I$(QJS) -Ijs
+
+$(B)/jsrun: $(B)/src/jsrun.o $(B)/js/engine.o $(QJS_OBJ) $(OS_OBJ)
 	$(LD) -o $@ $^ $(LDLIBS)
 
 $(B)/ufetch: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
@@ -342,6 +368,11 @@ build/test/%: tests/%.c $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(MAIL_OBJ) $(TLS_OBJ)
 	@mkdir -p build/test
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ $(LDLIBS)
 
+# (TOS/x86's allocator: 32-bit, where this machine can)
+build/test/test_alloc: tests/test_alloc.c os/tosx86/alloc.c
+	@mkdir -p build/test
+	$(CC) -m32 -O2 -o $@ $< 2> /dev/null || $(CC) -O2 -o $@ $<
+
 build/test/test_snprintf: tests/test_snprintf.c os/sysv4/snprintf.c
 	@mkdir -p build/test
 	cc -std=c99 -Wall -Dvsnprintf=ub_vsnprintf -Dsnprintf=ub_snprintf \
@@ -353,12 +384,13 @@ build/test/test_snprintf: tests/test_snprintf.c os/sysv4/snprintf.c
 # stored/empty streams) when the corpus is there
 INFLATE_PAGES = $(wordlist 1,6,$(wildcard build/corpus/*.html))
 
-test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch
+test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch $(B)/jsrun
 	@for t in $(filter-out build/test/test_inflate build/test/test_image build/test/test_pss,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
 	build/test/test_inflate $$(python3 tests/gen_deflate.py build/test/deflate $(INFLATE_PAGES))
 	@mkdir -p build/test/img
 	python3 tests/gen_images.py build/test/img > build/test/img/manifest
 	build/test/test_image build/test/img
+	$(B)/jsrun tests/engine.js | grep -v '^\[' | tee /dev/stderr | grep -qx 'engine: ok'
 	$(B)/tlsbench 50 kat
 	@if openssl version > /dev/null 2>&1; then sh tests/test_pss.sh build/test/test_pss \
 		&& python3 tests/test_tls13.py $(B)/ufetch; else echo 'no openssl: TLS 1.3 not tested'; fi

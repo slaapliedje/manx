@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "os.h"
+#ifdef MANX_TOS		/* (its C library looks through all that is free) */
+#include "tosx86/alloc.h"
+#define malloc	ta_malloc
+#define realloc	ta_realloc
+#define free	ta_free
+#endif
 
 #define HDR	8
 
@@ -73,4 +79,9 @@ char *xstrdup(const char *s)
 	if (d)
 		memcpy(d, s, n);
 	return d;
+}
+
+size_t mem_size(const void *q)
+{
+	return q ? *(const size_t *)((const unsigned char *)q - HDR) : 0;
 }

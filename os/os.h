@@ -79,5 +79,6 @@ char *xstrdup(const char *s);
 void mem_set_cap(size_t bytes);		/* 0: no cap */
 size_t mem_in_use(void);
 size_t mem_peak(void);
+size_t mem_size(const void *p);		/* how much p was asked for */
 
 #endif /* MANX_OS_H */

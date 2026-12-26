@@ -1,0 +1,3 @@
+QuickJS-ng v0.19.0 (https://github.com/quickjs-ng/quickjs, 1be9d97), MIT: what
+the engine itself is made of, unchanged. Not here: its standard library (files,
+processes), command line, tests.
