@@ -24,27 +24,34 @@
 #include "css.h"
 #include "utf8.h"
 
-#define MAX_RULES	3072		/* rules kept, at most */
-#define MAX_TEXT_RULES	1536		/* ... of them about text only: a big
+/* (MANX_BIG: a machine with memory and speed to spare, where the big sites'
+ * sheets fit) */
+#ifdef MANX_BIG
+#define BIG(small, big)	(big)
+#else
+#define BIG(small, big)	(small)
+#endif
+#define MAX_RULES	BIG(3072, 16384)		/* rules kept, at most */
+#define MAX_TEXT_RULES	BIG(1536, 8192)		/* ... of them about text only: a big
 					 * sheet's colours mustn't crowd out
 					 * what hides content */
-#define MAX_CMPS	9216		/* compound selectors, all rules */
-#define MAX_VARS	768		/* custom properties (a colour each) */
-#define NVSLOT		1024		/* their table (a power of 2) */
+#define MAX_CMPS	BIG(9216, 49152)		/* compound selectors, all rules */
+#define MAX_VARS	BIG(768, 3072)		/* custom properties (a colour each) */
+#define NVSLOT		BIG(1024, 4096)		/* their table (a power of 2) */
 #define PAL_MAX		253		/* distinct colours: index 1..253 */
 #define NPSLOT		512		/* the palette's lookup table */
 #define FG_VAR		254		/* a rule's colour is a custom property's */
 #define FG_DEFAULT	255		/* back to the screen's own colour */
-#define MAX_MEDIA	256		/* distinct @media conditions */
+#define MAX_MEDIA	BIG(256, 1024)		/* distinct @media conditions */
 #define PRELUDE_MAX	1024		/* a longer selector list is dropped */
 #define DECLS_MAX	2048		/* declaration bytes looked at */
 #define MAX_GROUPS	16		/* @media/@supports nesting */
 #define SEL_CMPS	6		/* compounds in one selector */
-#define NBUCKET		1024
+#define NBUCKET		BIG(1024, 4096)
 #define MEDIA_ALTS	4
-#define MAX_BOX_DECLS	1536		/* rules' declarations about boxes */
-#define CPOOL_MAX	131072		/* content: values, and url()s, all rules */
-#define MAX_URLS	32		/* sheets' URLs (url()s are relative to) */
+#define MAX_BOX_DECLS	BIG(1536, 8192)		/* rules' declarations about boxes */
+#define CPOOL_MAX	BIG(131072, 1048576)		/* content: values, and url()s, all rules */
+#define MAX_URLS	BIG(32, 64)		/* sheets' URLs (url()s are relative to) */
 
 struct cmp {
 	unsigned long id;		/* #id's hash; 0: none */

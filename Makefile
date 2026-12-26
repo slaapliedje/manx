@@ -150,7 +150,7 @@ endif
 # SVG pictures (image/svg.c, third_party/nanosvg): floating point, so only
 # where it is quick
 ifneq ($(filter host win32 tosx86,$(TARGET)),)
-CFLAGS += -DMANX_SVG
+CFLAGS += -DMANX_SVG -DMANX_BIG
 LDLIBS += -lm
 endif
 

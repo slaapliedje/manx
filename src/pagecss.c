@@ -17,8 +17,13 @@
 #include "css.h"
 #include "pagecss.h"
 
+#ifdef MANX_BIG
+#define PCSS_MAX_SHEETS	48
+#define PCSS_MAX_FILE	(1024UL * 1024)
+#else
 #define PCSS_MAX_SHEETS	16
 #define PCSS_MAX_FILE	(384UL * 1024)
+#endif
 
 enum { S_NEW, S_DONE };
 
@@ -249,9 +254,8 @@ static void keep(const char *key, const char *final_url, struct fetching *f)
 	m.fresh_until = cache_freshness(f->cc[0] ? f->cc : NULL,
 		f->expires[0] ? f->expires : NULL, f->date[0] ? f->date : NULL, now,
 		&no_store);
-	if (no_store || cache_begin(key) < 0)
+	if (no_store)
 		return;
-	cache_write(f->buf, f->len);
 	snprintf(m.url, sizeof m.url, "%s", key);
 	snprintf(m.location, sizeof m.location, "%s", final_url);
 	snprintf(m.type, sizeof m.type, "%s", f->ctype);
@@ -259,7 +263,7 @@ static void keep(const char *key, const char *final_url, struct fetching *f)
 	snprintf(m.etag, sizeof m.etag, "%s", f->etag);
 	snprintf(m.last_modified, sizeof m.last_modified, "%s", f->lastmod);
 	m.size = (long)f->len;
-	cache_commit(&m);
+	cache_put(&m, f->buf, f->len);
 }
 
 static int hexd(int c)

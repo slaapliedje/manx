@@ -86,6 +86,7 @@ static int g_images = 1;		/* config images: show them (X11) */
 static int g_img_busy;			/* the page's images aren't all in */
 static int g_css_busy;			/* nor its linked style sheets */
 static int g_img_relayout;		/* sizes came in: lay out again */
+static unsigned long g_relay_ms;	/* what laying out took, with style sheets */
 static unsigned long g_img_drawn, g_img_relaid;	/* when last drawn, laid out */
 static unsigned long g_img_flushed;	/* when the status (and an image's new
 					 * rows) last went out */
@@ -4368,6 +4369,8 @@ static int next_key(int timeout)
  * waits for the main loop. What has come of the image is shown now and
  * then.
  */
+#define DRAW_EVERY_MS	300		/* while pictures and style sheets come */
+
 static int img_poll(void *ctx, int shown)
 {
 	unsigned long now;
@@ -4395,11 +4398,12 @@ static int img_poll(void *ctx, int shown)
 		/* the image's rows as they come: a frame once it is in one,
 		 * then only the new rows go out (a frame is the whole page
 		 * again: a slow machine's decoding would be mostly that) */
-		if (!g_img_framed || now - g_img_drawn > 3000) {
+		if ((!g_img_framed && now - g_img_drawn > DRAW_EVERY_MS)
+			|| now - g_img_drawn > 3000) {
 			g_img_drawn = g_img_flushed = now;
 			g_img_framed = 1;
 			draw(0);
-		} else if (now - g_img_flushed > 400) {
+		} else if (g_img_framed && now - g_img_flushed > 400) {
 			g_img_flushed = now;
 			draw_status();
 			scr_flush(0);
@@ -4431,10 +4435,13 @@ static void img_work(void)
 		if (r == PCSS_IDLE)
 			g_css_busy = 0;
 		now = os_msec();
-		if (g_img_relayout && (r == PCSS_IDLE || now - g_img_relaid > 2000)) {
+		/* (not again before eight times what it took has gone by) */
+		if (g_img_relayout && (r == PCSS_IDLE
+			|| now - g_img_relaid > (g_relay_ms > 250 ? 8 * g_relay_ms : 2000))) {
 			g_img_relayout = 0;
-			g_img_relaid = now;
 			relayout_same_text();
+			g_img_relaid = os_msec();
+			g_relay_ms = g_img_relaid - now;
 			if (g_frag[0]) {
 				long ln = layout_anchor(&g_page, g_frag);
 
@@ -4627,8 +4634,16 @@ int main(int argc, char **argv)
 			draw(0);
 		if ((g_img_busy || g_css_busy) && g_nkeyq == 0) {
 			if ((k = scr_getkey(0)) < 0) {
-				/* nothing typed: on with the images */
-				img_work();
+				/* nothing typed: on with the images, a few
+				 * small ones before the page is drawn again */
+				g_img_drawn = os_msec();
+				do
+					img_work();
+				while ((g_img_busy || g_css_busy) && g_nkeyq == 0
+					&& os_msec() - g_img_drawn < DRAW_EVERY_MS
+					&& (k = scr_getkey(0)) < 0);
+				if (k >= 0)
+					g_keyq[g_nkeyq++] = k;
 				continue;
 			}
 		} else

@@ -715,7 +715,7 @@ static void check_svg_in_page(void)
 	static const struct lmetrics m = { fake_w, fake_h, NULL, 10, fake_img, NULL };
 	static const char html[] = "<style>.i{width:24px;height:30px;color:#123456;"
 		"fill:currentColor;stroke:#f00;stroke-width:1.5}.n{fill:none;font-size:32px}</style>"
-		"<p><svg class=i viewBox='0 0 9 9'><g>50%<path d='M0 0'/></g><svg></svg></svg>a"
+		"<p><svg class=i viewBox='0 0 9 9'><g>50%<path d='M0 0' fill=red/>=</g><svg></svg></svg>a"
 		"<svg class=n width=16 height=1em><path/></svg><svg width=5 height=5><b>out</b>";
 	const char *v;
 	size_t cut;
@@ -738,8 +738,8 @@ static void check_svg_in_page(void)
 			&& im[0].stroke_w == 15 && im[1].w == 16 && im[1].h == 32
 			&& im[1].fill == CSS_BG_NONE && im[1].stroke == 0
 			&& (v = doc_attr(&d, im[0].node, ATTR_SRC)) != NULL
-			&& strcmp(v, "data:image/svg+xml,<svg class=i viewBox='0 0 9 9'><g>50%25"
-				"<path d='M0 0'/></g><svg></svg></svg>") == 0;
+			&& strcmp(v, "data:image/svg+xml,<svg class=\"i\" viewBox='0 0 9 9'><g>50%25"
+				"<path d='M0 0' fill=\"red\"/>=</g><svg></svg></svg>") == 0;
 		if (!ok)
 			printf("FAIL svg in the page, cut at %lu: %lu images: %dx%d %lx %lx %lx %d,"
 				" %dx%d %lx %lx [%s]\n", (unsigned long)cut, pg.nimages, im[0].w,

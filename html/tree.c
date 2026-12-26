@@ -1047,22 +1047,40 @@ void tree_svg(void *ctx, const char *s, size_t n)
 	struct tree *b = ctx;
 	nodeid id = b->svg;
 	size_t i, k;
-	char *u;
+	char *u, in = 0;
+	int tag = 0, bare = 0;
 
 	b->svg = 0;
 	if (id == 0 || b->skip_tag)
 		return;
+	/* (% is %25 in a URL; a value without quotes gets them, which SVG
+	 * needs and HTML doesn't: small pages leave them out) */
 	for (i = k = 0; i < n; i++)
-		k += s[i] == '%';
+		k += s[i] == '%' || s[i] == '=';
 	if ((u = xmalloc(sizeof pre + n + k * 2)) == NULL)
 		return;
 	memcpy(u, pre, sizeof pre - 1);
-	for (i = 0, k = sizeof pre - 1; i < n; i++)
+	for (i = 0, k = sizeof pre - 1; i < n; i++) {
+		if (bare && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '>'
+			|| (s[i] == '/' && i + 1 < n && s[i + 1] == '>'))) {
+			u[k++] = '"';
+			bare = 0;
+		}
+		if (in ? s[i] == in : tag && (s[i] == '"' || s[i] == '\''))
+			in = in ? 0 : s[i];
+		else if (!in && (s[i] == '<' || s[i] == '>'))
+			tag = s[i] == '<';
 		if (s[i] == '%') {
 			memcpy(u + k, "%25", 3);
 			k += 3;
 		} else if (s[i])
 			u[k++] = s[i];
+		if (tag && !in && !bare && s[i] == '=' && i + 1 < n && s[i + 1] != '"'
+			&& s[i + 1] != '\'' && s[i + 1] != ' ' && s[i + 1] != '>') {
+			u[k++] = '"';
+			bare = 1;
+		}
+	}
 	u[k] = '\0';
 	doc_attr_more(b->d, id, ATTR_SRC, u);
 	xfree(u);
