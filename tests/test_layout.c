@@ -224,6 +224,135 @@ static void lay_px(const char *html, struct page *pg, struct doc *d)
 	layout_run_m(pg, d, 400, TCS_UTF8, 0, 0, NULL, &m);
 }
 
+static const struct lbox *box_bg(const struct page *pg, unsigned long bg);
+
+/* pictures (20 x 100) at the size style sheets say */
+static void check_img_sizes(void)
+{
+	static const struct {
+		const char *html;
+		int w, h;		/* 0: no picture */
+		int cover;
+	} t[] = {
+		{ "<img src=x>", 20, 100, 0 },
+		{ "<img src=x width=40>", 40, 200, 0 },
+		{ "<img src=x width=40 height=40 style='height:auto'>", 40, 200, 0 },
+		{ "<img src=x width=40 height=40 style='width:auto;height:auto'>", 20, 100, 0 },
+		{ "<img src=x style='width:50px'>", 50, 250, 0 },
+		{ "<img src=x style='height:50px'>", 10, 50, 0 },
+		{ "<img src=x width=5 height=5 style='width:30px;height:60px'>", 30, 60, 0 },
+		{ "<img src=x style='width:50%'>", 200, 1000, 0 },
+		{ "<img src=x style='max-width:100%;height:auto' width=900 height=4500>", 400, 2000, 0 },
+		{ "<img src=x style='max-height:50px'>", 10, 50, 0 },
+		{ "<img src=x style='max-width:10px;max-height:25px'>", 5, 25, 0 },
+		{ "<img src=x style='min-width:40px'>", 40, 200, 0 },
+		{ "<img src=x style='width:60px;max-width:30px;height:30px'>", 30, 30, 0 },
+		{ "<img src=x style='width:60px;height:30px;object-fit:cover'>", 60, 30, 1 },
+		{ "<img src=x style='width:60px;height:50px;object-fit:contain'>", 10, 50, 0 },
+		{ "<img src=x style='width:60px;height:200px;object-fit:scale-down'>", 20, 100, 0 },
+		{ "<img src=x style='width:0;height:10px'>", 0, 0, 0 },
+		/* a % of what is as wide as its content: its own size */
+		{ "<div style='float:left'><img src=x style='width:100%'></div>", 20, 100, 0 },
+		{ "<table cellspacing=0 cellpadding=0><tr><td><img src=x style='max-width:100%'></table>",
+			20, 100, 0 },
+		{ "<div style='display:flex'><div style='width:80px'><img src=x style='width:100%'></div></div>",
+			80, 400, 0 },
+	};
+	unsigned i;
+
+	for (i = 0; i < sizeof t / sizeof *t; i++) {
+		struct page pg;
+		struct doc d;
+		const struct limage *im;
+
+		lay_px(t[i].html, &pg, &d);
+		im = pg.nimages ? &pg.images[0] : NULL;
+		runs++;
+		if (t[i].w ? !im || im->w != t[i].w || im->h != t[i].h || im->cover != t[i].cover
+			: im != NULL) {
+			fails++;
+			printf("FAIL picture size %s: %d x %d\n", t[i].html, im ? im->w : 0,
+				im ? im->h : 0);
+		}
+		layout_free(&pg);
+		doc_free(&d);
+	}
+}
+
+/* sizes said by custom properties and calc(), margin-inline and the like,
+ * flex boxes as wide as what is in them: where a red box is */
+static void check_said(void)
+{
+	static const struct {
+		const char *html;
+		int x, w;		/* w 0: no box */
+	} t[] = {
+#define RED "background:#f00;height:10px"
+		{ "<style>:root{--a:30px}.b{width:var(--a);" RED "}</style><div class=b></div>", 0, 30 },
+		{ "<style>.b{width:var(--none,40px);" RED "}</style><div class=b></div>", 0, 40 },
+		{ "<style>:root{--a:.5em;--b:var(--a)}.b{margin-left:12px;width:calc(4px*5 + 10px);"
+			RED "}</style><div class=b></div>", 12, 30 },
+		{ "<div style='width:calc((100px - 20px)/2);" RED "'></div>", 0, 40 },
+		{ "<div style='width:calc(100% * .5);" RED "'></div>", 0, 200 },
+		{ "<div style='margin-inline:20px 30px;" RED "'></div>", 20, 350 },
+		{ "<div style='margin-inline-start:7px;width:9px;" RED "'></div>", 7, 9 },
+		{ "<style>:root{--c:#f00}.b{width:8px;height:9px;background-color:var(--c)}</style>"
+			"<div class=b></div>", 0, 8 },
+		{ "<style>.b:not(:focus):not(:hover){width:8px;" RED "}</style><div class=b></div>", 0, 8 },
+		/* a column in a row: no wider than its content, however centred */
+		{ "<div style='display:flex'><div style='display:flex;flex-direction:column;"
+			"align-items:center'><img src=x></div><div style='width:5px;" RED "'></div></div>",
+			20, 5 },
+		{ "<div style='display:flex'><div style='display:flex;justify-content:center'>"
+			"<img src=x></div><div style='width:5px;" RED "'></div></div>", 20, 5 },
+		/* text for screen readers: not shown */
+		{ "<div style='display:flex'><span style='position:absolute;width:1px;height:1px;"
+			"overflow:hidden'>hidden</span><div style='width:5px;" RED "'></div></div>", 0, 5 },
+	};
+	unsigned i;
+
+	for (i = 0; i < sizeof t / sizeof *t; i++) {
+		struct page pg;
+		struct doc d;
+		const struct lbox *b;
+
+		lay_px(t[i].html, &pg, &d);
+		b = box_bg(&pg, 0xff0000UL);
+		runs++;
+		if (b == NULL || b->x != t[i].x || b->w != t[i].w) {
+			fails++;
+			printf("FAIL said %s: at %d, %d wide\n", t[i].html, b ? b->x : -1,
+				b ? b->w : 0);
+		}
+		layout_free(&pg);
+		doc_free(&d);
+	}
+}
+
+/* an icon and its label side by side stay so in centred text, on lines of
+ * different heights (GitHub's tabs) */
+static void check_icon_label(void)
+{
+	struct page pg;
+	struct doc d;
+	unsigned long i;
+	int ink = -1, ok;
+
+	lay_px("<div style='text-align:center;line-height:40px'><div style='display:flex'>"
+		"<span><img src=x width=20 height=20></span><span>label</span></div></div>", &pg, &d);
+	for (i = 0; i < pg.nlines; i++)
+		if (pg.nimages && pg.images[0].line == i)
+			ink = pg.lines[i].indent;
+	ok = ink == 0;
+	runs++;
+	if (!ok) {
+		fails++;
+		printf("FAIL icon by its label: at %d\n", ink);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+}
+
 /* with fonts, a grid's cells stack their own lines: a tall picture beside
  * text no longer spaces the text out; backgrounds and borders are boxes */
 static void check_grid_bands(void)
@@ -1158,6 +1287,9 @@ int main(void)
 {
 	check_acid2_boxes();
 	check_table_widths();
+	check_img_sizes();
+	check_said();
+	check_icon_label();
 	check_grid_bands();
 #ifdef MANX_SVG
 	check_svg_in_page();

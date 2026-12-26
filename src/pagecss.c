@@ -234,6 +234,7 @@ static void read_into_sheet(const struct psheet *p, const unsigned char *b, size
 
 	if (g_d->sheet == NULL && (g_d->sheet = css_new()) == NULL)
 		return;
+	css_only_for(g_d->sheet, g_d);
 	css_begin(g_d->sheet, p->media, p->node);
 	if (base && *base)
 		css_base(g_d->sheet, base);

@@ -195,7 +195,7 @@ static char *dump_of(const unsigned char *s, size_t n, int chunked, size_t cap)
 
 				if (pg.images[i].w == 0 || pg.images[i].h == 0
 					|| ln > pg.nlines
-					|| (ln < pg.nlines && img_ascent(&pg, ln, i) < pg.images[i].h)) {
+					|| (ln < pg.nlines && img_ascent(&pg, ln, i) < pg.images[i].h + pg.images[i].lift)) {
 					FILE *ff = fopen("fuzz-fail.html", "wb");
 
 					fprintf(stderr, "image %lu: %ux%u on line %lu of %lu (ascent %d);"

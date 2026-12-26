@@ -932,12 +932,60 @@ static void dec_alpha(void *ctx, int y, const unsigned char *rgba)
 	scr_image_alpha(g->e->scr, y, rgba);
 }
 
+/* object-fit: cover: the middle of the picture, as wide to its height as
+ * where it is shown: what the decoder sends, cut, to the scaler */
+struct crop {
+	struct img_sink to;
+	int w, h;			/* where it is shown */
+	int x, y, cut;			/* how much is off, left and above */
+};
+
+static int crop_size(void *ctx, struct img_info *info, int *shift)
+{
+	struct crop *c = ctx;
+	struct img_info in = *info;
+	long fw = info->full_w, fh = info->full_h, cw = fw, ch = fh;
+	int r, k;
+
+	if (!info->vector && fw > 0 && fh > 0) {
+		if (fw * c->h > fh * c->w)
+			cw = (fh * c->w + c->h / 2) / c->h;
+		else
+			ch = (fw * c->h + c->w / 2) / c->w;
+		if (cw < 1)
+			cw = 1;
+		if (ch < 1)
+			ch = 1;
+	}
+	c->cut = cw < fw || ch < fh;
+	in.full_w = (int)cw;
+	in.full_h = (int)ch;
+	if ((r = c->to.size(c->to.ctx, &in, shift)) < 0)
+		return r;
+	info->w = in.w;
+	info->h = in.h;
+	/* (a JPEG may come at 1/2, 1/4 or 1/8: so many of its pixels) */
+	k = (1 << *shift) - 1;
+	c->x = (int)(((fw + k) >> *shift) - ((cw + k) >> *shift)) / 2;
+	c->y = (int)(((fh + k) >> *shift) - ((ch + k) >> *shift)) / 2;
+	return r;
+}
+
+static int crop_row(void *ctx, int y, const unsigned char *rgba)
+{
+	struct crop *c = ctx;
+
+	return c->cut ? c->to.row(c->to.ctx, y - c->y, rgba + 4 * c->x)
+		: c->to.row(c->to.ctx, y, rgba);
+}
+
 static int decode_one(struct pent *e, int w, int h, const struct limage *im,
 	int (*poll)(void *ctx, int shown), void *ctx)
 {
 	struct decoding g;
 	struct px_out o;
 	struct img_sink s;
+	struct crop c;
 	struct img_dec *d;
 	int r = IMG_OK;
 
@@ -955,6 +1003,14 @@ static int decode_one(struct pent *e, int w, int h, const struct limage *im,
 	o.alpha = dec_alpha;
 	o.ctx = &g;
 	px_sink(&o, &s);
+	if (im && im->cover) {
+		c.to = s;
+		c.w = w;
+		c.h = h;
+		s.size = crop_size;
+		s.row = crop_row;
+		s.ctx = &c;
+	}
 #ifdef MANX_SVG
 	if (im) {
 		s.fg = im->fg;
@@ -962,8 +1018,6 @@ static int decode_one(struct pent *e, int w, int h, const struct limage *im,
 		s.stroke = im->stroke;
 		s.stroke_w = im->stroke_w;
 	}
-#else
-	(void)im;
 #endif
 	/* (a JPEG or WebP keeps its whole file: room for that and its state) */
 	d = img_new(img_sniff(e->data, e->len), &s, e->len + PIMG_DEC_EXTRA);

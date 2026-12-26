@@ -116,6 +116,12 @@ int css_inline_list(const char *style);
  */
 extern int css_boxes;
 
+/* The sheets read from now on are for d as it is, all of it there: their
+ * rules about classes and ids no element of it has are dropped unread (most
+ * of a big site's), and take no memory. */
+void css_only_for(struct css_sheet *s, const struct doc *d);
+
+
 /* which of struct css_box's fields were said */
 #define CSS_B_BG	0x000001UL
 #define CSS_B_FILL	0x000002UL	/* fill (an <svg>'s, itself) */
@@ -146,7 +152,11 @@ extern int css_boxes;
 #define CSS_B2_BGP	0x800UL		/* background-position */
 #define CSS_B2_OVF	0x1000UL	/* overflow */
 #define CSS_B2_SW	0x2000UL	/* stroke-width */
-#define CSS_B2_NBITS	14
+#define CSS_B2_OFIT	0x4000UL	/* object-fit */
+#define CSS_B2_VA	0x8000UL	/* vertical-align (not inherited) */
+#define CSS_B2_MASK	0x10000UL	/* its picture is a mask-image: the
+					 * background's colour in its shape */
+#define CSS_B2_NBITS	17
 /* ... and of set3: flex and grid */
 #define CSS_B3_FDIR	0x0001UL	/* flex-direction */
 #define CSS_B3_FWRAP	0x0002UL	/* flex-wrap */
@@ -196,6 +206,10 @@ enum { CSS_AL_STRETCH = 1, CSS_AL_START, CSS_AL_END, CSS_AL_CENTER,
 enum { CSS_PO_STATIC = 1, CSS_PO_RELATIVE, CSS_PO_ABSOLUTE, CSS_PO_FIXED,
 	CSS_PO_STICKY };
 
+/* vertical-align (CSS_VA_LEN: va, above the baseline) */
+enum { CSS_VA_BASELINE, CSS_VA_MIDDLE, CSS_VA_TOP, CSS_VA_BOTTOM, CSS_VA_TTOP,
+	CSS_VA_TBOTTOM, CSS_VA_SUB, CSS_VA_SUPER, CSS_VA_LEN };
+enum { CSS_OF_FILL, CSS_OF_CONTAIN, CSS_OF_COVER, CSS_OF_NONE, CSS_OF_DOWN };	/* object-fit */
 enum { CSS_BR_REPEAT, CSS_BR_X, CSS_BR_Y, CSS_BR_NONE };	/* background-repeat */
 
 #define CSS_BG_NONE	0xFFFFFFFFUL	/* transparent */
@@ -232,6 +246,9 @@ struct css_box {
 	struct css_len bgpos[2];	/* background-position: x, y (px, em
 					 * or %) */
 	unsigned long bgi;		/* (the sheet's: where bgsrc is kept) */
+	unsigned char valign;		/* vertical-align: CSS_VA_* */
+	struct css_len va;
+	unsigned char ofit;		/* object-fit: CSS_OF_* */
 	unsigned char clip;		/* overflow: hidden or clip (1) */
 	/* flex and grid (set3) */
 	unsigned long set3;		/* CSS_B3_* */

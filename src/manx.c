@@ -330,7 +330,7 @@ static void draw_images(const struct page *p, int x, int base, const char *s, in
 				x += sw;
 			continue;
 		}
-		scr_image_draw(pimg_screen(p, k), x, base - p->images[k].h,
+		scr_image_draw(pimg_screen(p, k), x, base - p->images[k].lift - p->images[k].h,
 			p->images[k].w, p->images[k].h, attr);
 		x += p->images[k].w;
 	}

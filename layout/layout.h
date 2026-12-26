@@ -77,6 +77,11 @@ struct limage {
 	nodeid node;			/* the <img> */
 	unsigned short w, h;		/* the size it is shown at, in units */
 	unsigned long line;		/* the line it is on */
+	short lift;			/* its bottom edge above the baseline */
+	unsigned char soft;		/* (measured: its width is a % of what
+					 * isn't known yet) */
+	unsigned char cover;		/* it fills its size, cut off at the
+					 * sides or above and below */
 #ifdef MANX_SVG
 	unsigned long fg, fill, stroke;	/* an <svg> in the page: the text's
 					 * colour, and what it is filled with

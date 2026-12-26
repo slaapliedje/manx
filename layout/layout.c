@@ -72,6 +72,7 @@ struct saved {
 	int cb_prev;			/* L->cb_top before it */
 	struct cbox *cb_in;		/* 2: where (from L->cbs) */
 	unsigned char after;		/* it has an ::after (CSS) */
+	unsigned char bare;		/* a <button> seen as one without [ ] */
 	struct strut strut;		/* L->strut before it */
 };
 
@@ -1495,59 +1496,205 @@ static unsigned long svg_color(unsigned long c, unsigned long fg)
 }
 #endif
 
+/* a length an <img> or <svg> is said to have: -1, none (auto, or a % of
+ * what isn't known) */
+static long img_len(const struct lay *L, struct css_len l, long of)
+{
+	long v;
+
+	if (l.u == CSS_U_AUTO || (l.u == CSS_U_PCT && of < 0))
+		return -1;
+	v = box_units(L, l, of < 0 ? 0 : (int)of);
+	return v < 0 ? 0 : v;
+}
+
+/*
+ * The size picture id is shown at, by CSS: its width and height, else what
+ * its attributes say; what neither says in proportion to the other, or its
+ * own; then as max- and min-width and -height have it, in proportion where
+ * neither side was said. 1; 0: it is nothing wide or high; -1: not known
+ * (yet). *soft: its width is a % of a width still being found, and then it
+ * is its own for now, and none too narrow for it.
+ */
+static int image_dims(struct lay *L, nodeid id, const struct css_box *cb, long avail,
+	long *wp, long *hp, int *soft)
+{
+	int svg = 0, iw = 0, ih = 0;
+	long aw, ah, w, h, rw, rh, maxw = -1, maxh = -1, minw = 0, minh = 0;
+	long pct = L->sizing || L->measure ? -1 : avail > 0 ? avail : 1;
+	const char *wv = doc_attr(L->d, id, ATTR_WIDTH), *hv = doc_attr(L->d, id, ATTR_HEIGHT);
+	struct css_len l;
+
+	aw = dim(L, wv, pct);
+	ah = dim(L, hv, 0);
+#ifdef MANX_SVG
+	if ((svg = L->d->nodes[id].tag == TAG_SVG) != 0) {
+		/* (its attributes are CSS's lengths: 1em...) */
+		if (wv && css_parse_len(wv, strlen(wv), &l))
+			aw = img_len(L, l, pct);
+		if (hv && css_parse_len(hv, strlen(hv), &l))
+			ah = img_len(L, l, -1);
+	}
+#endif
+	if (wv && strchr(wv, '%'))
+		*soft = pct < 0;
+	if (aw <= 0)
+		aw = -1;
+	if (ah <= 0)
+		ah = -1;
+	w = aw;
+	h = ah;
+	if (cb) {
+		if (cb->set & CSS_B_W) {
+			w = img_len(L, cb->w, pct);
+			*soft = cb->w.u == CSS_U_PCT && pct < 0;
+		}
+		if (cb->set & CSS_B_H)
+			h = img_len(L, cb->h, -1);
+		if (cb->set & CSS_B_MAXW) {
+			maxw = img_len(L, cb->maxw, pct);
+			if (cb->maxw.u == CSS_U_PCT && pct < 0)
+				*soft = 1;
+		}
+		if (cb->set & CSS_B_MAXH)
+			maxh = img_len(L, cb->maxh, -1);
+		if ((cb->set & CSS_B_MINW) && (minw = img_len(L, cb->minw, pct)) < 0)
+			minw = 0;
+		if ((cb->set & CSS_B_MINH) && (minh = img_len(L, cb->minh, -1)) < 0)
+			minh = 0;
+	}
+	if (*soft)
+		L->pct_wide = 1;	/* (laid again when it is known) */
+	if (w == 0 || h == 0 || (maxw == 0 && minw == 0) || (maxh == 0 && minh == 0))
+		return 0;
+
+	/* its proportions: its own, or until they are known its attributes' */
+	if (L->m->image(L->m->image_ctx, id, &iw, &ih) && iw > 0 && ih > 0) {
+		rw = iw;
+		rh = ih;
+	} else {
+		rw = aw;
+		rh = ah;
+	}
+	(void)svg;
+	if (w < 0 && h < 0) {
+		if (rw <= 0 || rh <= 0)
+			return -1;
+		w = rw;
+		h = rh;
+		if (maxw >= 0 && w > maxw) {
+			h = (h * maxw + w / 2) / w;
+			w = maxw;
+		}
+		if (maxh >= 0 && h > maxh) {
+			w = (w * maxh + h / 2) / h;
+			h = maxh;
+		}
+		if (w < minw) {
+			h = w > 0 ? (h * minw + w / 2) / w : h;
+			w = minw;
+		}
+		if (h < minh) {
+			w = h > 0 ? (w * minh + h / 2) / h : w;
+			h = minh;
+		}
+	} else if (w < 0) {
+		if (rw <= 0 || rh <= 0)
+			return -1;
+		if (maxh >= 0 && h > maxh)
+			h = maxh;
+		if (h < minh)
+			h = minh;
+		w = (rw * h + rh / 2) / rh;
+	} else if (h < 0) {
+		if (rw <= 0 || rh <= 0)
+			return -1;
+		if (maxw >= 0 && w > maxw)
+			w = maxw;
+		if (w < minw)
+			w = minw;
+		h = (rh * w + rw / 2) / rw;
+	}
+	if (maxw >= 0 && w > maxw)
+		w = maxw;
+	if (w < minw)
+		w = minw;
+	if (maxh >= 0 && h > maxh)
+		h = maxh;
+	if (h < minh)
+		h = minh;
+	*wp = w;
+	*hp = h;
+	return 1;
+}
+
+/* the same word, in capitals or not? */
+static int nc_eq(const char *a, const char *b)
+{
+	while (*a && (*a | 32) == *b) {
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+/* how far above the baseline picture id sits, h high with what is around it
+ * (vertical-align, or align= as browsers have it; below it: negative) */
+static int image_up(const struct lay *L, nodeid id, const struct css_box *cb, int h)
+{
+	const char *al;
+	int va = CSS_VA_BASELINE, a, d;
+
+	if (cb && (cb->set2 & CSS_B2_VA))
+		va = cb->valign;
+	else if ((al = doc_attr(L->d, id, ATTR_ALIGN)) != NULL) {
+		if (nc_eq(al, "middle"))
+			return -h / 2;
+		if (nc_eq(al, "absmiddle") || nc_eq(al, "center"))
+			va = CSS_VA_MIDDLE;
+		else if (nc_eq(al, "top") || nc_eq(al, "texttop"))
+			va = CSS_VA_TOP;
+		else if (nc_eq(al, "absbottom"))
+			va = CSS_VA_BOTTOM;
+	}
+	if (va == CSS_VA_BASELINE)
+		return 0;
+	d = L->m->height(L->m->ctx, L->attr, L->face, &a);
+	d -= a;
+	switch (va) {
+	case CSS_VA_MIDDLE:		/* (half an x above the baseline) */
+		return a * 3 / 10 - h / 2;
+	case CSS_VA_TOP: case CSS_VA_TTOP:
+		return a - h;
+	case CSS_VA_BOTTOM: case CSS_VA_TBOTTOM:
+		return -d;
+	case CSS_VA_SUB:
+		return -(a / 5);
+	case CSS_VA_SUPER:
+		return a / 3;
+	case CSS_VA_LEN:
+		return box_units(L, cb->va, a + d);
+	}
+	return 0;
+}
+
 static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 {
 	struct page *p = L->p;
 	long avail = L->width - L->indent, w, h;
 	int m[4], bw[4], pd[4], left = 0, right = 0, i, x0;
-	long aw = dim(L, doc_attr(L->d, id, ATTR_WIDTH), avail);
-	long ah = dim(L, doc_attr(L->d, id, ATTR_HEIGHT), 0);
-	int iw = 0, ih = 0, face = L->face;
+	int face = L->face, soft = 0, cover = 0, r, under, up;
 	unsigned long k;
 	char b[LAYOUT_IMG_BYTES];
 
-#ifdef MANX_SVG
-	if (L->d->nodes[id].tag == TAG_SVG) {
-		/* its size is CSS's first, then its attributes' (1em...) */
-		struct css_len l;
-		const char *v;
-
-		if ((v = doc_attr(L->d, id, ATTR_WIDTH)) != NULL && css_parse_len(v, strlen(v), &l))
-			aw = box_units(L, l, (int)avail);
-		if ((v = doc_attr(L->d, id, ATTR_HEIGHT)) != NULL && css_parse_len(v, strlen(v), &l))
-			ah = l.u == CSS_U_PCT ? 0 : box_units(L, l, 0);
-		if (cb && (cb->set & CSS_B_W))
-			aw = box_units(L, cb->w, (int)avail);
-		if (cb && (cb->set & CSS_B_H))
-			ah = cb->h.u == CSS_U_PCT ? 0 : box_units(L, cb->h, 0);
-		if (cb && (cb->set & CSS_B_MAXW) && cb->maxw.u != CSS_U_AUTO && (aw <= 0
-			|| aw > box_units(L, cb->maxw, (int)avail)))
-			aw = box_units(L, cb->maxw, (int)avail);
-		if ((cb && (((cb->set & CSS_B_W) && cb->w.u != CSS_U_AUTO && aw <= 0)
-			|| ((cb->set & CSS_B_H) && cb->h.u != CSS_U_AUTO && cb->h.u != CSS_U_PCT && ah <= 0))))
-			return 0;		/* (as wide or high as nothing) */
-	}
-#endif
-	if (aw > 0 && ah > 0) {
-		w = aw;
-		h = ah;
-	} else if (L->m->image(L->m->image_ctx, id, &iw, &ih) && iw > 0 && ih > 0) {
-		if (aw > 0) {
-			w = aw;
-			h = ((long)ih * aw + iw / 2) / iw;
-		} else if (ah > 0) {
-			h = ah;
-			w = ((long)iw * ah + ih / 2) / ih;
-		} else {
-			w = iw;
-			h = ih;
-		}
-	} else
-		return -1;
+	if ((r = image_dims(L, id, cb, avail, &w, &h, &soft)) <= 0)
+		return r;		/* (0: as wide or high as nothing) */
 	if (avail < 1)
 		avail = 1;
+	cover = cb && (cb->set2 & CSS_B2_OFIT) ? cb->ofit : 0;
 	if (w > avail) {
-		h = (h * avail + w / 2) / w;
+		if (cover != CSS_OF_COVER)
+			h = (h * avail + w / 2) / w;
 		w = avail;
 	}
 	if (w < 1)
@@ -1556,6 +1703,42 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 		h = 1;
 	if (h > 8192)
 		h = 8192;
+	for (i = 0; i < 4; i++)
+		m[i] = bw[i] = pd[i] = 0;
+	if (cb && (cb->set || cb->set2))
+		box_sides(L, cb, (int)avail, m, bw, pd);
+	if (cover == CSS_OF_CONTAIN || cover == CSS_OF_DOWN || cover == CSS_OF_NONE) {
+		/* the whole picture in the middle of its box: what is left
+		 * beside it as if padding (none: as if scale-down) */
+		int iw = 0, ih = 0;
+
+		if (L->m->image(L->m->image_ctx, id, &iw, &ih) && iw > 0 && ih > 0) {
+			long pw = w, ph = ((long)ih * w + iw / 2) / iw;
+
+			if (ph > h) {
+				ph = h;
+				pw = ((long)iw * h + ih / 2) / ih;
+			}
+			if (cover != CSS_OF_CONTAIN && pw > iw) {
+				pw = iw;
+				ph = ih;
+			}
+			if (pw < 1)
+				pw = 1;
+			if (ph < 1)
+				ph = 1;
+			if (pw < w) {
+				pd[3] += (int)(w - pw) / 2;
+				pd[1] += (int)(w - pw + 1) / 2;
+				w = pw;
+			}
+			if (ph < h) {
+				pd[0] += (int)(h - ph) / 2;
+				pd[2] += (int)(h - ph + 1) / 2;
+				h = ph;
+			}
+		}
+	}
 	if (p->nimages >= LAYOUT_MAX_IMAGES
 		|| GROW(L, images, images_cap, p->nimages + 1, 16) < 0)
 		return -1;
@@ -1563,6 +1746,8 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	p->images[k].node = id;
 	p->images[k].w = (unsigned short)w;
 	p->images[k].h = (unsigned short)h;
+	p->images[k].soft = (unsigned char)soft;
+	p->images[k].cover = cover == CSS_OF_COVER;
 #ifdef MANX_SVG
 	p->images[k].fg = L->fg && p->palette ? p->palette[L->fg - 1] : 0;
 	p->images[k].fill = !cb || !(cb->set & CSS_B_FILL) ? 0
@@ -1577,10 +1762,7 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	b[3] = (char)(2 + k % 30);
 
 	/* (CSS: its padding, border and margin beside it) */
-	for (i = 0; i < 4; i++)
-		m[i] = bw[i] = pd[i] = 0;
 	if (cb && (cb->set || cb->set2)) {
-		box_sides(L, cb, (int)avail, m, bw, pd);
 		left = m[3] + bw[3] + pd[3];
 		right = pd[1] + bw[1] + m[1];
 		if (left < 0)
@@ -1604,10 +1786,14 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	L->col += (int)w;
 	if (right)
 		go_to(L, L->col + right);
-	/* (on the baseline: all above it) */
-	h += pd[0] + bw[0] + pd[2] + bw[2] + (m[2] > 0 ? m[2] : 0) + (m[0] > 0 ? m[0] : 0);
-	if (h > L->line_a)
-		L->line_a = (int)h;
+	under = pd[2] + bw[2] + (m[2] > 0 ? m[2] : 0);
+	h += pd[0] + bw[0] + under + (m[0] > 0 ? m[0] : 0);
+	up = image_up(L, id, cb, (int)h);
+	p->images[k].lift = (short)(under + up);
+	if (h + up > L->line_a)
+		L->line_a = (int)(h + up);
+	if (-up > L->line_d)
+		L->line_d = -up;
 	if (cb && L->nibox < 8 && (((cb->set & CSS_B_BG) && cb->bg != CSS_BG_NONE)
 		|| has_pic(cb) || bw[0] + bw[1] + bw[2] + bw[3] > 0)
 		&& GROW(L, boxes, boxes_cap, p->nboxes + 5, 16) == 0) {
@@ -1619,7 +1805,7 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 
 		ib->box = p->nboxes;
 		ib->n = 0;
-		ib->above = bh + (m[2] > 0 ? m[2] : 0);
+		ib->above = bh + (m[2] > 0 ? m[2] : 0) + up;
 		L->kind = LBOX_INLINE;
 		add_box(L, p->nlines, 0, x0, bwid, bh,
 			(cb->set & CSS_B_BG) && cb->bg != CSS_BG_NONE ? cb->bg : LBOX_NONE,
@@ -1835,6 +2021,7 @@ static void text_look(struct lay *L, int tag, const struct style *s,
 /* --- CSS boxes (with metrics) ------------------------------------------ */
 
 static int dark(unsigned long rgb);
+static int all_blank(const char *s);
 static void float_flush(struct lay *L);
 static void clear_floats(struct lay *L, const struct css_box *b);
 static int css_table(struct lay *L, nodeid id, int depth, const struct css_box *b);
@@ -1873,6 +2060,8 @@ static int el_box(struct lay *L, nodeid id, const struct eattr *ea,
 	}
 	if (ea->style)
 		css_inline_box(ea->style, b);
+	if ((b->set2 & CSS_B2_MASK) && has_pic(b))
+		b->set &= ~CSS_B_BG;	/* (its colour only in the picture's shape) */
 	if (id == L->nobox) {
 		/* (a flex or grid item on its own page: its box is the item's,
 		 * drawn around the page; what it is stays) */
@@ -2210,7 +2399,7 @@ static void clip_below(struct page *p, unsigned long from, long y)
 
 			if (s[i] != '\001' || (n = layout_image(p, s + i)) < 0)
 				continue;
-			if (t + p->heights[k].ascent - p->images[n].h >= y) {
+			if (t + p->heights[k].ascent - p->images[n].h - p->images[n].lift >= y) {
 				int w = p->images[n].w;
 
 				s[i] = '\002';
@@ -2564,6 +2753,84 @@ static void pseudo_el(struct lay *L, nodeid id, int depth, int which)
 }
 
 /* enter element id at depth: 1 when its children are to be laid out */
+/* is there text or a picture under node n, but for what is under `not'?
+ * (*left: how many nodes more to look at) */
+static int shows_more(const struct doc *d, nodeid n, nodeid not, int *left)
+{
+	nodeid k;
+
+	for (k = d->nodes[n].first; k; k = d->nodes[k].next) {
+		const struct node *nd = &d->nodes[k];
+
+		if (k == not)
+			continue;
+		if (--*left < 0)
+			return 0;
+		if (nd->type == NODE_TEXT ? !all_blank(doc_text(d, k)) : nd->type == NODE_ELEM
+			&& (nd->tag == TAG_IMG || nd->tag == TAG_SVG
+				|| shows_more(d, k, not, left)))
+			return 1;
+	}
+	return 0;
+}
+
+/* is there a picture under node n? */
+static int has_picture(const struct doc *d, nodeid n, int *left)
+{
+	nodeid k;
+
+	for (k = d->nodes[n].first; k; k = d->nodes[k].next)
+		if (d->nodes[k].type == NODE_ELEM && --*left >= 0
+			&& (d->nodes[k].tag == TAG_IMG || d->nodes[k].tag == TAG_SVG
+				|| has_picture(d, k, left)))
+			return 1;
+	return 0;
+}
+
+/* is <button> id (its box: b) seen to be one, a picture in it or a border
+ * or a background of its own? (else it is put in brackets) */
+static int button_bare(const struct lay *L, nodeid id, const struct css_box *b)
+{
+	int i, left = 64;
+
+	if (L->m == NULL || L->m->image == NULL)
+		return 0;
+	if (has_picture(L->d, id, &left))
+		return 1;
+	left = 64;
+	if (!b->set || !shows_more(L->d, id, 0, &left))
+		return 0;
+	if ((b->set & CSS_B_BG) && b->bg != CSS_BG_NONE)
+		return 1;
+	for (i = 0; i < 4; i++)
+		if (!side_drawn(b, i) || !(b->set & CSS_B_BW(i))
+			|| b->bcolor[i] == CSS_BG_NONE)
+			return 0;
+	return 1;
+}
+
+/*
+ * Text "visually hidden" (a box 1 pixel wide) is there for screen readers:
+ * not shown where pictures are, but for the name of a link or a button that
+ * shows nothing else Manx draws (an icon font's letter, a style sheet's
+ * picture).
+ */
+static int tiny_unseen(const struct lay *L, nodeid id)
+{
+	const struct doc *d = L->d;
+	nodeid k = id;
+	int up, left = 64;
+
+	if (L->m == NULL || L->m->image == NULL)
+		return 0;
+	for (up = 0; k && up < 6; up++, k = d->nodes[k].parent)
+		if (d->nodes[k].type == NODE_ELEM && (d->nodes[k].tag == TAG_A
+			|| d->nodes[k].tag == TAG_BUTTON || d->nodes[k].tag == TAG_LABEL
+			|| d->nodes[k].tag == TAG_SUMMARY))
+			return k == id || shows_more(d, k, id, &left);
+	return 1;
+}
+
 static int enter(struct lay *L, nodeid id, int depth)
 {
 	const struct doc *d = L->d;
@@ -2613,6 +2880,8 @@ static int enter(struct lay *L, nodeid id, int depth)
 		 * (1 pixel wide, a letter a line) */
 		if ((bx.set & CSS_B_POS) && (bx.pos == CSS_PO_ABSOLUTE
 			|| bx.pos == CSS_PO_FIXED) && tiny_box(L, &bx)) {
+			if (tiny_unseen(L, id))
+				return 0;
 			bx.set &= CSS_B_BG | CSS_B_DISP | CSS_B_LH;
 			bx.set2 = 0;
 		}
@@ -2939,7 +3208,9 @@ static int enter(struct lay *L, nodeid id, int depth)
 			field_begin(L, id);
 		L->attr |= SA_FIELD;
 		set_span(L);
-		put_text(L, "[");
+		sv->bare = button_bare(L, id, &bx);
+		if (!sv->bare)
+			put_text(L, "[");
 	}
 	set_span(L);
 	sv->after = (cssf & CSS_AFTER) != 0;
@@ -2964,7 +3235,7 @@ static void leave(struct lay *L, nodeid id, int depth)
 		pseudo_el(L, id, depth, 2);
 	if (tag == TAG_Q)
 		put_text(L, "\"");
-	if (tag == TAG_BUTTON)
+	if (tag == TAG_BUTTON && !sv->bare)
 		put_text(L, "]");
 	/* the first real paragraph (after <main>, if there is one): where
 	 * the reading starts; its heading if that's just above */
@@ -3452,6 +3723,21 @@ static int only_spacers(const struct page *tp, const char *s, int n)
 	return 1;
 }
 
+/* how narrow the pictures n bytes at s stand for may be laid out: those a %
+ * of the width as nothing */
+static int images_min_w(const struct page *p, const char *s, int n)
+{
+	int w = layout_images_w(p, s, n);
+
+	for (; n >= LAYOUT_IMG_BYTES; s += LAYOUT_IMG_BYTES, n -= LAYOUT_IMG_BYTES) {
+		long k = layout_image(p, s);
+
+		if (k >= 0 && p->images[k].soft)
+			w -= p->images[k].w;
+	}
+	return w;
+}
+
 /*
  * Line ln of page tp: its width (indent included) into *w, and its widest
  * piece that can't be broken (a word, a field, a picture) into *word.
@@ -3488,7 +3774,9 @@ static void line_widths(const struct lay *L, const struct page *tp, unsigned lon
 			if (l->indent + run > *word)
 				*word = l->indent + run;
 			run = 0;
-		} else if ((sp->attr & SA_FIELD) || (sp->face & LF_IMAGE))
+		} else if (sp->face & LF_IMAGE)
+			run += images_min_w(tp, tp->text + off, (int)(next - off));
+		else if (sp->attr & SA_FIELD)
 			run += seg_w(L, tp, sp->attr, sp->face, tp->text + off,
 				(int)(next - off));
 		else
@@ -5953,9 +6241,11 @@ static int fg_lay(struct lay *L, struct lay *S, struct fgitem *it, struct fitem 
 /* the boxes fi[0..n) as a run H tall; their pages let go */
 static void fg_emit(struct lay *L, struct fitem *fi, int n, long H)
 {
-	int i;
+	int i, align = L->align;
 
+	L->align = 0;		/* (they are where they go: not centred again) */
 	float_emit(L, fi, n, H);
+	L->align = align;
 	for (i = 0; i < n; i++) {
 		layout_free(&fi[i].gc.pg);
 		xfree(fi[i].gc.lmap);
@@ -6099,6 +6389,8 @@ static int flex_rows(struct lay *L, struct lay *S, struct fgitem *it, struct fit
 			it[i].frozen = 0;
 		}
 		free = avail - sum;
+		if (free > 0 && L->measure)
+			free = 0;	/* (as wide as what is in it, no more) */
 		if (free > 0) {
 			/* grown by the factors, none past its max-width */
 			long rem = free;
@@ -6211,7 +6503,7 @@ static int flex_rows(struct lay *L, struct lay *S, struct fgitem *it, struct fit
 			used += it[i].w + it[i].ex_w;
 		used += (long)(k - 1) * cgap;
 		free = avail - used;
-		if (free < 0)
+		if (free < 0 || L->measure)
 			free = 0;
 		{
 			int na = 0;
@@ -6296,7 +6588,7 @@ static int flex_cols(struct lay *L, struct lay *S, struct fgitem *it, struct fit
 			x = (avail - w - t->ex_w) / 2;
 		else if (a == CSS_AL_END)
 			x = avail - w - t->ex_w;
-		if (x < 0)
+		if (x < 0 || L->measure)	/* (measured: as narrow as it may be) */
 			x = 0;
 		fi[i].x = x;
 		fi[i].y = 0;
