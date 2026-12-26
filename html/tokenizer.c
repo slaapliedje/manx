@@ -81,6 +81,8 @@ static void text_put(struct tokenizer *t, const char *s, size_t n)
 		 * wanted */
 		if (t->raw_tag == TAG_STYLE && t->sink.style)
 			t->sink.style(t->sink.ctx, s, n);
+		if (t->raw_tag == TAG_SCRIPT && t->sink.script)
+			t->sink.script(t->sink.ctx, s, n);
 		return;
 	}
 	while (n) {
@@ -110,6 +112,17 @@ static void text_char(struct tokenizer *t, int c)
 static void aval_put(struct tokenizer *t, const char *s, size_t n)
 {
 #ifdef MANX_BIG
+	if (t->rat >= 0) {
+		size_t i;
+
+		if (t->rbuf_len + n + 2 > sizeof t->rbuf) {
+			t->rbuf_len = (size_t)t->rat;	/* (too much: not kept) */
+			t->rat = -1;
+		} else
+			for (i = 0; i < n; i++)
+				if (s[i] != '\001' && s[i] != '\002')
+					t->rbuf[t->rbuf_len++] = s[i];
+	}
 	if (t->oat >= 0) {
 		size_t i;
 
@@ -157,8 +170,8 @@ static void tag_begin(struct tokenizer *t, int end)
 	t->abuf_len = 0;
 	t->acur = -1;
 #ifdef MANX_BIG
-	t->obuf_len = 0;
-	t->oat = -1;
+	t->obuf_len = t->rbuf_len = 0;
+	t->oat = t->rat = -1;
 #endif
 }
 
@@ -195,9 +208,17 @@ static void attr_named(struct tokenizer *t)
 		id = attr_lookup(t->aname);
 	}
 #ifdef MANX_BIG
-	t->oat = -1;
-	if (id == ATTR_OTHERS)
+	t->oat = t->rat = -1;
+	if (id == ATTR_OTHERS || id == ATTR_RAW || id == ATTR_TAGNAME)
 		return;
+	if (id == ATTR_NONE && t->sink.script && !t->t.end && t->aname_len
+		&& t->aname_len < sizeof t->aname
+		&& t->rbuf_len + t->aname_len + 3 < sizeof t->rbuf) {
+		t->rat = (int)t->rbuf_len;
+		memcpy(t->rbuf + t->rbuf_len, t->aname, t->aname_len);
+		t->rbuf_len += t->aname_len;
+		t->rbuf[t->rbuf_len++] = '\001';
+	}
 	if (id == ATTR_NONE && !t->t.end && t->aname_len < sizeof t->aname
 		&& attr_other(t->aname) && t->obuf_len + 2 * t->aname_len + 4 < sizeof t->obuf) {
 		memcpy(t->obuf + t->obuf_len, t->aname, t->aname_len);
@@ -227,7 +248,9 @@ static void attr_done(struct tokenizer *t)
 #ifdef MANX_BIG
 	if (t->oat >= 0)
 		t->obuf[t->obuf_len++] = ' ';
-	t->oat = -1;
+	if (t->rat >= 0)
+		t->rbuf[t->rbuf_len++] = '\002';
+	t->oat = t->rat = -1;
 #endif
 	if (t->acur >= 0)
 		t->abuf[t->abuf_len++] = '\0';
@@ -303,6 +326,16 @@ static void tag_emit(struct tokenizer *t)
 		t->obuf[t->obuf_len] = '\0';
 		t->t.attr[t->t.nattr] = ATTR_OTHERS;
 		t->t.value[t->t.nattr++] = t->obuf;
+	}
+	if (t->rbuf_len && t->t.nattr < TOK_MAX_ATTRS) {
+		t->rbuf[t->rbuf_len] = '\0';
+		t->t.attr[t->t.nattr] = ATTR_RAW;
+		t->t.value[t->t.nattr++] = t->rbuf;
+	}
+	if (t->sink.script && t->t.tag == TAG_UNKNOWN && !t->t.end && t->t.name[0]
+		&& t->t.nattr < TOK_MAX_ATTRS) {
+		t->t.attr[t->t.nattr] = ATTR_TAGNAME;
+		t->t.value[t->t.nattr++] = t->t.name;
 	}
 #endif
 	if (t->sink.tag)
@@ -850,7 +883,8 @@ static void fast_run(struct tokenizer *t, const char *s, size_t n)
 		text_put(t, s, n);
 		break;
 	case S_RAW:
-		if (t->raw != RAW_SKIP || (t->raw_tag == TAG_STYLE && t->sink.style))
+		if (t->raw != RAW_SKIP || (t->raw_tag == TAG_STYLE && t->sink.style)
+			|| (t->raw_tag == TAG_SCRIPT && t->sink.script))
 			text_put(t, s, n);
 		break;
 	case S_ATTR_VALUE_DQ:

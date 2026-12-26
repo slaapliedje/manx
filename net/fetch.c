@@ -287,12 +287,14 @@ static int extra_headers(const struct url *u, const struct fetch_opts *o,
 	int private = 0;
 
 	buf[0] = '\0';
-	if (cookie_header(u, (long)time(NULL), cookies, sizeof cookies) > 0
+	if (o && o->secret)
+		private = 1;
+	if (!(o && o->no_cookies) && cookie_header(u, (long)time(NULL), cookies, sizeof cookies) > 0
 		&& strlen(cookies) + 12 < n) {
 		len += (size_t)sprintf(buf, "Cookie: %s\r\n", cookies);
 		private = 1;
 	}
-	if ((cred = auth_for(u)) != NULL && len + strlen(cred) + 30 < n) {
+	if (!(o && o->no_cookies) && (cred = auth_for(u)) != NULL && len + strlen(cred) + 30 < n) {
 		len += (size_t)sprintf(buf + len, "Authorization: Basic %s\r\n", cred);
 		private = 1;
 	}
@@ -866,7 +868,8 @@ static int file_fetch(const struct url *u, const struct fetch_cb *cb,
 	if ((f = fopen(path, "rb")) == NULL)
 		return fail(res, "can't open the file");
 	dot = strrchr(path, '.');
-	if (dot && (strcmp(dot, ".html") == 0 || strcmp(dot, ".htm") == 0))
+	/* (in capitals too: on TOS all names are) */
+	if (dot && (same_word(dot, ".html") || same_word(dot, ".htm")))
 		ctype = "text/html";
 	else if (dot && strcmp(dot, ".gif") == 0)
 		ctype = "image/gif";

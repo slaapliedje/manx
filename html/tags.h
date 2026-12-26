@@ -60,9 +60,9 @@ enum attr {
 	ATTR_DIR, ATTR_DISABLED,
 	ATTR_ENCTYPE, ATTR_FACE, ATTR_FOR, ATTR_HEIGHT, ATTR_HIDDEN, ATTR_HREF,
 	ATTR_HTTP_EQUIV, ATTR_ID, ATTR_LABEL, ATTR_LANG, ATTR_MAXLENGTH,
-	ATTR_MEDIA, ATTR_METHOD, ATTR_MULTIPLE, ATTR_NAME, ATTR_NOWRAP, ATTR_OTHERS, ATTR_PLACEHOLDER,
+	ATTR_MEDIA, ATTR_METHOD, ATTR_MULTIPLE, ATTR_NAME, ATTR_NOWRAP, ATTR_OTHERS, ATTR_PLACEHOLDER, ATTR_RAW,
 	ATTR_READONLY, ATTR_REL, ATTR_REVERSED, ATTR_ROWS, ATTR_ROWSPAN,
-	ATTR_SELECTED, ATTR_SIZE, ATTR_SRC, ATTR_SRCSET, ATTR_START, ATTR_STYLE, ATTR_TARGET,
+	ATTR_SELECTED, ATTR_SIZE, ATTR_SRC, ATTR_SRCSET, ATTR_START, ATTR_STYLE, ATTR_TAGNAME, ATTR_TARGET,
 	ATTR_TITLE, ATTR_TYPE, ATTR_VALIGN, ATTR_VALUE, ATTR_WIDTH,
 	ATTR_COUNT
 };
@@ -72,7 +72,10 @@ int attr_lookup(const char *lowercase_name);	/* ATTR_NONE if not kept */
 
 /* An attribute not kept by itself but told to style sheets (MANX_BIG): data-x,
  * aria-x, role. ATTR_OTHERS holds them, for each the words `name' and
- * `name=value' (its spaces as \002). */
+ * `name=value' (its spaces as \002).
+ * In a document scripts see (doc.scripts), ATTR_RAW has all that aren't kept by
+ * themselves: name \001 value \002, again and again; and ATTR_TAGNAME what an
+ * element Manx doesn't know is called. */
 int attr_other(const char *lowercase_name);
 
 #endif /* MANX_TAGS_H */

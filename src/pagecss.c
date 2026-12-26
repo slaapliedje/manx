@@ -32,6 +32,8 @@ struct psheet {
 	const char *href, *media;	/* the doc's */
 	int state;
 	int tries;			/* fetches that got no answer at all */
+	int again;			/* read before: only what was dropped then */
+	int read;
 };
 
 static struct psheet g_s[PCSS_MAX_SHEETS];
@@ -77,18 +79,14 @@ void pcss_end(void)
 	g_d = NULL;
 }
 
-void pcss_begin(struct doc *d, const struct url *base, const char *page_url)
+/* d's <link rel=stylesheet>s: those there already keep their state (their
+ * strings may have moved), new ones are added */
+static void collect(struct doc *d)
 {
 	unsigned long id;
+	int i;
 
-	pcss_end();
-	g_d = d;
-	g_base = *base;
-	snprintf(g_referer, sizeof g_referer, "%s", page_url ? page_url : "");
-	/* (a page from the network gets no local files: a fifo or a tty
-	 * would hang the reading - <base href> can't change that) */
-	g_local = strncmp(g_referer, "file:", 5) == 0;
-	for (id = 2; id < d->nnodes && g_n < PCSS_MAX_SHEETS; id++) {
+	for (id = 2; id < d->nnodes; id++) {
 		const char *rel, *href, *media;
 
 		if (d->nodes[id].type != NODE_ELEM || d->nodes[id].tag != TAG_LINK)
@@ -96,14 +94,49 @@ void pcss_begin(struct doc *d, const struct url *base, const char *page_url)
 		rel = doc_attr(d, (nodeid)id, ATTR_REL);
 		href = doc_attr(d, (nodeid)id, ATTR_HREF);
 		media = doc_attr(d, (nodeid)id, ATTR_MEDIA);
-		if (rel == NULL || href == NULL || *href == '\0' || !is_sheet(rel))
+		if (rel == NULL || href == NULL || *href == '\0' || !is_sheet(rel)
+			|| (d->scripts && d->nodes[d->nodes[id].parent].tag == TAG_NOSCRIPT))
 			continue;
-		g_s[g_n].node = (nodeid)id;
-		g_s[g_n].href = href;
-		g_s[g_n].media = media;
-		g_s[g_n].state = S_NEW;
-		g_s[g_n].tries = 0;
-		g_n++;
+		for (i = 0; i < g_n && g_s[i].node != id; i++)
+			;
+		if (i == g_n) {
+			if (g_n == PCSS_MAX_SHEETS || (d->scripts && !doc_connected(d, (nodeid)id)))
+				continue;
+			memset(&g_s[g_n++], 0, sizeof g_s[0]);
+			g_s[i].node = (nodeid)id;
+			g_s[i].state = S_NEW;
+		}
+		g_s[i].href = href;
+		g_s[i].media = media;
+	}
+}
+
+void pcss_begin(struct doc *d, const struct url *base, const char *page_url)
+{
+	pcss_end();
+	g_d = d;
+	g_base = *base;
+	snprintf(g_referer, sizeof g_referer, "%s", page_url ? page_url : "");
+	/* (a page from the network gets no local files: a fifo or a tty
+	 * would hang the reading - <base href> can't change that) */
+	g_local = strncmp(g_referer, "file:", 5) == 0;
+	collect(d);
+}
+
+void pcss_sync(int again)
+{
+	int i;
+
+	if (g_d == NULL)
+		return;
+	collect(g_d);
+	if (again) {
+		css_reread(g_d->sheet);
+		for (i = 0; i < g_n; i++)
+			if (g_s[i].state == S_DONE && g_s[i].read) {
+				g_s[i].state = S_NEW;
+				g_s[i].again = 1;
+			}
 	}
 }
 
@@ -227,14 +260,16 @@ static int from_cache(void *ctx, const unsigned char *b, size_t n)
 
 /* (base: where it came from, which its url()s are relative to; NULL:
  * the page) */
-static void read_into_sheet(const struct psheet *p, const unsigned char *b, size_t n,
+static void read_into_sheet(struct psheet *p, const unsigned char *b, size_t n,
 	const char *cache_key, const char *base)
 {
 	static struct cache_meta m;
 
 	if (g_d->sheet == NULL && (g_d->sheet = css_new()) == NULL)
 		return;
-	css_only_for(g_d->sheet, g_d);
+	css_only_for(g_d->sheet, g_d, p->again);
+	p->read = 1;
+	p->again = 0;
 	css_begin(g_d->sheet, p->media, p->node);
 	if (base && *base)
 		css_base(g_d->sheet, base);
@@ -297,7 +332,7 @@ static int same(const char *s, size_t n, const char *w)
 
 /* a data: URL's sheet ("data:text/css,a%20%7B...", or ;base64), read at
  * once: there is nothing to fetch */
-static void data_sheet(const struct psheet *p)
+static void data_sheet(struct psheet *p)
 {
 	const char *s = p->href + 5, *comma = strchr(s, ','), *t, *q;
 	unsigned char *b;

@@ -34,6 +34,10 @@ struct forms {
 int forms_init(struct forms *fs, const struct doc *d);
 void forms_free(struct forms *fs);
 
+/* A script changed the page: its fields as they are now, those that were there
+ * as the user left them. 0, or -1. */
+int forms_sync(struct forms *fs);
+
 struct field *forms_field(const struct forms *fs, nodeid node);
 
 /* What a field shows: its text, or the chosen option's text. */

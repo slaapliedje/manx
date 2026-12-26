@@ -2902,6 +2902,8 @@ static int enter(struct lay *L, nodeid id, int depth)
 	const char *v;
 	int tag = n->tag, cssf = 0, boxed, lh_new, pos_cb = 0;
 
+	if (tag == TAG_NOSCRIPT && d->scripts)
+		return 0;
 	if (n->data)
 		scan_attrs(d, id, &ea);
 	else
@@ -3264,6 +3266,17 @@ static int enter(struct lay *L, nodeid id, int depth)
 		k->col = (unsigned short)L->col;
 		L->link = (unsigned short)L->p->nlinks;
 		L->link_mark = L->p->text_len;
+	}
+	else if ((n->flags & NF_CLICK) && !L->link && tag != TAG_BUTTON && tag != TAG_FORM
+		&& GROW(L, links, links_cap, L->p->nlinks + 1, 64) == 0) {
+		struct llink *k = &L->p->links[L->p->nlinks++];
+
+		k->node = id;
+		k->kind = LK_CLICK;
+		k->pad = 0;
+		k->line = here_line(L);
+		k->col = (unsigned short)L->col;
+		L->link = (unsigned short)L->p->nlinks;
 	}
 	if (tag == TAG_Q)
 		put_text(L, "\"");

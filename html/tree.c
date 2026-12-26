@@ -657,7 +657,8 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 
 	/* head material before the body goes into <head> */
 	if ((f & TF_HEAD) && !b->body) {
-		if (tag == TAG_BASE || tag == TAG_META)
+		if ((tag == TAG_BASE || tag == TAG_META)
+			&& !(b->d->scripts && b->nopen[TAG_NOSCRIPT]))
 			record_head_info(b, t);
 		ensure_head(b);
 		parent = b->head;
@@ -668,7 +669,7 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 		}
 		return;
 	}
-	if (tag == TAG_META || tag == TAG_BASE)
+	if ((tag == TAG_META || tag == TAG_BASE) && !(b->d->scripts && b->nopen[TAG_NOSCRIPT]))
 		record_head_info(b, t);
 
 	if (!b->body) {
@@ -923,6 +924,9 @@ static void style_tag(struct tree *b, const struct tok_tag *t)
 	const char *media = NULL;
 	int i;
 
+	if (!t->end && b->d->scripts && b->nopen[TAG_NOSCRIPT])
+		return;			/* (for browsers without scripts) */
+
 	if (t->end) {
 		if (b->in_style)
 			css_end(b->d->sheet);
@@ -937,6 +941,14 @@ static void style_tag(struct tree *b, const struct tok_tag *t)
 	/* (its node will be the next one: in the page's order) */
 	css_begin(b->d->sheet, media, (nodeid)b->d->nnodes);
 	b->in_style = 1;
+}
+
+void tree_script(void *ctx, const char *s, size_t n)
+{
+	struct tree *b = ctx;
+
+	if (cur_tag(b) == TAG_SCRIPT && !b->skip_tag)
+		doc_add_text(b->d, current(b), s, n);
 }
 
 void tree_style(void *ctx, const char *s, size_t n)

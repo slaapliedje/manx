@@ -44,6 +44,7 @@
 #include "cache.h"
 #include "pageimg.h"
 #include "pagecss.h"
+#include "pagejs.h"
 #include "frames.h"
 #include "css.h"
 #include "update.h"
@@ -85,6 +86,17 @@ static const char *g_home = "about:start";	/* ~, the Home button */
 static int g_images = 1;		/* config images: show them (X11) */
 static int g_img_busy;			/* the page's images aren't all in */
 static int g_css_busy;			/* nor its linked style sheets */
+/* what a page's script asked for while it ran: done from the main loop */
+static char g_js_go[URL_MAX];		/* another page */
+static int g_js_replace;		/* ... in this one's place */
+static nodeid g_js_submit;		/* a form sent */
+static int g_js_hops;			/* pages gone on to so since a key */
+static int g_js_asks;			/* questions the page has asked */
+static FILE *g_js_log;			/* config javascript_log */
+static int js_now(void);
+static int js_event(nodeid id, const char *type, const char *arg);
+static void js_begin(void);
+static void js_flag(void);
 static int g_img_relayout;		/* sizes came in: lay out again */
 static unsigned long g_relay_ms;	/* what laying out took, with style sheets */
 static unsigned long g_img_drawn, g_img_relaid;	/* when last drawn, laid out */
@@ -232,7 +244,9 @@ static int cell_attr(int sa, int link)
 	if (sa & SA_FIELD)
 		a |= CA_FIELD;
 	if (link) {
-		a |= CA_LINK;
+		/* (what a script alone makes of it looks as the page says) */
+		if ((unsigned long)link > g_page.nlinks || g_page.links[link - 1].kind != LK_CLICK)
+			a |= CA_LINK;
 		if (link - 1 == g_sel && g_sel_shown)
 			a |= CA_REV;
 	}
@@ -584,7 +598,7 @@ static void describe_field(nodeid node, char *buf, size_t n)
 		snprintf(buf, n, "Button: Enter resets the form");
 		break;
 	default:
-		snprintf(buf, n, "A button that needs JavaScript");
+		snprintf(buf, n, pagejs_running() ? "A button" : "A button that needs JavaScript");
 	}
 }
 
@@ -603,6 +617,8 @@ static void link_status(long k, char *buf, size_t n)
 		url_format(u, buf, n, 1);
 	else if (l->kind == LK_FIELD)
 		describe_field(l->node, buf, n);
+	else if (l->kind == LK_CLICK)
+		snprintf(buf, n, "(a script's)");
 	xfree(u);
 }
 
@@ -639,6 +655,12 @@ static void draw_status(void)
 		snprintf(buf, sizeof buf, "%s%s%s %d of %d%s  (z: stop)", g_info,
 			g_info[0] ? "  " : "", g_css_busy ? "style sheets" : "images",
 			done, total, prog);
+	} else if (js_now()) {
+		int total, done;
+
+		pagejs_count(&total, &done);
+		snprintf(buf, sizeof buf, "%s%sscripts %d of %d  (z: stop)", g_info,
+			g_info[0] ? "  " : "", done, total);
 	} else
 		snprintf(buf, sizeof buf, "%s", g_info);
 	scr_put(r, 0, buf, (int)strlen(buf), 0);
@@ -1270,6 +1292,7 @@ static void on_head(void *ctx, int status, const char *ctype,
 		return;
 	}
 	g_doc.img_w = scr_pixels() ? scr_pane_w() : 0;	/* (srcset) */
+	js_flag();
 	html_load_begin(&g_load, &g_doc, charset,
 		!g_gopher && !g_feed && !is_html(ctype));
 	if (g_gopher)
@@ -1474,6 +1497,9 @@ static const char help_html[] =
 	"image_kb = 8192        xmanx: pictures the X server holds at once; the\n"
 	"                       farthest off the screen go first (0: all)\n"
 	"stylesheets = off      ignore pages' &lt;style&gt; (what they hide shows)\n"
+	"javascript = on        run pages' scripts (new: many pages, not all)\n"
+	"javascript_max_kb = N  no script larger than N KB (1024)\n"
+	"javascript_log = FILE  what they say and what goes wrong in them\n"
 	"cache_kb = 2048        the disk cache's size (0: none)\n"
 	"cafile = FILE          the PEM bundle of trusted roots\n"
 	"early_requests = off   send nothing before the certificate is "
@@ -1541,6 +1567,9 @@ enum {
 
 static void doc_reset(void)
 {
+	pagejs_end();
+	g_js_go[0] = '\0';
+	g_js_submit = 0;
 	drop_forms();
 	if (g_have_page) {
 		layout_free(&g_page);
@@ -1695,6 +1724,7 @@ static void finish_doc(const char *frag)
 		pcss_begin(&g_doc, &g_base, g_url);
 		g_css_busy = 1;
 	}
+	js_begin();
 	relayout(0);
 	g_top = 0;
 	snprintf(g_frag, sizeof g_frag, "%s", frag);
@@ -1730,6 +1760,7 @@ static int load_cached(const char *key, const struct cache_meta *m,
 	g_gopher = strcmp(m->type, "text/x-gopher-menu") == 0;
 	g_feed = !g_gopher && feed_type(m->type);
 	g_doc.img_w = scr_pixels() ? scr_pane_w() : 0;	/* (srcset) */
+	js_flag();
 	html_load_begin(&g_load, &g_doc, m->charset,
 		!g_gopher && !g_feed && !is_html(m->type));
 	if (g_gopher)
@@ -2340,6 +2371,17 @@ static int refresh_left(void)
 	return left <= 0 ? 0 : left > 3600000L ? 3600000 : (int)left;
 }
 
+/* ms to wait for a key: until a refresh or a script's timer is due */
+static int until_due(void)
+{
+	int r = refresh_left();
+	long t = pagejs_wait();
+
+	if (t < 0 || (r >= 0 && r < t))
+		return r;
+	return t > 3600000L ? 3600000 : (int)t;
+}
+
 /* go on: the new page takes the place of the one that asked, as a
  * redirect would (Back doesn't land on it, to be sent on again) */
 static void do_refresh(void)
@@ -2629,8 +2671,12 @@ static void choose_option(struct field *f)
 	for (i = 0; i < n; i++)
 		xfree(items[i]);
 	if (pick >= 0) {
+		nodeid at = f->node;
+
 		forms_choose(f, opts[pick]);
 		relayout_keep();
+		js_event(at, "input", NULL);
+		js_event(at, "change", NULL);
 	}
 }
 
@@ -2646,7 +2692,16 @@ static int has_password(nodeid form)
 	return 0;
 }
 
+static void submit_now(nodeid form, nodeid submitter);
+
 static void submit(nodeid form, nodeid submitter)
+{
+	if (form && js_event(form, "submit", NULL))
+		return;
+	submit_now(form, submitter);
+}
+
+static void submit_now(nodeid form, nodeid submitter)
 {
 	struct submission sub;
 	const char *why = "";
@@ -2711,6 +2766,15 @@ static void edit_text(struct field *f)
 		return;
 	forms_set_text(f, buf);
 	relayout_keep();
+	if (pagejs_running()) {
+		nodeid at = f->node;
+
+		js_event(at, "input", NULL);
+		js_event(at, "change", NULL);
+		if (js_event(at, "keydown", "Enter") || js_event(at, "keyup", "Enter")
+			|| g_js_go[0] || (f = forms_field(&g_forms, at)) == NULL)
+			return;
+	}
 	after_text(f);
 }
 
@@ -2789,23 +2853,41 @@ static void field_action(nodeid node)
 		break;
 	case FT_CHECKBOX:
 	case FT_RADIO:
+		/* (ticked first; a script that says no has it as it was) */
 		forms_click(&g_forms, f);
 		relayout_keep();
+		if (js_event(node, "click", NULL)) {
+			if (f->type == FT_CHECKBOX && (f = forms_field(&g_forms, node)) != NULL) {
+				forms_click(&g_forms, f);
+				relayout_keep();
+			}
+			break;
+		}
+		js_event(node, "input", NULL);
+		js_event(node, "change", NULL);
 		break;
 	case FT_SELECT:
 		choose_option(f);
 		break;
 	case FT_SUBMIT:
 	case FT_IMAGE:
+		if (js_event(node, "click", NULL) || (f = forms_field(&g_forms, node)) == NULL
+			|| (!f->form && pagejs_running()))
+			break;
 		submit(f->form, f->node);
 		break;
 	case FT_RESET:
+		if (js_event(node, "click", NULL) || (f = forms_field(&g_forms, node)) == NULL)
+			break;
 		forms_reset(&g_forms, f->form);
 		relayout_keep();
 		message("The form is back as it was.", NULL);
 		break;
 	case FT_BUTTON:
-		message("That button needs JavaScript.", NULL);
+		if (pagejs_running())
+			js_event(node, "click", NULL);
+		else
+			message("That button needs JavaScript.", NULL);
 		break;
 	case FT_FILE:
 		message("Manx can't upload files.", NULL);
@@ -2846,9 +2928,25 @@ static void follow(void)
 		return;
 	}
 	k = &g_page.links[g_sel];
+	if (k->kind == LK_CLICK) {
+		js_event(k->node, "click", NULL);
+		return;
+	}
 	if (k->kind != LK_HREF) {
 		field_action(k->node);
 		return;
+	}
+	if (pagejs_running()) {
+		nodeid at = k->node;
+		long i;
+
+		if (js_event(at, "click", NULL) || g_js_go[0])
+			return;
+		/* (the page may have been laid out again) */
+		if ((i = link_of(at)) < 0)
+			return;
+		g_sel = i;
+		k = &g_page.links[g_sel];
 	}
 	if (link_url(g_sel, buf, sizeof buf) < 0) {
 		message("That link's URL is not usable.", NULL);
@@ -4417,6 +4515,263 @@ static int img_poll(void *ctx, int shown)
 	return 0;
 }
 
+/* --- the page's scripts ------------------------------------------------------ */
+
+static void js_flag(void)
+{
+	/* (pages from the network and files; not Manx's own) */
+	g_doc.scripts = pagejs_on && !g_gopher && !g_feed && strncmp(g_url, "about:", 6) != 0;
+	if (g_doc.scripts)
+		g_doc.byte_cap = 8UL * 1024 * 1024;
+}
+
+/* has the page something for its scripts to do at once? */
+static int js_now(void)
+{
+	return pagejs_running() && pagejs_wait() == 0;
+}
+
+static void h_log(void *ctx, const char *line)
+{
+	if (g_js_log) {
+		fprintf(g_js_log, "%s\n", line);
+		fflush(g_js_log);
+	}
+}
+
+static void h_go(void *ctx, const char *url, int replace)
+{
+	snprintf(g_js_go, sizeof g_js_go, "%s", url);
+	g_js_replace = replace;
+}
+
+static void h_submit(void *ctx, nodeid form)
+{
+	g_js_submit = form;
+}
+
+static int h_ask(void *ctx, int kind, const char *text, char *buf, size_t n)
+{
+	char q[300];
+
+	if (++g_js_asks > 8)		/* (enough of them) */
+		return 0;
+	if (kind == 'p') {
+		snprintf(q, sizeof q, "%.200s: ", text);
+		return prompt(q, buf, n);
+	}
+	snprintf(q, sizeof q, "%.250s  %s", text, kind == 'c' ? "(y/n) " : "(a key)");
+	return confirm(q);
+}
+
+static const char *h_field(void *ctx, nodeid id, int what)
+{
+	static char b[12];
+	struct field *f = g_have_forms ? forms_field(&g_forms, id) : NULL;
+
+	if (f == NULL)
+		return NULL;
+	if (f->type == FT_CHECKBOX || f->type == FT_RADIO)
+		return what == 'v' ? NULL : f->checked ? "1" : "";
+	if (f->type == FT_SELECT) {
+		if (what == 'v')
+			return NULL;
+		snprintf(b, sizeof b, "%u", (unsigned)f->selected);
+		return f->selected ? b : "";
+	}
+	return what == 'v' && f->type != FT_FILE ? f->value ? f->value : "" : NULL;
+}
+
+static void h_set_field(void *ctx, nodeid id, int what, const char *v)
+{
+	struct field *f = g_have_forms ? forms_field(&g_forms, id) : NULL;
+
+	if (f == NULL)
+		return;
+	if (f->type == FT_CHECKBOX || f->type == FT_RADIO) {
+		if (what == 'c' && (f->checked != 0) != (*v != '\0')) {
+			if (f->type == FT_RADIO && !*v)
+				f->checked = 0;
+			else
+				forms_click(&g_forms, f);
+		}
+	} else if (f->type == FT_SELECT) {
+		if (what == 'c')
+			forms_choose(f, (nodeid)atoi(v));
+	} else if (what == 'v')
+		forms_set_text(f, v);
+}
+
+static long page_y(void)
+{
+	const long *tops = g_have_page ? layout_tops(&g_page) : NULL;
+
+	return tops && g_top >= 0 && g_top < (long)g_page.nlines ? tops[g_top] : 0;
+}
+
+static void h_window(void *ctx, int *w, int *h, long *top)
+{
+	if (scr_metrics()) {
+		*w = scr_pane_w();
+		*h = scr_pane_h();
+		*top = page_y();
+	}
+}
+
+/* does node id show, as the page's styles have it now? */
+static int node_shows(nodeid id)
+{
+	struct style s;
+	nodeid k;
+
+	for (k = id; k > 1; k = g_doc.nodes[k].parent) {
+		const char *css = doc_attr(&g_doc, k, ATTR_STYLE), *nid = doc_attr(&g_doc, k, ATTR_ID);
+
+		if (g_doc.nodes[k].type != NODE_ELEM)
+			continue;
+		style_for(g_doc.nodes[k].tag, doc_attr(&g_doc, k, ATTR_HIDDEN), css, nid, &s);
+		if (s.display == D_NONE)
+			return 0;
+		if (g_doc.sheet && (css_style(g_doc.sheet, &g_doc, k, nid, doc_attr(&g_doc, k, ATTR_CLASS),
+			scr_pane_w(), NULL) & CSS_HIDDEN) && !css_inline_shows(css))
+			return 0;
+	}
+	return k == 1;
+}
+
+/* where it is: only roughly, its line's top and the page's width (the layout
+ * doesn't remember elements); 0 when it doesn't show */
+static int h_box(void *ctx, nodeid id, long *b)
+{
+	const long *tops = g_have_page ? layout_tops(&g_page) : NULL;
+	const char *nid = doc_attr(&g_doc, id, ATTR_ID);
+	long ln = -1, k = link_of(id);
+
+	if (!node_shows(id))
+		return 0;
+	if (k >= 0)
+		ln = (long)g_page.links[k].line;
+	else if (nid && *nid)
+		ln = layout_anchor(&g_page, nid);
+	b[0] = 0;
+	b[1] = (tops && ln >= 0 && ln < (long)g_page.nlines ? tops[ln] : 0) - page_y();
+	b[2] = scr_metrics() ? scr_pane_w() : 800;
+	b[3] = 20;
+	return 1;
+}
+
+static void h_scroll(void *ctx, long y)
+{
+	const long *tops = g_have_page ? layout_tops(&g_page) : NULL;
+	long i = 0;
+
+	if (tops == NULL)
+		return;
+	while (i + 1 < (long)g_page.nlines && tops[i + 1] <= y)
+		i++;
+	scroll_to(i);
+}
+
+static void h_focus(void *ctx, nodeid id)
+{
+	select_link(link_of(id));
+}
+
+/* while a script runs: Esc or z ends it; the other keys wait */
+static int h_stop(void *ctx)
+{
+	int k;
+
+	while ((k = scr_getkey(0)) >= 0) {
+		if (k == 27 || k == 'z') {
+			message("The page's script was stopped.", NULL);
+			return 1;
+		}
+		if (k != K_HOVER && g_nkeyq < (int)(sizeof g_keyq / sizeof g_keyq[0]))
+			g_keyq[g_nkeyq++] = k;
+	}
+	return 0;
+}
+
+static void js_begin(void)
+{
+	static const struct js_host h = { NULL, h_log, h_go, h_submit, NULL, h_ask, NULL, NULL,
+		h_field, h_set_field, h_window, h_box, h_scroll, h_focus, NULL, NULL, h_stop, 0 };
+
+	g_js_asks = 0;
+	if (g_doc.scripts)
+		pagejs_begin(&g_doc, &g_base, g_url, &h);
+}
+
+/* a script ran: what it changed taken in, and shown (now, or when there's time) */
+static void js_sync(int now)
+{
+	int what = pagejs_changed(), total, done;
+
+	if (what == 0)
+		return;
+	if (what & JS_NODES) {
+		if (g_have_forms)
+			forms_sync(&g_forms);
+		else
+			make_forms();
+		pimg_sync();
+		g_img_busy = 1;
+		pagejs_synced();
+		pagejs_changed();	/* (fields given their values) */
+	} else
+		pimg_moved();
+	if (html_stylesheets) {
+		pcss_sync((what & JS_CLASS) != 0);
+		pcss_count(&total, &done);
+		if (done < total)
+			g_css_busy = 1;
+	}
+	if (now && !g_css_busy)
+		relayout_same_text();
+	else
+		g_img_relayout = 1;
+}
+
+/* an event at node id: 1 when the page wants nothing more done */
+static int js_event(nodeid id, const char *type, const char *arg)
+{
+	int r;
+
+	if (!pagejs_running())
+		return 0;
+	r = pagejs_event(id, type, arg);
+	js_sync(1);
+	return r;
+}
+
+/* what scripts asked for: 1 when the page has changed for another */
+static int js_wishes(void)
+{
+	static char url[URL_MAX];
+	nodeid f = g_js_submit;
+
+	if (f) {
+		g_js_submit = 0;
+		submit_now(f, 0);
+		return 1;
+	}
+	if (!g_js_go[0])
+		return 0;
+	snprintf(url, sizeof url, "%s", g_js_go);
+	g_js_go[0] = '\0';
+	if (++g_js_hops > 6) {
+		message("The page keeps going on to others: stopped.", NULL);
+		return 0;
+	}
+	if (g_js_replace && !(same_doc(url, g_url) && strchr(url, '#'))) {
+		snprintf(g_refresh_url, sizeof g_refresh_url, "%s", url);
+		do_refresh();
+	} else
+		go_url(url);
+	return 1;
+}
+
 /* a piece of the page's image work, while no key waits */
 static void img_work(void)
 {
@@ -4451,6 +4806,27 @@ static void img_work(void)
 		}
 		return;
 	}
+	if (js_now() || (!g_img_busy && pagejs_running())) {
+		/* then its scripts (the pictures after, but for what waits for
+		 * them); the page laid out when they are through, or now and then */
+		r = pagejs_step(!g_img_busy, img_poll, NULL);
+		if (r == PJS_RAN)
+			js_sync(0);
+		if (g_js_go[0] || g_js_submit || r == PJS_STOPPED)
+			return;
+		now = os_msec();
+		if (g_img_relayout && !g_css_busy && (!js_now()
+			|| now - g_img_relaid > (g_relay_ms > 250 ? 8 * g_relay_ms : 2000))) {
+			g_img_relayout = 0;
+			relayout_same_text();
+			g_img_relaid = os_msec();
+			g_relay_ms = g_img_relaid - now;
+		}
+		if (r != PJS_IDLE || !g_img_busy)
+			return;
+	}
+	if (!g_img_busy)
+		return;
 	/* (the line cut off at the bottom is shown too) */
 	r = pimg_step(&g_page, g_top, view_rows() + 1, img_poll, NULL);
 	now = os_msec();
@@ -4562,6 +4938,11 @@ int main(int argc, char **argv)
 	 * server holds the default twice over) */
 	pimg_limit((unsigned long)config_long("image_kb", 8192) * 1024UL);
 	html_stylesheets = config_bool("stylesheets", 1);
+	pagejs_on = config_bool("javascript", 0);
+	if (config_str("javascript_max_kb", NULL))
+		pagejs_max_kb = atol(config_str("javascript_max_kb", "1024"));
+	if (config_str("javascript_log", NULL))
+		g_js_log = fopen(config_str("javascript_log", ""), "w");
 	{
 		/* link_color: a colour name, or 0-7 (unset: the screen's own,
 		 * cyan on a terminal, blue in a window) */
@@ -4622,6 +5003,8 @@ int main(int argc, char **argv)
 			do_refresh();
 			continue;
 		}
+		if (js_wishes())
+			continue;
 		if (update_bg_poll()) {
 			snprintf(g_msg, sizeof g_msg, "Manx %s is out: about:update "
 				"has it.", update_known());
@@ -4632,14 +5015,15 @@ int main(int argc, char **argv)
 			draw(1);
 		} else
 			draw(0);
-		if ((g_img_busy || g_css_busy) && g_nkeyq == 0) {
+		if ((g_img_busy || g_css_busy || js_now()) && g_nkeyq == 0) {
 			if ((k = scr_getkey(0)) < 0) {
 				/* nothing typed: on with the images, a few
 				 * small ones before the page is drawn again */
 				g_img_drawn = os_msec();
 				do
 					img_work();
-				while ((g_img_busy || g_css_busy) && g_nkeyq == 0
+				while ((g_img_busy || g_css_busy || js_now()) && g_nkeyq == 0
+					&& !g_js_go[0] && !g_js_submit
 					&& os_msec() - g_img_drawn < DRAW_EVERY_MS
 					&& (k = scr_getkey(0)) < 0);
 				if (k >= 0)
@@ -4647,14 +5031,18 @@ int main(int argc, char **argv)
 				continue;
 			}
 		} else
-			k = next_key(refresh_left());	/* (-1: no refresh, wait) */
+			k = next_key(until_due());	/* (-1: no refresh, wait) */
 		/* the pointer moving: the link under it, no key */
 		while (k == K_HOVER) {
 			hover_moved();
 			draw_status();
 			scr_flush(0);
-			k = next_key(refresh_left());
+			k = next_key(until_due());
 		}
+		if (k < 0 && pagejs_running())
+			continue;	/* (a timer of the page's: nothing typed) */
+		if (k >= 0)
+			g_js_hops = 0;
 		if (!g_msg_sticky)
 			g_msg[0] = '\0';
 		g_msg_sticky = 0;
@@ -4802,6 +5190,9 @@ int main(int argc, char **argv)
 				pcss_cancel();
 				pimg_cancel();
 				message("No more images for this page.", NULL);
+			} else if (k == 'z' && js_now()) {
+				pagejs_cancel();
+				message("No more scripts for this page.", NULL);
 			}
 			break;
 		case -1:

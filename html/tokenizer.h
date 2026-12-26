@@ -34,6 +34,9 @@ struct tok_sink {
 	void (*text)(void *ctx, const char *s, size_t n);
 	/* the text of a <style> element (never page text); may be NULL */
 	void (*style)(void *ctx, const char *s, size_t n);
+	/* the text of a <script>, for a page whose scripts run; else NULL (and
+	 * then the attributes for them, ATTR_RAW, aren't kept either) */
+	void (*script)(void *ctx, const char *s, size_t n);
 #ifdef MANX_SVG
 	/* an <svg> as written, from its < to its end tag's >, after its end
 	 * tag's tag(); not one past TOK_SVG_MAX; may be NULL */
@@ -62,6 +65,9 @@ struct tokenizer {
 	char obuf[TOK_OBUF];
 	size_t obuf_len;
 	int oat;			/* its value being read: where, or -1 */
+	char rbuf[TOK_ABUF];		/* ATTR_RAW: name \001 value \002... */
+	size_t rbuf_len;
+	int rat;			/* where the one being read starts, or -1 */
 #endif
 	/* comments, markup declarations, raw-text end tags */
 	int dashes, bang;

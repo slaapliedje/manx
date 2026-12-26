@@ -23,6 +23,12 @@ enum {
  * images are fetched with). The last page's images are forgotten. */
 void pimg_begin(const struct doc *d, const struct url *base, const char *page_url);
 
+/* A script changed the page: its pictures as they are now; those there before
+ * with the same source are kept as they are. */
+void pimg_sync(void);
+/* Only their attributes or texts were: strings that may have moved. */
+void pimg_moved(void);
+
 /* No page any more: free everything. */
 void pimg_end(void);
 

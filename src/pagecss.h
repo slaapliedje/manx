@@ -22,6 +22,10 @@ enum {
  * Referer). The last page's sheets are forgotten. */
 void pcss_begin(struct doc *d, const struct url *base, const char *page_url);
 
+/* A script changed the page: sheets it links that are new are to be read; again:
+ * all the others too, for the rules dropped for want of a class it has now. */
+void pcss_sync(int again);
+
 /* No page any more. */
 void pcss_end(void);
 

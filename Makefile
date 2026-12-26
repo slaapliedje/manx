@@ -167,8 +167,15 @@ ifeq ($(TARGET),tosx86)
 QJSFLAGS += -O3 -march=k6 -fomit-frame-pointer -D__DJGPP -include os/tosx86/tosmath.h
 endif
 
+JS_OBJ := $(B)/js/engine.o $(B)/js/page.o $(B)/js/dom_js.o $(QJS_OBJ)
+ifeq ($(JS),1)
+PAGEJS_OBJ := $(B)/src/pagejs.o $(JS_OBJ)
+else
+PAGEJS_OBJ := $(B)/src/pagejs_none.o
+endif
+
 CRYPT68K := third_party/crypt68k
-INC := -Ios -Inet -Itls -Itext -Ihtml -Istyle -Ilayout -Iimage -Ifrontend -Isrc -Imail -I$(BEARSSL)/inc \
+INC := -Ios -Ijs -Inet -Itls -Itext -Ihtml -Istyle -Ilayout -Iimage -Ifrontend -Isrc -Imail -I$(BEARSSL)/inc \
 	-I$(CRYPT68K)/include
 
 OS_SRC := $(wildcard os/*.c) $(wildcard $(OS)/*.c)
@@ -234,17 +241,17 @@ $(B)/tlsbench: $(B)/spikes/tlsbench.o $(B)/tls/rsavrfy.o $(B)/tls/ecvrfy.o $(B)/
 $(B)/tp_check: $(B)/tests/tp_check.o $(B)/tls/tpoff.o $(B)/tls/tpwipe.o $(B)/tls/tpjob.o $(B)/tls/sigmath.o $(B)/tls/mont.o $(OS_OBJ)
 	$(LD) -o $@ $^ $(LDLIBS)
 
-$(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg_none.o $(FRONT_OBJ) $(HTML_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagejs_none.o $(B)/src/pageimg_none.o $(FRONT_OBJ) $(HTML_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(TERMLIB) $(LDLIBS)
 
-$(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(X11LIB) $(LDLIBS)
 
 # Windows: the same browser in a window of its own (frontend/win32), a
 # GUI program (-mwindows: no console), with its resources (icon, version,
 # the manifest for themed controls and high DPI)
 WIN32_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/win32/*.c)) $(B)/frontend/win32/manx.res.o
-$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -mwindows -o $@ $^ -lgdi32 -luser32 -lcomctl32 -luxtheme -lmsimg32 -lshell32 $(LDLIBS)
 
 $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
@@ -256,7 +263,7 @@ $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 $(B)/os/tosx86/fmath.o: CFLAGS += -fno-builtin
 GEM_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/gem/*.c))
 $(GEM_OBJ): CFLAGS += -Ithird_party/stb -Wno-pointer-sign
-$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) --keep-elf -o $@ $^ -lgem $(LDLIBS)
 
 comma := ,
@@ -289,7 +296,16 @@ $(B)/$(QJS)/%.o: $(QJS)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(QJSFLAGS) -c $< -o $@
 
-$(B)/js/engine.o $(B)/src/jsrun.o: CFLAGS += -I$(QJS) -Ijs
+$(B)/js/engine.o $(B)/js/page.o $(B)/src/jsrun.o $(B)/src/pagejs.o: CFLAGS += -I$(QJS) -Ijs
+
+# js/dom.js as a C string
+$(B)/js/dom_js.c: js/dom.js Makefile
+	@mkdir -p $(dir $@)
+	{ echo 'const char js_dom_text[] ='; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $<; echo ';'; } > $@
+
+$(B)/js/dom_js.o: $(B)/js/dom_js.c
+	$(CC) $(QJSFLAGS) -c $< -o $@
+
 
 $(B)/jsrun: $(B)/src/jsrun.o $(B)/js/engine.o $(QJS_OBJ) $(OS_OBJ)
 	$(LD) -o $@ $^ $(LDLIBS)
@@ -368,6 +384,10 @@ build/test/%: tests/%.c $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(MAIL_OBJ) $(TLS_OBJ)
 	@mkdir -p build/test
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ $(LDLIBS)
 
+build/test/test_dom: tests/test_dom.c $(JS_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+	@mkdir -p build/test
+	$(CC) $(CFLAGS) $(INC) -Ijs $^ -o $@ $(LDLIBS)
+
 # (TOS/x86's allocator: 32-bit, where this machine can)
 build/test/test_alloc: tests/test_alloc.c os/tosx86/alloc.c
 	@mkdir -p build/test
@@ -385,12 +405,13 @@ build/test/test_snprintf: tests/test_snprintf.c os/sysv4/snprintf.c
 INFLATE_PAGES = $(wordlist 1,6,$(wildcard build/corpus/*.html))
 
 test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch $(B)/jsrun
-	@for t in $(filter-out build/test/test_inflate build/test/test_image build/test/test_pss,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
+	@for t in $(filter-out build/test/test_inflate build/test/test_image build/test/test_pss build/test/test_dom,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
 	build/test/test_inflate $$(python3 tests/gen_deflate.py build/test/deflate $(INFLATE_PAGES))
 	@mkdir -p build/test/img
 	python3 tests/gen_images.py build/test/img > build/test/img/manifest
 	build/test/test_image build/test/img
 	$(B)/jsrun tests/engine.js | grep -v '^\[' | tee /dev/stderr | grep -qx 'engine: ok'
+	build/test/test_dom tests/dom/*.html
 	$(B)/tlsbench 50 kat
 	@if openssl version > /dev/null 2>&1; then sh tests/test_pss.sh build/test/test_pss \
 		&& python3 tests/test_tls13.py $(B)/ufetch; else echo 'no openssl: TLS 1.3 not tested'; fi

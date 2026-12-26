@@ -75,3 +75,5 @@ unsigned long pimg_fetching(void)
 {
 	return 0;
 }
+void pimg_sync(void) { }
+void pimg_moved(void) { }

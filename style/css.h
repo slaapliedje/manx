@@ -118,8 +118,26 @@ extern int css_boxes;
 
 /* The sheets read from now on are for d as it is, all of it there: their
  * rules about classes and ids no element of it has are dropped unread (most
- * of a big site's), and take no memory. */
-void css_only_for(struct css_sheet *s, const struct doc *d);
+ * of a big site's), and take no memory.
+ * With scripts the page's classes change. again: the sheet is one read before,
+ * and only its rules dropped then for want of what the page has now are taken
+ * (each where it would have been). */
+void css_only_for(struct css_sheet *s, const struct doc *d, int again);
+
+/* A script gave an element this id or these classes (NULL: none): 1 when rules
+ * were dropped for want of one, and the sheets are to be read again. */
+int css_news(struct css_sheet *s, const char *id, const char *cls);
+
+/* The sheet about to be read is kept whole, whatever the page has now (a
+ * script's <style>, which isn't there to be read again). Before css_begin. */
+void css_whole(struct css_sheet *s);
+
+/* All of them are about to be. */
+void css_reread(struct css_sheet *s);
+
+/* The document was changed by a script: what was found out about its elements
+ * holds no longer. */
+void css_touch(struct css_sheet *s);
 
 
 /* which of struct css_box's fields were said */

@@ -28,6 +28,11 @@ void cookie_set(const struct url *u, const char *header, long now);
  * there are none). */
 size_t cookie_header(const struct url *u, long now, char *buf, size_t n);
 
+/* The same for a page's scripts (document.cookie): HttpOnly ones are neither
+ * told nor set nor replaced. */
+size_t cookie_script_get(const struct url *u, long now, char *buf, size_t n);
+void cookie_script_set(const struct url *u, const char *header, long now);
+
 /* How many are stored; forget them all. */
 int cookie_count(void);
 void cookie_clear(void);

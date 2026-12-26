@@ -174,6 +174,10 @@ int forms_init(struct forms *fs, const struct doc *d)
 
 		if (n->type != NODE_ELEM)
 			continue;
+		if (d->scripts && (n->tag == TAG_FORM || n->tag == TAG_INPUT || n->tag == TAG_SELECT
+			|| n->tag == TAG_TEXTAREA || n->tag == TAG_BUTTON)
+			&& !doc_connected(d, (nodeid)i))
+			continue;	/* (a script took it out) */
 		if (n->tag == TAG_FORM) {
 			last_form = (nodeid)i;
 			continue;
@@ -202,6 +206,39 @@ int forms_init(struct forms *fs, const struct doc *d)
 		f->form = a > 1 ? a : last_form;
 		initial(fs, f);
 	}
+	return 0;
+}
+
+int forms_sync(struct forms *fs)
+{
+	struct forms now;
+	int i;
+
+	if (forms_init(&now, fs->d) < 0) {
+		forms_free(&now);
+		return -1;
+	}
+	for (i = 0; i < now.n; i++) {
+		struct field *f = &now.f[i], *was = forms_field(fs, f->node);
+
+		if (was == NULL || was->type != f->type)
+			continue;
+		f->checked = was->checked;
+		if (f->type != FT_HIDDEN && f->type != FT_SUBMIT && f->type != FT_BUTTON
+			&& f->type != FT_SELECT) {
+			char *t = f->value;
+
+			f->value = was->value;
+			was->value = t;
+		}
+		/* (a list's choice, while it is in it) */
+		if (f->type == FT_SELECT && was->selected && doc_connected(fs->d, was->selected)
+			&& (fs->d->nodes[was->selected].parent == f->node
+			|| fs->d->nodes[fs->d->nodes[was->selected].parent].parent == f->node))
+			f->selected = was->selected;
+	}
+	forms_free(fs);
+	*fs = now;
 	return 0;
 }
 

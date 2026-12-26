@@ -231,6 +231,7 @@ void *ta_realloc(void *p, size_t size)
 {
 	struct block *b, *a;
 	unsigned n, have;
+	int grown = 0;
 	void *q;
 
 	if (p == NULL)
@@ -245,9 +246,12 @@ void *ta_realloc(void *p, size_t size)
 		take(a);		/* into the free one after it */
 		b->size += HEAD + SIZE(a);
 		have = SIZE(b);
+		grown = 1;
 	}
 	if (n <= have) {
-		if (have < BIG)		/* (a pool of its own stays whole) */
+		/* (a pool of its own stays whole; but not all that was free
+		 * beside it is this one's now, up to 4 MB of it) */
+		if (have < BIG || grown)
 			trim(b, n);
 		return p;
 	}

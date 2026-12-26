@@ -1,0 +1,598 @@
+/*
+ * pagejs.c - see pagejs.h.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "bearssl.h"
+#include "os.h"
+#include "tags.h"
+#include "fetch.h"
+#include "cache.h"
+#include "cookie.h"
+#include "entropy.h"
+#include "pagejs.h"
+
+int pagejs_on;
+long pagejs_max_kb = 1024;
+
+#define RUN_MS		15000		/* no script goes on longer than this */
+#define ANSWER_MAX	(2UL * 1024 * 1024)
+#define REQ_MAX		32		/* requests waiting at once */
+
+static struct js_page *g_p;
+static struct doc *g_d;
+static struct js_host g_host;
+static struct url g_base, g_page;
+static char g_url[URL_MAX];
+static int g_local;			/* the page is a file: its scripts may be */
+static enum { ST_SCRIPTS, ST_PICTURES, ST_LIVE, ST_OFF } g_state;
+static size_t g_bytes;			/* scripts read so far */
+static int g_total, g_done;
+static nodeid g_next;			/* the script to fetch or run next, 0 */
+static char *g_src;
+static unsigned long g_due;		/* os_msec() of the next timer */
+static int g_timed;
+static int (*g_poll)(void *ctx, int shown);
+static void *g_poll_ctx;
+static unsigned long g_polled;
+
+static struct req {
+	int id;
+	char method[12];
+	char *url, *headers, *body;
+	size_t len;
+} g_r[REQ_MAX];
+static int g_nr;
+
+/* --- a file for a script --------------------------------------------------------- */
+
+struct got {
+	char *b;
+	size_t n, cap, max;
+	int status, bad, stopped;
+	char *head;			/* its header lines, if wanted */
+	size_t hn, hcap;
+	int want_head;
+	char type[128], cc[200], expires[64], date[64], etag[128], lastmod[64], allow[300];
+	int (*poll)(void *ctx, int shown);
+	void *ctx;
+};
+
+static int grow(char **b, size_t *cap, size_t need)
+{
+	size_t c = *cap ? *cap : 4096;
+	char *q;
+
+	if (need <= *cap)
+		return 0;
+	while (c < need)
+		c *= 2;
+	if ((q = xrealloc(*b, c)) == NULL)
+		return -1;
+	*b = q;
+	*cap = c;
+	return 0;
+}
+
+static void on_head(void *ctx, int status, const char *type, const char *charset,
+	const char *url)
+{
+	struct got *g = ctx;
+
+	g->status = status;
+	snprintf(g->type, sizeof g->type, "%s", type ? type : "");
+}
+
+static void on_header(void *ctx, const char *name, const char *value)
+{
+	struct got *g = ctx;
+	char low[40];
+	size_t i;
+
+	for (i = 0; name[i] && i < sizeof low - 1; i++)
+		low[i] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
+	low[i] = '\0';
+	if (strcmp(low, "cache-control") == 0)
+		snprintf(g->cc, sizeof g->cc, "%s", value);
+	else if (strcmp(low, "expires") == 0)
+		snprintf(g->expires, sizeof g->expires, "%s", value);
+	else if (strcmp(low, "date") == 0)
+		snprintf(g->date, sizeof g->date, "%s", value);
+	else if (strcmp(low, "etag") == 0)
+		snprintf(g->etag, sizeof g->etag, "%s", value);
+	else if (strcmp(low, "last-modified") == 0)
+		snprintf(g->lastmod, sizeof g->lastmod, "%s", value);
+	else if (strcmp(low, "access-control-allow-origin") == 0)
+		snprintf(g->allow, sizeof g->allow, "%s", value);
+	/* (cookies aren't a script's to see) */
+	if (g->want_head && strncmp(low, "set-cookie", 10) != 0
+		&& grow(&g->head, &g->hcap, g->hn + strlen(low) + strlen(value) + 4) == 0)
+		g->hn += (size_t)sprintf(g->head + g->hn, "%s: %s\n", low, value);
+}
+
+static int on_body(void *ctx, const unsigned char *b, size_t n)
+{
+	struct got *g = ctx;
+
+	if (g->n + n > g->max || grow(&g->b, &g->cap, g->n + n + 1) < 0) {
+		g->bad = 1;
+		return -1;
+	}
+	memcpy(g->b + g->n, b, n);
+	g->n += n;
+	if (g->poll && g->poll(g->ctx, 0) < 0) {
+		g->stopped = 1;
+		return -1;
+	}
+	return 0;
+}
+
+static void on_reset(void *ctx)
+{
+	((struct got *)ctx)->n = 0;
+}
+
+static void drop(struct got *g)
+{
+	xfree(g->b);
+	xfree(g->head);
+}
+
+/* url into g (its max, poll, want_head set), by opts; the final URL to final.
+ * 0, -1 it didn't come (whole) */
+static int get(const char *url, const char *method, const struct fetch_opts *o,
+	struct got *g, char *final)
+{
+	struct fetch_cb cb;
+	struct fetch_result *res = xmalloc(sizeof *res);
+	int rc;
+
+	if (res == NULL)
+		return -1;
+	memset(&cb, 0, sizeof cb);
+	cb.ctx = g;
+	cb.head = on_head;
+	cb.header = on_header;
+	cb.body = on_body;
+	cb.reset = on_reset;
+	g->status = 200;
+	rc = fetch_ex(url, method, o, &cb, res);
+	if (rc == 0 && res->status)
+		g->status = res->status;
+	snprintf(final, URL_MAX, "%s", res->url[0] ? res->url : url);
+	xfree(res);
+	if (rc == 0 && !g->bad && grow(&g->b, &g->cap, g->n + 1) == 0) {
+		g->b[g->n] = '\0';	/* (QuickJS wants a NUL past the end) */
+		return 0;
+	}
+	return -1;
+}
+
+static int same_origin(const struct url *a, const struct url *b)
+{
+	return strcmp(a->scheme, b->scheme) == 0 && strcmp(a->host, b->host) == 0
+		&& url_port(a) == url_port(b);
+}
+
+/* src's script, from the cache or the network, into g: 0, 1 stopped (again
+ * later), -1 it can't be had */
+static int script(const char *src, struct got *g)
+{
+	static struct cache_meta m;
+	static struct url u;
+	static char url[URL_MAX], final[URL_MAX];
+	struct fetch_opts o;
+	int no_store;
+	long now = (long)time(NULL);
+
+	if (url_resolve(&g_base, src, &u) < 0 || url_format(&u, url, sizeof url, 0) < 0
+		|| (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)
+		&& (strncmp(url, "file:", 5) || !g_local))
+		|| (strncmp(url, "http://", 7) == 0 && strcmp(g_page.scheme, "https") == 0))
+		return -1;		/* (nor one anybody could have changed on the
+					 * way, on a page nobody could) */
+	if (strncmp(url, "file:", 5) != 0 && cache_lookup(url, &m) && m.fresh_until > now) {
+		g->status = 200;
+		if (cache_read(url, &m, on_body, g) == 0 && !g->bad
+			&& grow(&g->b, &g->cap, g->n + 1) == 0) {
+			g->b[g->n] = '\0';
+			return 0;
+		}
+		return g->stopped ? 1 : -1;
+	}
+	memset(&o, 0, sizeof o);
+	o.referer = g_url;
+	if (get(url, "GET", &o, g, final) < 0)
+		return g->stopped ? 1 : -1;
+	if (g->status != 200)
+		return -1;
+	if (strncmp(url, "file:", 5) != 0) {
+		memset(&m, 0, sizeof m);
+		m.fresh_until = cache_freshness(g->cc[0] ? g->cc : NULL,
+			g->expires[0] ? g->expires : NULL, g->date[0] ? g->date : NULL, now,
+			&no_store);
+		if (!no_store) {
+			snprintf(m.url, sizeof m.url, "%s", url);
+			snprintf(m.location, sizeof m.location, "%s", final);
+			snprintf(m.type, sizeof m.type, "%s", g->type);
+			m.stored = now;
+			snprintf(m.etag, sizeof m.etag, "%s", g->etag);
+			snprintf(m.last_modified, sizeof m.last_modified, "%s", g->lastmod);
+			m.size = (long)g->n;
+			cache_put(&m, (unsigned char *)g->b, g->n);
+		}
+	}
+	return 0;
+}
+
+/* --- requests ------------------------------------------------------------------------ */
+
+static void forget(struct req *r)
+{
+	xfree(r->url);
+	xfree(r->headers);
+	xfree(r->body);
+	memset(r, 0, sizeof *r);
+}
+
+static int h_request(void *ctx, int id, const char *method, const char *url,
+	const char *headers, const char *body, size_t len)
+{
+	struct req *r;
+	size_t i;
+
+	if (g_nr == REQ_MAX || strlen(url) >= URL_MAX || strlen(method) >= sizeof r->method)
+		return -1;
+	for (i = 0; method[i]; i++)
+		if (method[i] < 'A' || method[i] > 'Z')
+			return -1;
+	r = &g_r[g_nr];
+	memset(r, 0, sizeof *r);
+	r->id = id;
+	strcpy(r->method, method);
+	r->url = xstrdup(url);
+	r->headers = xstrdup(headers);
+	if (body && (r->body = xmalloc(len + 1)) != NULL) {
+		memcpy(r->body, body, len);
+		r->body[len] = '\0';
+		r->len = len;
+	}
+	if (!r->url || !r->headers || (body && !r->body)) {
+		forget(r);
+		return -1;
+	}
+	g_nr++;
+	return 0;
+}
+
+/* The headers a script gave, those it may (out, n bytes): 0; 1 there was one a
+ * request to another site needs leave for; the body's type to type. */
+static int their_headers(const char *h, char *out, size_t n, char *type, size_t tn)
+{
+	static const char *const never[] = { "cookie", "host", "origin", "referer", "user-agent",
+		"connection", "content-length", "transfer-encoding", "te", "upgrade", "via", "expect",
+		"keep-alive", "date", "dnt", "trailer", "accept-encoding", "accept-charset", NULL };
+	size_t o = 0;
+	int special = 0, i;
+
+	out[0] = type[0] = '\0';
+	while (*h) {
+		const char *e = strstr(h, "\r\n"), *c = strchr(h, ':');
+		size_t k;
+		char name[64];
+
+		if (e == NULL)
+			break;
+		if (c && c < e && c > h && (k = (size_t)(c - h)) < sizeof name
+			&& memchr(h, '\n', (size_t)(e - h)) == NULL
+			&& memchr(h, '\r', (size_t)(e - h)) == NULL) {
+			memcpy(name, h, k);
+			name[k] = '\0';
+			for (i = 0; never[i] && strcmp(name, never[i]) != 0; i++)
+				;
+			if (strcmp(name, "content-type") == 0) {
+				snprintf(type, tn, "%.*s", (int)(e - c - 2), c + 2);
+				if (strncmp(type, "text/plain", 10) && strncmp(type,
+					"application/x-www-form-urlencoded", 33))
+					special = 1;
+			} else if (!never[i] && strncmp(name, "sec-", 4) && strncmp(name, "proxy-", 6)
+				&& o + (size_t)(e - h) + 3 < n) {
+				memcpy(out + o, h, (size_t)(e - h) + 2);
+				o += (size_t)(e - h) + 2;
+				out[o] = '\0';
+				if (strcmp(name, "accept") && strcmp(name, "accept-language"))
+					special = 1;
+			}
+		}
+		h = e + 2;
+	}
+	return special;
+}
+
+/* The oldest request, sent and answered. A page's own site is asked as it is; of
+ * another only what a form could ask, without cookies, and what it says is the
+ * script's to read only if that site says so (the Fetch standard's CORS, less its
+ * asking for leave first: what would need that isn't sent). */
+static int request(void)
+{
+	static struct url u, f;
+	static char extra[4096], type[200], final[URL_MAX], origin[300];
+	struct req r = g_r[0];
+	struct fetch_opts o;
+	struct got g;
+	int own, special, ok = 0;
+
+	memmove(g_r, g_r + 1, (size_t)--g_nr * sizeof *g_r);
+	memset(&g_r[g_nr], 0, sizeof *g_r);
+	memset(&g, 0, sizeof g);
+	memset(&o, 0, sizeof o);
+	g.max = ANSWER_MAX;
+	g.want_head = 1;
+	if (url_parse(r.url, &u) == URL_OK && (strcmp(u.scheme, "http") == 0
+		|| strcmp(u.scheme, "https") == 0) && !(strcmp(u.scheme, "http") == 0
+		&& strcmp(g_page.scheme, "https") == 0)) {
+		own = same_origin(&u, &g_page);
+		special = their_headers(r.headers, extra, sizeof extra - 400, type, sizeof type);
+		if (own || (!special && (strcmp(r.method, "GET") == 0 || strcmp(r.method, "POST") == 0
+			|| strcmp(r.method, "HEAD") == 0))) {
+			if (url_port(&g_page) == (strcmp(g_page.scheme, "https") == 0 ? 443U : 80U))
+				snprintf(origin, sizeof origin, "%s://%.250s", g_page.scheme, g_page.host);
+			else
+				snprintf(origin, sizeof origin, "%s://%.240s:%u", g_page.scheme,
+					g_page.host, url_port(&g_page));
+			if (!own || (strcmp(r.method, "GET") && strcmp(r.method, "HEAD")))
+				snprintf(extra + strlen(extra), 400, "Origin: %s\r\n", origin);
+			o.body = r.body;
+			o.body_len = r.len;
+			o.body_type = r.body ? type[0] ? type : "text/plain;charset=UTF-8" : NULL;
+			o.referer = g_url;
+			o.extra = extra;
+			o.no_cookies = !own;
+			o.secret = 1;
+			g.poll = g_poll;
+			g.ctx = g_poll_ctx;
+			ok = get(r.url, r.method, &o, &g, final) == 0;
+			if (ok && (url_parse(final, &f) != URL_OK || !same_origin(&f, &g_page))
+				&& strcmp(g.allow, "*") && strcmp(g.allow, origin)) {
+				if (g_host.log)
+					g_host.log(g_host.ctx, "a request to another site, which "
+						"doesn't let this page read the answer");
+				ok = 0;
+			}
+			if (g.stopped) {
+				/* a key: again when it is done with */
+				drop(&g);
+				if (g_nr < REQ_MAX) {
+					memmove(g_r + 1, g_r, (size_t)g_nr++ * sizeof *g_r);
+					g_r[0] = r;
+				} else
+					forget(&r);
+				return PJS_STOPPED;
+			}
+		}
+	}
+	js_page_answer(g_p, r.id, ok ? g.status : 0, ok ? final : "", ok && g.head ? g.head : "",
+		ok ? g.b : NULL, ok ? g.n : 0);
+	drop(&g);
+	forget(&r);
+	g_timed = 0;
+	return PJS_RAN;
+}
+
+/* --- the rest of the browser's side ------------------------------------------------- */
+
+static void h_cookies(void *ctx, char *b, size_t n)
+{
+	cookie_script_get(&g_page, (long)time(NULL), b, n);
+}
+
+static void h_cookie(void *ctx, const char *set)
+{
+	if (strpbrk(set, "\r\n") == NULL)
+		cookie_script_set(&g_page, set, (long)time(NULL));
+}
+
+static void h_random(void *ctx, unsigned char *b, size_t n)
+{
+	static br_hmac_drbg_context rng;
+	static int on;
+	unsigned char seed[32];
+
+	if (!on) {
+		memset(seed, 0, sizeof seed);
+		entropy_extract(seed);	/* (not seeded: never more than Math.random is) */
+		br_hmac_drbg_init(&rng, &br_sha256_vtable, seed, sizeof seed);
+		memset(seed, 0, sizeof seed);
+		on = 1;
+	}
+	br_hmac_drbg_generate(&rng, b, n);
+}
+
+/* while a script runs: is there a key that stops it? */
+static int h_stop(void *ctx)
+{
+	unsigned long now = os_msec();
+
+	if (now - g_polled < 200)
+		return 0;
+	g_polled = now;
+	return g_host.stop ? g_host.stop(g_host.ctx) : 0;
+}
+
+/* --- a page's --------------------------------------------------------------------------- */
+
+void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
+	const struct js_host *host)
+{
+	struct js_host h = *host;
+
+	pagejs_end();
+	if (!d->scripts)
+		return;
+	g_d = d;
+	g_base = *base;
+	g_host = *host;
+	snprintf(g_url, sizeof g_url, "%s", page_url);
+	if (url_parse(page_url, &g_page) != URL_OK)
+		memset(&g_page, 0, sizeof g_page);
+	g_local = strncmp(page_url, "file:", 5) == 0;
+	h.request = h_request;
+	h.cookies = h_cookies;
+	h.cookie = h_cookie;
+	h.random = h_random;
+	h.stop = h_stop;
+	h.run_ms = RUN_MS;
+	g_host.run_ms = RUN_MS;
+	g_state = ST_SCRIPTS;
+	/* (nothing of the engine for a page without a script) */
+	{
+		unsigned long i;
+
+		for (i = 2; i < d->nnodes; i++)
+			if (d->nodes[i].type == NODE_ELEM && d->nodes[i].tag == TAG_SCRIPT)
+				g_total++;
+	}
+	if (g_total == 0 || (g_p = js_page_open(d, page_url, &h)) == NULL)
+		g_state = ST_OFF;
+}
+
+void pagejs_end(void)
+{
+	js_page_close(g_p);
+	g_p = NULL;
+	while (g_nr > 0)
+		forget(&g_r[--g_nr]);
+	xfree(g_src);
+	g_src = NULL;
+	g_next = 0;
+	g_bytes = 0;
+	g_total = g_done = g_timed = 0;
+	g_state = ST_OFF;
+	g_d = NULL;
+}
+
+int pagejs_step(int pictures, int (*poll)(void *ctx, int shown), void *ctx)
+{
+	const char *src;
+
+	if (g_p == NULL || g_state == ST_OFF)
+		return PJS_IDLE;
+	g_poll = poll;
+	g_poll_ctx = ctx;
+	if (g_next == 0 && (g_next = js_page_next(g_p, &src)) != 0) {
+		xfree(g_src);
+		g_src = src ? xstrdup(src) : NULL;
+	}
+	if (g_next) {
+		struct got g;
+		int r = 0;
+
+		memset(&g, 0, sizeof g);
+		if (g_src) {
+			g.max = (size_t)pagejs_max_kb * 1024;
+			g.poll = poll;
+			g.ctx = ctx;
+			if (g_bytes < 10 * g.max)
+				r = script(g_src, &g);
+			else
+				r = -1;
+			if (r > 0) {
+				drop(&g);
+				return PJS_STOPPED;
+			}
+			if (r < 0 && g_host.log) {
+				static char line[600];
+
+				snprintf(line, sizeof line, "%.500s: %s", g_src, g.bad
+					? "too large a script" : "no such script");
+				g_host.log(g_host.ctx, line);
+			}
+		}
+		g_bytes += g.n;
+		js_page_run(g_p, g_next, g_src && r == 0 ? g.b : NULL, g.n);
+		drop(&g);
+		g_next = 0;
+		g_done++;
+		g_timed = 0;
+		return PJS_RAN;
+	}
+	if (g_state == ST_SCRIPTS) {
+		js_page_ready(g_p);
+		g_state = ST_PICTURES;
+		g_timed = 0;
+		return PJS_RAN;
+	}
+	if (g_state == ST_PICTURES && pictures) {
+		js_page_loaded(g_p);
+		g_state = ST_LIVE;
+		g_timed = 0;
+		return PJS_RAN;
+	}
+	if (!g_timed || (g_timed > 0 && (long)(os_msec() - g_due) >= 0)) {
+		int was = g_timed;
+		long ms = js_page_timers(g_p);
+
+		g_timed = ms < 0 ? -1 : 1;
+		g_due = os_msec() + (unsigned long)(ms < 0 ? 0 : ms);
+		if (was > 0)
+			return PJS_RAN;
+	}
+	if (g_nr > 0)
+		return request();
+	return PJS_IDLE;
+}
+
+long pagejs_wait(void)
+{
+	long ms;
+
+	if (g_p == NULL || g_state == ST_OFF)
+		return -1;
+	if (g_next || g_nr || g_state == ST_SCRIPTS || g_timed == 0)
+		return 0;
+	if (g_timed < 0)
+		return -1;
+	ms = (long)(g_due - os_msec());
+	return ms < 0 ? 0 : ms;
+}
+
+int pagejs_event(nodeid id, const char *type, const char *arg)
+{
+	if (g_p == NULL || g_state == ST_OFF)
+		return 0;
+	g_timed = 0;
+	return js_page_event(g_p, id, type, arg);
+}
+
+int pagejs_listens(nodeid id)
+{
+	return g_p && g_state != ST_OFF && js_page_listens(g_p, id);
+}
+
+int pagejs_changed(void)
+{
+	return g_p ? js_page_changed(g_p) : 0;
+}
+
+void pagejs_synced(void)
+{
+	if (g_p)
+		js_page_synced(g_p);
+}
+
+int pagejs_running(void)
+{
+	return g_p != NULL && g_state != ST_OFF;
+}
+
+void pagejs_count(int *total, int *done)
+{
+	*total = g_total > g_done ? g_total : g_done;
+	*done = g_done;
+}
+
+void pagejs_cancel(void)
+{
+	g_state = ST_OFF;
+}

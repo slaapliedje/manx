@@ -23,6 +23,7 @@ struct node {
 /* node flags */
 #define NF_COPY		1	/* the parser's copy of a formatting element
 				 * (HTML5 opens them again past a block) */
+#define NF_CLICK	2	/* a script listens for clicks on it */
 
 #define DOC_MAX_NODES	65535U
 
@@ -46,6 +47,9 @@ struct doc {
 					 * the page is read (only that one is
 					 * kept); 0: none shown, so srcset and
 					 * data-src aren't kept at all */
+	int scripts;			/* scripts will see it: their text is kept,
+					 * and every attribute (ATTR_RAW); what is in
+					 * a <noscript> isn't shown */
 };
 
 /* An empty document with its root node; byte_cap bounds the memory it
@@ -107,6 +111,28 @@ void doc_add_text(struct doc *d, nodeid parent, const char *s, size_t n);
  */
 char *doc_text_reserve(struct doc *d, nodeid parent, size_t max);
 void doc_text_commit(struct doc *d, size_t written);
+
+/*
+ * Changes by a script (js/page.c). Nodes keep their numbers; what is taken out
+ * stays, in no parent, and may go back in. Text and attributes are written
+ * again at their pool's end - which may move: pointers into it from before a
+ * change are no good after it.
+ */
+nodeid doc_new(struct doc *d, int type, int tag);	/* in no parent; 0: full */
+/* id (and what is in it) into parent before its child `before' (0: last);
+ * from where it was. 0, or -1: it would be in itself. */
+int doc_insert(struct doc *d, nodeid parent, nodeid id, nodeid before);
+int doc_set_text(struct doc *d, nodeid id, const char *s, size_t n);
+int doc_connected(const struct doc *d, nodeid id);	/* is it in the page? */
+
+/* An attribute by its name in small letters, kept by itself or in ATTR_RAW:
+ * its value (a static copy for the latter), or NULL. Set to NULL: taken away. */
+const char *doc_get(const struct doc *d, nodeid id, const char *name);
+int doc_set(struct doc *d, nodeid id, const char *name, const char *value);
+/* the names of all it has, each NUL-ended, and an empty one, into out */
+void doc_names(const struct doc *d, nodeid id, char *out, size_t n);
+/* An element's name: its tag's, or what an unknown one was called. */
+const char *doc_name(const struct doc *d, nodeid id);
 
 /* reading */
 #define DOC_NODE(d, id)	(&(d)->nodes[id])

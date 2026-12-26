@@ -82,6 +82,27 @@ fill:
 	for (k = 0; k < N; k++)
 		ta_free(p[k]);
 	check_lists();
+	{	/* one that grows beside megabytes free takes what it needs only */
+		static void *g[24];
+
+		for (i = 0; i < 24; i++)
+			g[i] = ta_malloc(900 * 1024);
+		for (i = 0; i < 24; i++)
+			if (i % 6) {
+				ta_free(g[i]);
+				g[i] = NULL;
+			} else
+				g[i] = ta_realloc(g[i], 100);
+		for (i = 0; i < 24; i += 6) {
+			g[i] = ta_realloc(g[i], 2000);
+			if (ta_size(g[i]) > 2100) {
+				printf("FAIL alloc: %lu KB for 2\n", (unsigned long)ta_size(g[i]) / 1024);
+				return 1;
+			}
+			ta_free(g[i]);
+		}
+		check_lists();
+	}
 	printf("alloc: ok (%lu KB taken at the end)\n", (unsigned long)taken / 1024);
 	return 0;
 }

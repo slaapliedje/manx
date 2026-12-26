@@ -77,6 +77,10 @@ struct fetch_opts {
 	const char *body_type;		/* its Content-Type */
 	const char *referer;		/* sent only to the same origin */
 	const char *extra;		/* more header lines ("X: y\r\n"...) */
+	int no_cookies;			/* none sent (a script's, to another site),
+					 * nor names and passwords */
+	int secret;			/* what is in it may be: only sent after the
+					 * certificate check */
 };
 
 /* fetch with opts (may be NULL). A body is never sent before the

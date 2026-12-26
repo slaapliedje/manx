@@ -184,7 +184,13 @@ struct css_sheet {
 	int nfsz;
 	struct cvar *vars;		/* NVSLOT of them, once there is one */
 	int nvars;
-	unsigned char *seen;		/* css_only_for's (NULL: not asked) */
+	unsigned char *seen;		/* css_only_for's (NULL: not asked): three
+					 * maps - those the page has had; those a
+					 * rule was dropped for want of; the first,
+					 * as it was when the sheets were last read */
+	int again;			/* reading them for the second time */
+	int whole;			/* this one with all its rules (css_whole) */
+	unsigned char was_read[SEEN_BYTES];	/* the first when last read */
 	const struct doc *only;		/* ... its document, while they are read */
 	struct lvar *lvars;		/* NLSLOT of them, once there is one */
 	int nlvars;
@@ -3681,48 +3687,88 @@ static unsigned long cpool_add(struct css_sheet *s, int url, const char *v, size
 }
 
 #define SEEN(s, h)	((s)->seen[((h) ^ (h) >> 13) % (SEEN_BYTES * 8UL) / 8])
+#define MISSED(s, h)	(*(&SEEN(s, h) + SEEN_BYTES))
 #define SEEN_BIT(h)	(1 << (((h) ^ (h) >> 13) % (SEEN_BYTES * 8UL) & 7))
 
-void css_only_for(struct css_sheet *s, const struct doc *d)
+/* the ids and classes given, into the first map: 1 if one was missed */
+static int note(struct css_sheet *s, const char *id, const char *cls)
 {
-	unsigned long id, h;
+	unsigned long h;
+	int missed = 0;
 
-	if (s->seen == NULL && (s->seen = xmalloc(SEEN_BYTES)) == NULL)
-		return;
-	memset(s->seen, 0, SEEN_BYTES);
-	s->only = d;
-	for (id = 1; id < d->nnodes; id++) {
-		const char *v;
+	if (id && *id) {
+		h = hash_bytes(id, strlen(id));
+		if (!(SEEN(s, h) & SEEN_BIT(h)))
+			missed = MISSED(s, h) & SEEN_BIT(h);
+		SEEN(s, h) |= SEEN_BIT(h);
+	}
+	while (cls && *cls) {
+		const char *w;
 
-		if (d->nodes[id].type != NODE_ELEM || !d->nodes[id].data)
-			continue;
-		if ((v = doc_attr(d, (nodeid)id, ATTR_ID)) != NULL && *v) {
-			h = hash_bytes(v, strlen(v));
+		while (is_space((unsigned char)*cls))
+			cls++;
+		for (w = cls; *cls && !is_space((unsigned char)*cls); cls++)
+			;
+		if (cls > w) {
+			h = hash_bytes(w, (size_t)(cls - w));
+			if (!(SEEN(s, h) & SEEN_BIT(h)))
+				missed |= MISSED(s, h) & SEEN_BIT(h);
 			SEEN(s, h) |= SEEN_BIT(h);
 		}
-		if ((v = doc_attr(d, (nodeid)id, ATTR_CLASS)) != NULL)
-			while (*v) {
-				const char *w;
-
-				while (is_space((unsigned char)*v))
-					v++;
-				for (w = v; *v && !is_space((unsigned char)*v); v++)
-					;
-				if (v > w) {
-					h = hash_bytes(w, (size_t)(v - w));
-					SEEN(s, h) |= SEEN_BIT(h);
-				}
-			}
 	}
+	return missed != 0;
+}
+
+int css_news(struct css_sheet *s, const char *id, const char *cls)
+{
+	return s && s->seen ? note(s, id, cls) : 0;
+}
+
+void css_touch(struct css_sheet *s)
+{
+	if (s == NULL)
+		return;
+	s->gen++;
+	s->npath = 0;
+	s->sib_par = s->sib_at = 0;
+}
+
+void css_whole(struct css_sheet *s)
+{
+	if (s)
+		s->whole = 1;
+}
+
+void css_reread(struct css_sheet *s)
+{
+	if (s && s->seen)
+		memcpy(s->seen + 2 * SEEN_BYTES, s->was_read, SEEN_BYTES);
+}
+
+void css_only_for(struct css_sheet *s, const struct doc *d, int again)
+{
+	unsigned long id;
+
+	if (s->seen == NULL) {
+		if ((s->seen = xmalloc(3 * SEEN_BYTES)) == NULL)
+			return;
+		memset(s->seen, 0, 3 * SEEN_BYTES);
+	}
+	s->again = again;
+	s->only = d;
+	for (id = 1; id < d->nnodes; id++)
+		if (d->nodes[id].type == NODE_ELEM && d->nodes[id].data)
+			note(s, doc_attr(d, (nodeid)id, ATTR_ID), doc_attr(d, (nodeid)id, ATTR_CLASS));
+	memcpy(s->was_read, s->seen, SEEN_BYTES);
 }
 
 /* can one of the selectors p to e be about the page (as far as its classes
  * and ids say, see css_only_for)? */
-static int may_match(const struct css_sheet *s, const char *p, const char *e)
+static int may_match_by(const struct css_sheet *s, size_t map, const char *p, const char *e)
 {
 	int alive = 1, depth = 0;
 
-	if (s->seen == NULL)
+	if (s->seen == NULL || s->whole)
 		return 1;
 	while (p < e) {
 		int c = *p++;
@@ -3747,11 +3793,20 @@ static int may_match(const struct css_sheet *s, const char *p, const char *e)
 				continue;
 			}
 			h = hash_bytes(name, (size_t)k);
-			if (!(SEEN(s, h) & SEEN_BIT(h)))
+			if (!((&SEEN(s, h))[map] & SEEN_BIT(h))) {
 				alive = 0;
+				if (map == 0)
+					MISSED(s, h) |= SEEN_BIT(h);
+			}
 		}
 	}
 	return alive;
+}
+
+static int may_match(const struct css_sheet *s, const char *p, const char *e)
+{
+	return may_match_by(s, 0, p, e)
+		&& !(s->again && s->seen && may_match_by(s, 2 * SEEN_BYTES, p, e));
 }
 
 static void el_info(const struct doc *d, nodeid n, const char *id, const char *cls,
@@ -3812,6 +3867,9 @@ static void end_rule(struct css_sheet *s)
 	char vbuf[512];
 	int vars;
 
+	/* (counted all, the dropped too: read again, each has its place) */
+	if ((s->order & 0xFFFF) != 0xFFFF)
+		s->order++;
 	if (s->plong || s->plen == 0)
 		return;
 	boxes = css_boxes && box_mentions(d, s->dlen);
@@ -4028,8 +4086,6 @@ static void end_rule(struct css_sheet *s)
 		r = &s->rules[s->nrules];
 		r->spec = spec;
 		r->order = s->order;
-		if ((s->order & 0xFFFF) != 0xFFFF)
-			s->order++;
 		r->cmp = (unsigned short)s->ncmps;
 		r->ncmp = (unsigned short)n;
 		r->media = media;
@@ -4333,6 +4389,7 @@ void css_end(struct css_sheet *s)
 	if (s->on && s->state == P_DECLS && s->depth == 0)
 		end_rule(s);
 	s->on = 0;
+	s->again = s->whole = 0;
 }
 
 /* --- matching ---------------------------------------------------------------- */

@@ -1,0 +1,46 @@
+no script
+lib 4
+<b>{{x}}</b>
+old false b text 7 2 1 true true
+t=new&c=on&r=2&s=a&x=text
+before
+submitting f
+submitting f
+[submit]
+http://test.example/dir/pic.png http://test.example/dir/other.html#x #x http://test.example/z?y=1&y=2#k https://a.b/c/e
+http://h/p?a=1&b=x+y%26 x y&
+sync
+attr who null you
+attr who you me
+<x-hi who="me"><b>Hi you</b></x-hi> true
+v 2 null
+a=1; b=2
+[c sure?]
+[p name]
+true answer
+[a hey]
+TWFueA== Manx é😀 0
+true false block true
+[go http://test.example/dir/page.html?q=1#there]
+[go http://test.example/dir/next.html]
+/pushed 1
+ReferenceError: undefinedThing is not defined
+    at <eval> (<script 31>:24:45)
+
+promise
+micro
+seen 4 childList 2
+after an error
+InternalError: interrupted
+    at <eval> (<script 33>:1:67)
+
+after a loop
+put in true
+200 true yes http://test.example/api?x=1
+GET http://test.example/api?x=1
+404 hi
+TypeError Failed to fetch
+xhr 200 http://test.example/dir/data.json application/json
+tick
+later 5 3
+later 20

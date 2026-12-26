@@ -79,6 +79,7 @@ struct pent {
 	void *scr;			/* on the screen, sw x sh */
 	int sw, sh, bw, bh;
 	unsigned gen;			/* g_gen: laid out as an image */
+	unsigned long hash;		/* its src's (pimg_sync: still the same?) */
 	long line;			/* where this layout shows it (-1: a
 					 * layer's, or not as an image) */
 };
@@ -372,22 +373,16 @@ static void other_svgs(const struct doc *d, struct pent *e)
 }
 #endif
 
-void pimg_begin(const struct doc *d, const struct url *base, const char *page_url)
+/* the page's pictures into g_e[], none fetched yet */
+static void gather(void)
 {
+	const struct doc *d = g_d;
 	unsigned long id;
 	int n = 0;
 
-	pimg_end();
-	if (scr_pixels() == NULL)
-		return;
-	g_d = d;
-	g_base = *base;
-	snprintf(g_referer, sizeof g_referer, "%s", page_url ? page_url : "");
-	/* (a page from the network gets no local files: a fifo or a tty
-	 * would hang the reading - <base href> can't change that) */
-	g_local = strncmp(g_referer, "file:", 5) == 0;
 	for (id = 2; id < d->nnodes; id++)
 		if (d->nodes[id].type == NODE_ELEM
+			&& (!d->scripts || doc_connected(d, (nodeid)id))
 			&& (d->nodes[id].tag == TAG_IMG || d->nodes[id].tag == TAG_IMAGE
 			|| IN_PAGE(d, id) || doc_object_image(d, (nodeid)id)))
 			n++;
@@ -404,6 +399,10 @@ void pimg_begin(const struct doc *d, const struct url *base, const char *page_ur
 
 		if (d->nodes[id].type != NODE_ELEM)
 			continue;
+		if (d->scripts && (d->nodes[id].tag == TAG_IMG || d->nodes[id].tag == TAG_IMAGE
+			|| d->nodes[id].tag == TAG_SVG || d->nodes[id].tag == TAG_OBJECT)
+			&& !doc_connected(d, (nodeid)id))
+			continue;	/* (a script took it out) */
 #ifdef MANX_SVG
 		if (IN_PAGE(d, id)) {
 			/* an <svg> in the page: all here already */
@@ -448,6 +447,79 @@ void pimg_begin(const struct doc *d, const struct url *base, const char *page_ur
 			&& tiny(doc_attr(d, (nodeid)id, ATTR_HEIGHT))))
 			e->state = P_SKIP;
 	}
+	for (n = 0; n < g_n; n++) {
+		const char *s = g_e[n].src;
+
+		for (g_e[n].hash = 5381; s && *s; s++)
+			g_e[n].hash = g_e[n].hash * 33 + (unsigned char)*s;
+	}
+}
+
+void pimg_sync(void)
+{
+	struct pent *was = g_e;
+	int nwas = g_n, i, k = 0;
+
+	if (g_d == NULL)
+		return;
+	g_e = NULL;
+	g_n = 0;
+	gather();
+	/* (both in the order of their nodes) */
+	for (i = 0; i < nwas; i++) {
+		struct pent *o = &was[i], *e;
+		const char *src;
+		char *own;
+
+		while (k < g_n && g_e[k].node < o->node)
+			k++;
+		e = k < g_n && g_e[k].node == o->node ? &g_e[k] : NULL;
+		if (e && e->src && o->hash == e->hash && o->state != P_SKIP && e->state != P_SKIP) {
+			/* (its strings may have moved: the new one's) */
+			src = e->src;
+			own = e->own;
+			if (e->data)
+				drop_data(e);
+			*e = *o;
+			o->own = NULL;
+			o->data = NULL;
+			o->scr = NULL;
+			e->src = src;
+			e->own = own;
+		} else {
+			drop_data(o);
+			drop_scr(o);
+		}
+		xfree(o->own);
+	}
+	xfree(was);
+}
+
+void pimg_moved(void)
+{
+	int i;
+
+	for (i = 0; i < g_n; i++) {
+		struct pent *e = &g_e[i];
+
+		if (e->own == NULL && e->src)
+			e->src = g_d->nodes[e->node].tag == TAG_OBJECT ? doc_object_image(g_d, e->node)
+				: doc_attr(g_d, e->node, ATTR_SRC);
+	}
+}
+
+void pimg_begin(const struct doc *d, const struct url *base, const char *page_url)
+{
+	pimg_end();
+	if (scr_pixels() == NULL)
+		return;
+	g_d = d;
+	g_base = *base;
+	snprintf(g_referer, sizeof g_referer, "%s", page_url ? page_url : "");
+	/* (a page from the network gets no local files: a fifo or a tty
+	 * would hang the reading - <base href> can't change that) */
+	g_local = strncmp(g_referer, "file:", 5) == 0;
+	gather();
 }
 
 static struct pent *find(nodeid node)

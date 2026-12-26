@@ -90,7 +90,8 @@ struct limage {
 #endif
 };
 
-enum { LK_HREF = 1, LK_FIELD };
+enum { LK_HREF = 1, LK_FIELD,
+	LK_CLICK };			/* anything a script listens for clicks on */
 
 struct llink {
 	nodeid node;			/* the <a> (or the form field) */

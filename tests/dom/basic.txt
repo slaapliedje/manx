@@ -1,0 +1,29 @@
+one two|7|DIV|First title
+<p>Hello <b>bold</b> &amp; <i title="x&quot;y">it</i></p>
+Hello bold & it
+three true
+3 2 3 3
+<ul id="list"><li>1</li><li class="sel">2</li><li>3</li><li>four<hr></li></ul>
+false 3
+1,2,2.5,2.6,3
+<table><tbody><tr><td>x</td></tr></tbody></table><p>y</p>
+<table><tbody><tr><td>1</td><td>2</td></tr></tbody></table>2
+color: red; margin-top: 3px; background-color: blue;5
+<my-thing style="color: red; margin-top: 3px; background-color: blue;" some-attr="5" data-foo-bar="z">inside</my-thing>
+q<em></em>0
+true
+nulljstruetrueundefined
+SyntaxError
+HierarchyRequestError
+document 1 true
+inline click a
+listener a a 2
+body
+true
+<p id="w">written</p>
+w loading
+[title]
+New
+true
+ready interactive
+load complete /dir/page.html?q=1#top

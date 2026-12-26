@@ -1,0 +1,31 @@
+<!DOCTYPE html><html class="no-js" lang=en><head><title>First  title</title>
+<script>document.documentElement.className = 'js'; var early = document.body === null || document.body !== null;</script></head>
+<body><div id=a class="one two" data-user-id=7 onclick="log2('inline ' + event.type + ' ' + this.id)"><p>Hello <b>bold</b> &amp; <i title="x&quot;y">it</i></p></div>
+<ul id=list><li>1<li class=sel>2<li>3</ul><my-thing some-attr=5>inside</my-thing>
+<script>
+function log2(s) { console.log(s); }
+const $ = s => document.querySelector(s), a = document.getElementById('a');
+log2(a.className + '|' + a.dataset.userId + '|' + a.tagName + '|' + document.title);
+log2(a.innerHTML); log2(a.textContent);
+a.classList.add('three'); a.classList.remove('one'); a.classList.toggle('two', false); log2(a.className + ' ' + a.classList.contains('three'));
+log2(document.querySelectorAll('#list > li').length + ' ' + $('li.sel').textContent + ' ' + $('li:nth-child(3)').innerHTML + ' ' + $('li:not(.sel):last-child').textContent);
+const li = document.createElement('li'); li.append('four', document.createElement('hr')); $('#list').appendChild(li); log2($('#list').outerHTML);
+li.remove(); log2(li.isConnected + ' ' + $('#list').children.length);
+$('.sel').insertAdjacentHTML('afterend', '<li>2.5</li><li>2.6'); log2([...$('#list').children].map(e => e.textContent).join());
+a.innerHTML = '<table><tr><td>x</table><p>y'; log2(a.innerHTML);
+$('tr').innerHTML = '<td>1<td>2'; log2($('table').outerHTML + $('table').rows[0].cells.length);
+$('my-thing').style.color = 'red'; $('my-thing').style.setProperty('margin-top', '3px'); $('my-thing').style.backgroundColor = 'blue'; log2($('my-thing').getAttribute('style') + $('my-thing').getAttribute('some-attr'));
+$('my-thing').dataset.fooBar = 'z'; log2($('my-thing').outerHTML);
+const f = document.createDocumentFragment(); f.append('q', document.createElement('em')); $('my-thing').replaceChildren(f); log2($('my-thing').innerHTML + f.childNodes.length);
+log2(a === $('#a') && $('#a').parentNode === document.body && document.body.contains(a) && a.closest('body') === document.body);
+log2(String($('.missing')) + $('html').className + (window === self) + (window.a === a) + typeof nothing);
+try { document.querySelector('p['); } catch (e) { log2(e.name); }
+try { a.appendChild(document.body); } catch (e) { log2(e.name); }
+a.addEventListener('click', e => { log2('listener ' + e.target.id + ' ' + e.currentTarget.id + ' ' + e.eventPhase); });
+document.addEventListener('click', e => log2('document ' + e.eventPhase + ' ' + e.bubbles), true); document.body.onclick = () => { log2('body'); return false; };
+a.click(); log2(a.dispatchEvent(new CustomEvent('own', { detail: 5, cancelable: true })));
+document.write('<p id=w>written</p>'); log2(document.currentScript.nextSibling.outerHTML);
+log2(document.body.lastElementChild.id + ' ' + document.readyState);
+document.addEventListener('DOMContentLoaded', () => log2('ready ' + document.readyState)); window.onload = () => log2('load ' + document.readyState + ' ' + location.pathname + location.search + location.hash);
+document.title = 'New'; log2(document.title); log2(a.cloneNode(true).outerHTML === a.outerHTML);
+</script>

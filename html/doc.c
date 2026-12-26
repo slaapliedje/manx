@@ -199,6 +199,269 @@ static int is_ws(char c)
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
+
+/* --- changes by a script ------------------------------------------------------ */
+
+nodeid doc_new(struct doc *d, int type, int tag)
+{
+	struct node *n;
+	nodeid id;
+
+	if (d->nnodes > DOC_MAX_NODES - 1 || grow(d, (void **)&d->nodes, &d->cap_nodes,
+		d->nnodes + 1, sizeof *d->nodes) < 0) {
+		d->truncated = 0;	/* (the page is still whole) */
+		return 0;
+	}
+	id = (nodeid)d->nnodes++;
+	n = &d->nodes[id];
+	memset(n, 0, sizeof *n);
+	n->type = (unsigned char)type;
+	n->tag = (unsigned char)tag;
+	return id;			/* (data 0: no text, no attributes) */
+}
+
+int doc_insert(struct doc *d, nodeid parent, nodeid id, nodeid before)
+{
+	nodeid k, prev = 0;
+
+	for (k = parent; k; k = d->nodes[k].parent)
+		if (k == id)
+			return -1;
+	if (before == id)
+		before = d->nodes[id].next;
+	if (d->nodes[id].parent)
+		doc_unlink(d, id);
+	d->last_text = 0;
+	for (k = d->nodes[parent].first; k && k != before; k = d->nodes[k].next)
+		prev = k;
+	if (k == 0) {
+		append_child(d, parent, id);
+		return 0;
+	}
+	d->nodes[id].parent = parent;
+	d->nodes[id].next = before;
+	if (prev)
+		d->nodes[prev].next = id;
+	else
+		d->nodes[parent].first = id;
+	return 0;
+}
+
+int doc_set_text(struct doc *d, nodeid id, const char *s, size_t n)
+{
+	d->last_text = 0;
+	if (d->nodes[id].data && n <= strlen(d->text + d->nodes[id].data)) {
+		memmove(d->text + d->nodes[id].data, s, n);
+		d->text[d->nodes[id].data + n] = '\0';
+		return 0;
+	}
+	if (grow(d, (void **)&d->text, &d->text_cap, d->text_len + n + 1, 1) < 0) {
+		d->truncated = 0;
+		return -1;
+	}
+	memcpy(d->text + d->text_len, s, n);
+	d->text[d->text_len + n] = '\0';
+	d->nodes[id].data = d->text_len;
+	d->text_len += n + 1;
+	return 0;
+}
+
+int doc_connected(const struct doc *d, nodeid id)
+{
+	while (id > 1)
+		id = d->nodes[id].parent;
+	return id == 1;
+}
+
+/* attribute attr of id set (NULL: gone): its list again, at the end */
+static int attr_put(struct doc *d, nodeid id, int attr, const char *value)
+{
+	unsigned long from = d->nodes[id].data, at = d->attr_len, end = from;
+	size_t n = value ? strlen(value) : 0;
+
+	if (n > ATTR_VALUE_MAX)
+		return -1;
+	while (d->attr[end])
+		end += ATTR_HDR + ATTR_LEN(d->attr + end) + 1;
+	if (grow(d, (void **)&d->attr, &d->attr_cap, at + (end - from) + n + ATTR_HDR + 2, 1) < 0) {
+		d->truncated = 0;
+		return -1;
+	}
+	while (d->attr[from]) {
+		unsigned long k = ATTR_HDR + ATTR_LEN(d->attr + from) + 1;
+
+		if (d->attr[from] != attr) {
+			memcpy(d->attr + d->attr_len, d->attr + from, k);
+			d->attr_len += k;
+		}
+		from += k;
+	}
+	if (value) {
+		unsigned char *p = d->attr + d->attr_len;
+
+		p[0] = (unsigned char)attr;
+		p[1] = (unsigned char)(n >> 16);
+		p[2] = (unsigned char)(n >> 8);
+		p[3] = (unsigned char)n;
+		memcpy(p + ATTR_HDR, value, n + 1);
+		d->attr_len += ATTR_HDR + n + 1;
+	}
+	d->attr[d->attr_len++] = 0;
+	d->nodes[id].data = at;
+	return 0;
+}
+
+/* name's entry in ATTR_RAW's value v: its value (*n bytes), or NULL */
+static const char *raw_find(const char *v, const char *name, size_t *n)
+{
+	size_t k = strlen(name);
+
+	while (v && *v) {
+		const char *e = strchr(v, '\002');
+
+		if (e == NULL)
+			break;
+		if (strncmp(v, name, k) == 0 && v[k] == '\001') {
+			*n = (size_t)(e - v) - k - 1;
+			return v + k + 1;
+		}
+		v = e + 1;
+	}
+	return NULL;
+}
+
+const char *doc_get(const struct doc *d, nodeid id, const char *name)
+{
+	static char *buf;
+	static size_t cap;
+	int a = attr_lookup(name);
+	const char *v;
+	size_t n;
+
+	if (a != ATTR_NONE)
+		return doc_attr(d, id, a);
+	if ((v = raw_find(doc_attr(d, id, ATTR_RAW), name, &n)) == NULL)
+		return NULL;
+	if (n + 1 > cap) {
+		char *q = xrealloc(buf, n + 256);
+
+		if (q == NULL)
+			return NULL;
+		buf = q;
+		cap = n + 256;
+	}
+	memcpy(buf, v, n);
+	buf[n] = '\0';
+	return buf;
+}
+
+int doc_set(struct doc *d, nodeid id, const char *name, const char *value)
+{
+	int a = attr_lookup(name), r;
+	const char *old, *v;
+	size_t n, k = strlen(name), vn = value ? strlen(value) : 0, on;
+	char *b, *w;
+
+	if (d->nodes[id].type != NODE_ELEM || k == 0 || strpbrk(name, "\001\002 \t\n")
+		|| (value && strpbrk(value, "\001\002")))
+		return -1;
+	if (a != ATTR_NONE)
+		return attr_put(d, id, a, value);
+	/* ATTR_RAW without it, and with it at the end */
+	old = doc_attr(d, id, ATTR_RAW);
+	on = old ? strlen(old) : 0;
+	if ((b = xmalloc(on + k + vn + 3)) == NULL)
+		return -1;
+	w = b;
+	if ((v = raw_find(old, name, &n)) != NULL) {
+		const char *from = v - k - 1;
+
+		memcpy(w, old, (size_t)(from - old));
+		w += from - old;
+		memcpy(w, v + n + 1, (size_t)(old + on - (v + n + 1)));
+		w += old + on - (v + n + 1);
+	} else {
+		memcpy(w, old ? old : "", on);
+		w += on;
+	}
+	if (value) {
+		memcpy(w, name, k);
+		w += k;
+		*w++ = '\001';
+		memcpy(w, value, vn);
+		w += vn;
+		*w++ = '\002';
+	}
+	*w = '\0';
+	r = attr_put(d, id, ATTR_RAW, *b ? b : NULL);
+	/* and for style sheets, its words */
+	if (r == 0 && attr_other(name)) {
+		char words[1024];
+		const char *p = b;
+		size_t o = 0;
+
+		while (*p) {
+			const char *m = strchr(p, '\001'), *e = strchr(p, '\002');
+			size_t nk = (size_t)(m - p), all = (size_t)(e - p), i;
+			char nm[64];
+
+			if (nk < sizeof nm) {
+				memcpy(nm, p, nk);
+				nm[nk] = '\0';
+				if (attr_other(nm) && o + 2 * nk + 3 < sizeof words) {
+					memcpy(words + o, p, nk);
+					o += nk;
+					words[o++] = ' ';
+					if (all <= 64 && o + all + 2 < sizeof words) {
+						for (i = 0; i < all; i++)
+							words[o++] = p[i] == '\001' ? '='
+								: is_ws(p[i]) ? '\002' : p[i];
+						words[o++] = ' ';
+					}
+				}
+			}
+			p = e + 1;
+		}
+		words[o] = '\0';
+		r = attr_put(d, id, ATTR_OTHERS, o ? words : NULL);
+	}
+	xfree(b);
+	return r;
+}
+
+void doc_names(const struct doc *d, nodeid id, char *out, size_t n)
+{
+	const unsigned char *p;
+	size_t o = 0;
+
+	if (d->nodes[id].type == NODE_ELEM)
+		for (p = d->attr + d->nodes[id].data; *p; p = ATTR_NEXT(p)) {
+			const char *v = (const char *)p + ATTR_HDR, *nm = attr_name(*p), *e;
+
+			if (*p == ATTR_RAW) {
+				for (; *v && (e = strchr(v, '\001')) != NULL; v = strchr(e, '\002') + 1)
+					if (o + (size_t)(e - v) + 2 < n) {
+						memcpy(out + o, v, (size_t)(e - v));
+						o += (size_t)(e - v);
+						out[o++] = '\0';
+					}
+			} else if (strchr(nm, ':') == NULL && o + strlen(nm) + 2 < n) {
+				strcpy(out + o, nm);
+				o += strlen(nm) + 1;
+			}
+		}
+	out[o] = '\0';
+}
+
+const char *doc_name(const struct doc *d, nodeid id)
+{
+	const char *v;
+
+	if (d->nodes[id].tag == TAG_UNKNOWN && (v = doc_attr(d, id, ATTR_TAGNAME)) != NULL)
+		return v;
+	return tag_name(d->nodes[id].tag);
+}
+
 /* a picture this can show (not by its name AVIF) */
 static int showable(const char *u, const char *ue)
 {

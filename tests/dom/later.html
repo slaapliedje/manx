@@ -1,0 +1,28 @@
+<body><form id=f action="/go" name=ff><input name=t value=old><input type=checkbox name=c><input type=radio name=r value=1 checked><input type=radio name=r value=2>
+<select name=s><option value=a>A<option value=b selected>B</select><textarea name=x>text</textarea><button id=b>Go</button></form><div id=out></div><img id=im src=pic.png><a id=l href="other.html#x">l</a>
+<script src=lib.js></script><script src=missing.js onerror="console.log('no script')"></script><script type=module>console.log('a module')</script><script type="text/template" id=tpl><b>{{x}}</b></script>
+<script>
+const L = console.log, f = document.forms[0], q = s => document.querySelector(s);
+L(lib(2)); L(q('#tpl').innerHTML);
+L(f.t.value, f.c.checked, f.s.value, f.x.value, f.elements.length, f.r.length, f.r.value, f === document.forms.ff, f instanceof HTMLElement);
+f.t.value = 'new'; f.c.checked = true; f.s.value = 'a'; document.querySelectorAll('[name=r]')[1].checked = true;
+L(new URLSearchParams(new FormData(f)).toString());
+const n = document.createElement('input'); n.name = 'made'; n.value = 'before'; f.append(n); L(n.value);
+f.addEventListener('submit', e => { L('submitting', e.target.id); if (n.value !== 'go') e.preventDefault(); }); q('#b').click(); n.value = 'go'; q('#b').click();
+L(q('#im').src, q('#l').href, q('#l').hash, new URL('../z?y=1&y=2#k', location.href).href, new URL('https://a.b:443/c/./d/../e').href);
+const u = new URL('http://h/p?a=1'); u.searchParams.set('b', 'x y&'); L(u.href, u.searchParams.get('b'));
+setTimeout(() => L('later 20'), 20); setTimeout((a, b) => L('later 5', a + b), 5, 1, 2); const iv = setInterval(() => { L('tick'); clearInterval(iv); }, 1); const no = setTimeout(() => L('never'), 1); clearTimeout(no);
+Promise.resolve().then(() => L('promise')); queueMicrotask(() => L('micro')); L('sync');
+fetch('/api?x=1').then(r => { L(r.status, r.ok, r.headers.get('x-test'), r.url); return r.json(); }).then(j => L(j.method, j.url));
+fetch('missing', { method: 'POST', body: 'hi' }).then(async r => L(r.status, (await r.json()).body)); fetch('broken').catch(e => L(e.name, e.message));
+const x = new XMLHttpRequest(); x.open('GET', 'data.json'); x.onreadystatechange = () => { if (x.readyState === 4) L('xhr', x.status, JSON.parse(x.responseText).url, x.getResponseHeader('content-type')); }; x.send();
+new MutationObserver((r, o) => { L('seen', r.length, r[0].type, r[0].addedNodes.length); o.disconnect(); }).observe(q('#out'), { childList: true, subtree: true }); q('#out').innerHTML = '<i>1</i><script>L("not run")<\/script>'; q('#out').append('2');
+const s = document.createElement('script'); s.textContent = 'L("put in", document.currentScript === s)'; document.body.append(s);
+class Hi extends HTMLElement { static observedAttributes = ['who']; connectedCallback() { this.innerHTML = '<b>Hi ' + this.getAttribute('who') + '</b>'; } attributeChangedCallback(n, o, v) { L('attr', n, o, v); } }
+q('#out').innerHTML = '<x-hi who=you></x-hi>'; customElements.define('x-hi', Hi); q('x-hi').setAttribute('who', 'me'); L(q('#out').innerHTML, q('x-hi') instanceof Hi);
+localStorage.setItem('k', 'v'); localStorage.z = 3; L(localStorage.k, localStorage.length, localStorage.getItem('no')); document.cookie = 'a=1; path=/'; document.cookie = 'b=2'; L(document.cookie);
+L(confirm('sure?'), prompt('name', 'x')); alert('hey'); L(btoa('Manx'), atob('TWFueA=='), new TextDecoder().decode(new TextEncoder().encode('é😀')), structuredClone({ a: [1, new Date(0)] }).a[1].getTime());
+L(matchMedia('(min-width: 600px)').matches, matchMedia('(max-width: 600px)').matches, getComputedStyle(document.body).display, q('#b').matches('form > button, x'));
+location.hash = '#there'; location.href = 'next.html'; history.pushState({ p: 1 }, '', '/pushed'); L(location.pathname, history.state.p);
+window.addEventListener('error', () => {}); undefinedThing.x;
+</script><script>L('after an error'); (function loop() { if (window.stopIt) loop(); })(); for (;;) ;</script><script>L('after a loop')</script>

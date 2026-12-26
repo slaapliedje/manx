@@ -220,6 +220,8 @@ static int make_room(long now, size_t bytes)
 	return s_n < COOKIE_MAX && s_bytes + bytes <= COOKIE_BYTES_MAX;
 }
 
+static int s_script;		/* it is a script asking */
+
 static void store(const char *name, const char *value, const char *domain,
 	const char *path, long expires, int host_only, int secure,
 	int http_only, long now)
@@ -234,6 +236,8 @@ static void store(const char *name, const char *value, const char *domain,
 		c = &s_jar[i];
 		if (strcmp(c->name, name) == 0 && strcmp(c->domain, domain) == 0
 			&& strcmp(c->path, path) == 0) {
+			if (s_script && c->http_only)
+				return;
 			order = c->order;
 			drop(i);
 			break;
@@ -366,12 +370,31 @@ void cookie_set(const struct url *u, const char *header, long now)
 		}
 	}
 	/* a Secure cookie only from https */
+	if (s_script && http_only)
+		return;
 	if (secure && strcmp(u->scheme, "https") != 0)
 		return;
 	if (have_max_age)
 		expires = max_age <= 0 ? 1 : cookie_time_add(now, max_age);
 	store(name, value, domain, path, expires, host_only, secure, http_only,
 		now);
+}
+
+size_t cookie_script_get(const struct url *u, long now, char *buf, size_t n)
+{
+	size_t r;
+
+	s_script = 1;
+	r = cookie_header(u, now, buf, n);
+	s_script = 0;
+	return r;
+}
+
+void cookie_script_set(const struct url *u, const char *header, long now)
+{
+	s_script = 1;
+	cookie_set(u, header, now);
+	s_script = 0;
 }
 
 size_t cookie_header(const struct url *u, long now, char *buf, size_t n)
@@ -390,7 +413,8 @@ size_t cookie_header(const struct url *u, long now, char *buf, size_t n)
 
 		if ((c->host_only ? strcmp(u->host, c->domain) == 0
 			: domain_match(u->host, c->domain))
-			&& path_match(path, c->path) && (!c->secure || https))
+			&& path_match(path, c->path) && (!c->secure || https)
+			&& !(s_script && c->http_only))
 			pick[np++] = i;
 	}
 	/* longer paths first, then older (RFC 6265 5.4) */

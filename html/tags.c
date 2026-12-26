@@ -73,8 +73,8 @@ static const char *const attrs[ATTR_COUNT] = {
 	"disabled", "enctype", "face", "for", "height", "hidden", "href",
 	"http-equiv", "id", "label", "lang", "maxlength", "media", "method",
 	"multiple",
-	"name", "nowrap", "o:thers", "placeholder", "readonly", "rel", "reversed", "rows",
-	"rowspan", "selected", "size", "src", "srcset", "start", "style", "target",
+	"name", "nowrap", "o:thers", "placeholder", "r:aw", "readonly", "rel", "reversed", "rows",
+	"rowspan", "selected", "size", "src", "srcset", "start", "style", "t:agname", "target",
 	"title", "type", "valign", "value", "width",
 };
 

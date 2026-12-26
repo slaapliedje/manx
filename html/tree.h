@@ -56,6 +56,7 @@ void tree_init(struct tree *b, struct doc *d);
 /* the tokenizer's sink functions */
 void tree_tag(void *ctx, const struct tok_tag *t);
 void tree_text(void *ctx, const char *s, size_t n);
+void tree_script(void *ctx, const char *s, size_t n);
 void tree_style(void *ctx, const char *s, size_t n);
 #ifdef MANX_SVG
 void tree_svg(void *ctx, const char *s, size_t n);
