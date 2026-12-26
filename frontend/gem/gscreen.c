@@ -2,8 +2,11 @@
  * gscreen.c - the screen of screen.h in a GEM window (TOS/x86): the page in
  * proportional fonts, the window's controls, a menu bar, the mouse. Its
  * structure is win32/wscreen.c's: everything is drawn into a picture the
- * size of the window's work area (32 bits a pixel), which goes to the
- * screen where it changed, through the window's rectangle list.
+ * size of the window's work area, which goes to the screen where it
+ * changed, through the window's rectangle list. On a screen of 16 bits a
+ * pixel the picture has its pixels too, and the VDI copies it as it is;
+ * else it has 32, made into the screen's on the way. A frame like the one
+ * before is not drawn again, only the pictures in it that gained rows.
  *
  * Text is UTF-8. The glyphs come from TrueType fonts in the browser's
  * directory (FONTS\SANS.TTF, SANSB, SANSI, SANSBI, MONO, MONOB: Liberation
@@ -97,8 +100,9 @@ struct cell {
 
 static int app = -1, vh, planes, win = -1;
 static int desk_w, desk_h;
-static unsigned char *bbits;		/* the picture: BGRX, top-down */
-static int bb_w, bb_h;
+static unsigned char *bbits;		/* the picture, top-down: 5-6-5 bits a pixel */
+static int b16;				/* (b16), or BGRX */
+static int bb_w, bb_h, bb_s;		/* its size; pixels a row takes */
 static int win_x, win_y, win_w, win_h;	/* the work area */
 static int closing;
 static int sized;			/* the work area changed size */
@@ -113,7 +117,8 @@ static int px_mode;			/* the page in fonts, in a pane */
 static struct lmetrics metrics;
 static int cur_row = -1, cur_col = -1;
 static int drawn_row = -1, drawn_col = -1;
-static int dx0, dy0, dx1, dy1, dirty_any;	/* what the window hasn't got yet */
+static struct { int x0, y0, x1, y1; } dirty[8];	/* what the window hasn't got yet */
+static int ndirty;
 static int clx0, cly0, clx1, cly1;	/* drawing stays in here */
 
 /* --- fonts ---------------------------------------------------------------- */
@@ -258,7 +263,23 @@ static int font_width(struct wfont *f, const char *s, int n)
 
 static unsigned char *bb_px(int x, int y)
 {
-	return bbits + ((size_t)y * (size_t)bb_w + (size_t)x) * 4;
+	return bbits + ((size_t)y * (size_t)bb_s + (size_t)x) * (b16 ? 2 : 4);
+}
+
+static unsigned short to16(COLORREF c)
+{
+	return (unsigned short)((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F));
+}
+
+/* a pixel of 5-6-5 bits (as spread by SPREAD, green out of the way of the
+ * others, so that all three are blended at once) a 32nds of the way to c */
+#define SPREAD(p)	(((unsigned)(p) | (unsigned)(p) << 16) & 0x07E0F81FU)
+static unsigned short blend16(unsigned short d, unsigned spread_c, unsigned a)
+{
+	unsigned b = SPREAD(d);
+
+	b = (b + ((spread_c - b) * a >> 5)) & 0x07E0F81FU;
+	return (unsigned short)(b | b >> 16);
 }
 
 /* one glyph, its origin at x on the baseline */
@@ -280,6 +301,15 @@ static void draw_glyph(const struct glyph *g, int x, int base, COLORREF fg)
 		if (y0 + j < cly0 || y0 + j >= cly1 || i0 >= i1)
 			continue;
 		d = bb_px(x0 + i0, y0 + j);
+		if (b16) {
+			unsigned short *q = (unsigned short *)(void *)d;
+			unsigned sc = SPREAD(to16(fg));
+
+			for (i = i0; i < i1; i++, q++)
+				if (s[i])
+					*q = blend16(*q, sc, ((unsigned)s[i] + 4) >> 3);
+			continue;
+		}
 		for (i = i0; i < i1; i++, d += 4) {
 			unsigned a = s[i];
 
@@ -431,6 +461,25 @@ static void fill(int x0, int y0, int x1, int y1, COLORREF c)
 		x1 = clx1;
 	if (y1 > cly1)
 		y1 = cly1;
+	if (b16) {
+		unsigned p = to16(c);
+		unsigned two = p << 16 | p;
+
+		for (y = y0; y < y1 && x0 < x1; y++) {
+			unsigned short *d = (unsigned short *)(void *)bb_px(x0, y);
+			int n = x1 - x0;
+
+			if ((size_t)d & 2) {
+				*d++ = (unsigned short)p;
+				n--;
+			}
+			for (; n >= 2; n -= 2, d += 2)
+				*(unsigned int *)(void *)d = two;
+			if (n > 0)
+				*d = (unsigned short)p;
+		}
+		return;
+	}
 	for (y = y0; y < y1 && x0 < x1; y++) {
 		unsigned int *d = (unsigned int *)(void *)bb_px(x0, y);
 
@@ -446,32 +495,40 @@ static void clip_all(void)
 	cly1 = bb_h;
 }
 
+/* box x0, y0 - x1, y1 has changed: added to the boxes to show, those that
+ * touch it taken in */
 static void dirt(int x0, int y0, int x1, int y1)
 {
+	int i;
+
 	if (x0 >= x1 || y0 >= y1)
 		return;
-	if (!dirty_any) {
-		dx0 = x0;
-		dy0 = y0;
-		dx1 = x1;
-		dy1 = y1;
-		dirty_any = 1;
-		return;
+	for (i = 0; i < ndirty; ) {
+		if ((x0 <= dirty[i].x1 && x1 >= dirty[i].x0 && y0 <= dirty[i].y1
+				&& y1 >= dirty[i].y0) || ndirty == (int)(sizeof dirty / sizeof dirty[0])) {
+			if (dirty[i].x0 < x0)
+				x0 = dirty[i].x0;
+			if (dirty[i].y0 < y0)
+				y0 = dirty[i].y0;
+			if (dirty[i].x1 > x1)
+				x1 = dirty[i].x1;
+			if (dirty[i].y1 > y1)
+				y1 = dirty[i].y1;
+			dirty[i] = dirty[--ndirty];
+			i = 0;
+		} else
+			i++;
 	}
-	if (x0 < dx0)
-		dx0 = x0;
-	if (y0 < dy0)
-		dy0 = y0;
-	if (x1 > dx1)
-		dx1 = x1;
-	if (y1 > dy1)
-		dy1 = y1;
+	dirty[ndirty].x0 = x0;
+	dirty[ndirty].y0 = y0;
+	dirty[ndirty].x1 = x1;
+	dirty[ndirty++].y1 = y1;
 }
 
 static int make_backbuffer(int w, int h)
 {
 	unsigned char *nb, *old = bbits;
-	int y, ow = bb_w, oh = bb_h;
+	int y, ow = bb_w, oh = bb_h, os = bb_s, px = b16 ? 2 : 4;
 
 	if (w < 1)
 		w = 1;
@@ -479,29 +536,32 @@ static int make_backbuffer(int w, int h)
 		h = 1;
 	if (bbits && w == bb_w && h == bb_h)
 		return 0;
-	if ((nb = xmalloc((size_t)w * (size_t)h * 4)) == NULL)
+	/* (rows of whole words: the VDI's bitmaps are) */
+	if ((nb = xmalloc((size_t)((w + 15) & ~15) * (size_t)h * (size_t)px)) == NULL)
 		return -1;
 	bbits = nb;
 	bb_w = w;
+	bb_s = (w + 15) & ~15;
 	bb_h = h;
 	clip_all();
 	fill(0, 0, w, h, c_bg);
 	/* what was there stays until it is drawn again */
 	for (y = 0; old && y < h && y < oh; y++)
-		memcpy(nb + (size_t)y * (size_t)w * 4, old + (size_t)y * (size_t)ow * 4,
-			(size_t)(w < ow ? w : ow) * 4);
+		memcpy(nb + (size_t)y * (size_t)bb_s * (size_t)px,
+			old + (size_t)y * (size_t)os * (size_t)px,
+			(size_t)(w < ow ? w : ow) * (size_t)px);
 	xfree(old);
 	return 0;
 }
 
 /* Box x0, y0 - x1, y1 of the picture onto the screen, wherever the window
- * shows: made into the screen's pixels once, then copied by the VDI a
- * rectangle of the window's list at a time. */
+ * shows: copied by the VDI a rectangle of the window's list at a time (made
+ * into the screen's pixels first, where the picture has others). */
 static void show(int x0, int y0, int x1, int y1)
 {
 	static unsigned char *vbuf;
 	static size_t vcap;
-	int bytes = planes > 24 ? 4 : planes > 16 ? 3 : 2, w, x, y;
+	int bytes = planes > 24 ? 4 : planes > 16 ? 3 : 2, w, x, y, ox = x0, oy = y0;
 	size_t need;
 	MFDB src, dst;
 	GRECT r;
@@ -517,6 +577,17 @@ static void show(int x0, int y0, int x1, int y1)
 		y1 = win_h;
 	if (x0 >= x1 || y0 >= y1 || win < 0)
 		return;
+	memset(&src, 0, sizeof src);
+	memset(&dst, 0, sizeof dst);
+	if (b16) {			/* as it is */
+		ox = oy = 0;
+		src.fd_addr = bbits;
+		src.fd_w = (short)bb_s;
+		src.fd_h = (short)bb_h;
+		src.fd_wdwidth = (short)(bb_s / 16);
+		src.fd_nplanes = (short)planes;
+		goto copy;
+	}
 	w = (x1 - x0 + 15) & ~15;
 	need = (size_t)w * (size_t)(y1 - y0) * (size_t)bytes;
 	if (need > vcap) {
@@ -530,13 +601,7 @@ static void show(int x0, int y0, int x1, int y1)
 		const unsigned int *s = (const unsigned int *)(const void *)bb_px(x0, y);
 		unsigned char *d = vbuf + (size_t)(y - y0) * (size_t)w * (size_t)bytes;
 
-		if (planes == 16) {
-			unsigned short *q = (unsigned short *)(void *)d;
-
-			for (x = x0; x < x1; x++, s++)
-				*q++ = (unsigned short)((*s >> 8 & 0xF800) | (*s >> 5 & 0x07E0)
-					| (*s >> 3 & 0x001F));
-		} else if (planes == 15) {
+		if (planes == 15) {
 			unsigned short *q = (unsigned short *)(void *)d;
 
 			for (x = x0; x < x1; x++, s++)
@@ -551,13 +616,12 @@ static void show(int x0, int y0, int x1, int y1)
 		} else
 			memcpy(d, s, (size_t)(x1 - x0) * 4);
 	}
-	memset(&src, 0, sizeof src);
-	memset(&dst, 0, sizeof dst);
 	src.fd_addr = vbuf;
 	src.fd_w = (short)w;
 	src.fd_h = (short)(y1 - y0);
 	src.fd_wdwidth = (short)(w / 16);
 	src.fd_nplanes = (short)planes;
+copy:
 	wind_update(BEG_UPDATE);
 	graf_mouse(M_OFF, NULL);
 	wind_get_grect(win, WF_FIRSTXYWH, &r);
@@ -579,10 +643,10 @@ static void show(int x0, int y0, int x1, int y1)
 		if (e > desk_h)
 			e = desk_h;
 		if (a < c && b < e) {
-			xy[0] = (short)(a - win_x - x0);
-			xy[1] = (short)(b - win_y - y0);
-			xy[2] = (short)(c - 1 - win_x - x0);
-			xy[3] = (short)(e - 1 - win_y - y0);
+			xy[0] = (short)(a - win_x - ox);
+			xy[1] = (short)(b - win_y - oy);
+			xy[2] = (short)(c - 1 - win_x - ox);
+			xy[3] = (short)(e - 1 - win_y - oy);
 			xy[4] = (short)a;
 			xy[5] = (short)b;
 			xy[6] = (short)(c - 1);
@@ -597,10 +661,10 @@ static void show(int x0, int y0, int x1, int y1)
 
 static void show_dirty(void)
 {
-	if (!dirty_any)
-		return;
-	dirty_any = 0;
-	show(dx0, dy0, dx1, dy1);
+	while (ndirty) {
+		ndirty--;
+		show(dirty[ndirty].x0, dirty[ndirty].y0, dirty[ndirty].x1, dirty[ndirty].y1);
+	}
 }
 
 /* --- the controls' state ------------------------------------------------- */
@@ -1156,6 +1220,7 @@ void scr_text(int x, int y, int asc, const char *s, int n, int attr, int face)
 	}
 	memcpy(rtext + rtext_len, s, (size_t)n);
 	r = &runs[nruns++];
+	memset(r, 0, sizeof *r);
 	r->x = (short)x;
 	r->y = (short)y;
 	r->a = (short)asc;
@@ -1234,12 +1299,9 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 	return 1;
 }
 
-/* one run (its text in text), onto the back buffer */
-static void paint_run(const struct run *r, const char *text)
+static void paint_run_at(const struct run *r, const char *t, struct wfont *f, int x,
+	int base)
 {
-	struct wfont *f = face_font(r->attr, r->face);
-	int x = pane_x() + PANE_IN + r->x, base = pane_y() + r->y + r->a;
-	const char *t = text + r->off;
 	int w = look_width(r->attr, r->face, t, (int)r->n);
 	COLORREF fg = c_fg, bg = c_bg;
 	int fillbg = 0;
@@ -1268,6 +1330,18 @@ static void paint_run(const struct run *r, const char *text)
 		hline(x, x + w, base + 1, fg);
 }
 
+/* one run (its text in text), onto the back buffer */
+static void paint_run(const struct run *r, const char *text)
+{
+	struct wfont *f = face_font(r->attr, r->face);
+	int x = pane_x() + PANE_IN + r->x, base = pane_y() + r->y + r->a;
+	const char *t = text + r->off;
+
+	if (base + f->descent + 3 < cly0 || base - f->ascent - 3 > cly1 || x > clx1)
+		return;		/* (not in what is drawn now) */
+	paint_run_at(r, t, f, x, base);
+}
+
 /* --- images ----------------------------------------------------------------- */
 
 struct wimg {
@@ -1276,6 +1350,7 @@ struct wimg {
 	unsigned char *mask;		/* (w + 7) / 8 x h bits, or NULL: all shown */
 	unsigned char *rgba;		/* w x h RGBA: rows to blend (NULL: none) */
 	unsigned char *blend;		/* h: row y is in rgba */
+	int new0, new1;			/* rows gained since they were drawn: new0..new1 */
 };
 
 #define WIMG_BLEND_MAX	(16L * 1024 * 1024)	/* pixels: no bigger image blends */
@@ -1352,6 +1427,7 @@ void *scr_image_new(int w, int h, int masked)
 	memset(im, 0, sizeof *im);
 	im->w = w;
 	im->h = h;
+	im->new1 = h;			/* (all of it: not drawn yet) */
 	n = (size_t)w * (size_t)h;
 	im->px = xmalloc(n * 4);
 	if (masked)
@@ -1372,6 +1448,19 @@ void *scr_image_new(int w, int h, int masked)
 	return im;
 }
 
+/* row y of an image is new */
+static void news(struct wimg *im, int y)
+{
+	if (im->new0 >= im->new1) {
+		im->new0 = y;
+		im->new1 = y + 1;
+	} else if (y < im->new0)
+		im->new0 = y;
+	else if (y >= im->new1)
+		im->new1 = y + 1;
+	img_dirty = 1;
+}
+
 void scr_image_row(void *img, int y, const unsigned char *px,
 	const unsigned char *mask)
 {
@@ -1388,7 +1477,7 @@ void scr_image_row(void *img, int y, const unsigned char *px,
 		else
 			memset(im->mask + (size_t)y * mb, 0xFF, mb);
 	}
-	img_dirty = 1;
+	news(im, y);
 }
 
 void scr_image_alpha(void *img, int y, const unsigned char *rgba)
@@ -1410,6 +1499,7 @@ void scr_image_alpha(void *img, int y, const unsigned char *rgba)
 	}
 	memcpy(im->rgba + (size_t)y * (size_t)im->w * 4, rgba, (size_t)im->w * 4);
 	im->blend[y] = 1;
+	news(im, y);
 }
 
 void scr_image_draw(void *img, int x, int y, int w, int h, int attr)
@@ -1454,31 +1544,45 @@ static void put_pixel(const struct wimg *im, int sx, int sy, int dx, int dy)
 {
 	unsigned char *d = bb_px(dx, dy);
 	const unsigned char *s;
+	unsigned a = 255, r, g, b;
 
 	if (im->rgba && im->blend[sy]) {
-		unsigned a;
-
 		s = im->rgba + ((size_t)sy * (size_t)im->w + (size_t)sx) * 4;
-		a = s[3];
-		if (a == 0)
+		if ((a = s[3]) == 0)
 			return;
-		if (a == 255) {
-			d[0] = s[2];
-			d[1] = s[1];
-			d[2] = s[0];
+		r = s[0];
+		g = s[1];
+		b = s[2];
+	} else {
+		if (!mask_bit(im, sx, sy))
 			return;
-		}
-		d[0] = (unsigned char)((s[2] * a + d[0] * (255 - a) + 127) / 255);
-		d[1] = (unsigned char)((s[1] * a + d[1] * (255 - a) + 127) / 255);
-		d[2] = (unsigned char)((s[0] * a + d[2] * (255 - a) + 127) / 255);
-		return;
+		s = im->px + ((size_t)sy * (size_t)im->w + (size_t)sx) * 4;
+		b = s[0];
+		g = s[1];
+		r = s[2];
 	}
-	if (!mask_bit(im, sx, sy))
-		return;
-	s = im->px + ((size_t)sy * (size_t)im->w + (size_t)sx) * 4;
-	d[0] = s[0];
-	d[1] = s[1];
-	d[2] = s[2];
+	if (b16) {
+		unsigned short *q = (unsigned short *)(void *)d;
+		unsigned short c = (unsigned short)((r << 8 & 0xF800) | (g << 3 & 0x07E0) | b >> 3);
+
+		if (a != 255) {		/* (finely: 32 steps would show in a gradient) */
+			unsigned p = *q, k = 255 - a;
+
+			r = r * a + (p >> 11) * 255 / 31 * k;
+			g = g * a + (p >> 5 & 63) * 255 / 63 * k;
+			b = b * a + (p & 31) * 255 / 31 * k;
+			c = (unsigned short)((r / 2056 << 11) | (g / 1024 << 5) | b / 2056);
+		}
+		*q = c;
+	} else if (a == 255) {
+		d[0] = (unsigned char)b;
+		d[1] = (unsigned char)g;
+		d[2] = (unsigned char)r;
+	} else {
+		d[0] = (unsigned char)((b * a + d[0] * (255 - a) + 127) / 255);
+		d[1] = (unsigned char)((g * a + d[1] * (255 - a) + 127) / 255);
+		d[2] = (unsigned char)((r * a + d[2] * (255 - a) + 127) / 255);
+	}
 }
 
 /* an image's rows onto the window at x, y (its top left), clipped to
@@ -1498,9 +1602,19 @@ static void copy_image(const struct wimg *im, int x, int y, int w, int h)
 		y1 = cy1;
 	if (x0 >= x1 || y0 >= y1)
 		return;
-	for (j = y0; j < y1; j++)
+	for (j = y0; j < y1; j++) {
+		if (b16 && im->mask == NULL && !(im->rgba && im->blend[j - y])) {
+			const unsigned int *f = (const unsigned int *)(const void *)(im->px
+				+ ((size_t)(j - y) * (size_t)im->w + (size_t)(x0 - x)) * 4);
+			unsigned short *q = (unsigned short *)(void *)bb_px(x0, j);
+
+			for (i = x0; i < x1; i++)
+				*q++ = to16(*f++);
+			continue;
+		}
 		for (i = x0; i < x1; i++)
 			put_pixel(im, i - x, j - y, i, j);
+	}
 }
 
 static void frame(int x, int y, int w, int h, COLORREF c)
@@ -1881,8 +1995,8 @@ static void paint_cells(void)
 	}
 }
 
-/* the pane of this frame onto the back buffer, afresh */
-static void paint_pane(void)
+/* box x0, y0 - x1, y1 of the pane of this frame into the picture, afresh */
+static void paint_pane(int x0, int y0, int x1, int y1)
 {
 	int i;
 
@@ -1894,6 +2008,14 @@ static void paint_pane(void)
 		cx1 = bb_w;
 	if (cy1 > bb_h)
 		cy1 = bb_h;
+	if (cx0 < x0)
+		cx0 = x0;
+	if (cy0 < y0)
+		cy0 = y0;
+	if (cx1 > x1)
+		cx1 = x1;
+	if (cy1 > y1)
+		cy1 = y1;
 	if (cx0 >= cx1 || cy0 >= cy1)
 		return;
 	clx0 = cx0;
@@ -1910,6 +2032,76 @@ static void paint_pane(void)
 	paint_cells();
 	clip_all();
 	dirt(cx0, cy0, cx1, cy1);
+}
+
+/* what this frame's pane shows, as a number: the same as the last one's,
+ * and there is nothing to draw */
+static unsigned long hash(unsigned long h, const void *p, size_t n)
+{
+	const unsigned char *b = p;
+
+	while (n--)
+		h = (h ^ *b++) * 16777619UL & 0xFFFFFFFFUL;
+	return h;
+}
+
+static unsigned long frame_hash(void)
+{
+	unsigned long h = 2166136261UL;
+	int r, c;
+
+	h = hash(h, rdraws, (size_t)nrdraws * sizeof *rdraws);
+	h = hash(h, idraws, (size_t)nidraws * sizeof *idraws);
+	h = hash(h, runs, (size_t)nruns * sizeof *runs);
+	h = hash(h, rtext, rtext_len);
+	h = hash(h, text_px, sizeof text_px);
+	h = hash(h, &zoom_pct, sizeof zoom_pct);
+	for (r = 1; r < scr_rows - 1; r++) {	/* the cells over it */
+		const struct cell *cl = nxt + (size_t)r * (size_t)scr_cols;
+
+		for (c = 0; c < scr_cols; c++)
+			if (cl[c].n != CELL_NONE) {
+				h = hash(h, &r, sizeof r);
+				h = hash(h, &c, sizeof c);
+				h = hash(h, &cl[c], sizeof cl[c]);
+			}
+	}
+	return h;
+}
+
+/* the pane again, as far as it changed (all: whatever it was) */
+static void refresh_pane(int all)
+{
+	static unsigned long shown;
+	unsigned long h = drawn_gen != pane_gen || all ? frame_hash() : shown;
+	int i;
+
+	if (all || h != shown)
+		paint_pane(0, 0, bb_w, bb_h);
+	else if (img_dirty) {
+		/* only pictures' new rows: each where it is */
+		for (i = 0; i < nrdraws; i++)
+			if (rdraws[i].tile && rdraws[i].tile->new0 < rdraws[i].tile->new1)
+				paint_pane(pane_x() + PANE_IN + rdraws[i].x, pane_y() + rdraws[i].y,
+					pane_x() + PANE_IN + rdraws[i].x + rdraws[i].w,
+					pane_y() + rdraws[i].y + rdraws[i].h);
+		for (i = 0; i < nidraws; i++) {
+			const struct wimg *im = idraws[i].im;
+			int x = pane_x() + PANE_IN + idraws[i].x, y = pane_y() + idraws[i].y;
+
+			if (im && im->new0 < im->new1)
+				paint_pane(x, y + im->new0, x + idraws[i].w, y + im->new1);
+		}
+	}
+	for (i = 0; i < nrdraws; i++)
+		if (rdraws[i].tile)
+			rdraws[i].tile->new0 = rdraws[i].tile->new1 = 0;
+	for (i = 0; i < nidraws; i++)
+		if (idraws[i].im)
+			idraws[i].im->new0 = idraws[i].im->new1 = 0;
+	shown = h;
+	drawn_gen = pane_gen;
+	img_dirty = 0;
 }
 
 void scr_flush(int full)
@@ -1937,9 +2129,7 @@ void scr_flush(int full)
 		/* the title and status rows as cells; the pane as a picture */
 		if (full || drawn_gen != pane_gen || img_dirty
 			|| shown_w != pane_wpx() || shown_h != pane_hpx()) {
-			paint_pane();
-			drawn_gen = pane_gen;
-			img_dirty = 0;
+			refresh_pane(full || shown_w != pane_wpx() || shown_h != pane_hpx());
 			shown_w = pane_wpx();
 			shown_h = pane_hpx();
 		}
@@ -2573,6 +2763,7 @@ int scr_open(const char *cs_env)
 	desk_h = out[1] + 1;
 	vq_extnd(h, 1, out);
 	planes = out[4];
+	b16 = planes == 16;
 	if (planes < 15) {
 		form_alert(1, "[3][Manx needs a screen with|32000 colours or more.][ Quit ]");
 		return -1;
