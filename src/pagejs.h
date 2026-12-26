@@ -41,7 +41,9 @@ int pagejs_event(nodeid id, const char *type, const char *arg);
 int pagejs_listens(nodeid id);
 int pagejs_changed(void);
 void pagejs_synced(void);
-int pagejs_running(void);		/* has the page scripts? */
+int pagejs_running(void);
+/* are files of modules all it is waiting for? */
+int pagejs_fetching(void);		/* has the page scripts? */
 
 void pagejs_count(int *total, int *done);
 void pagejs_cancel(void);		/* the user said stop: nothing more runs */

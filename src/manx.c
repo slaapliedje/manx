@@ -90,6 +90,7 @@ static int g_css_busy;			/* nor its linked style sheets */
 static char g_js_go[URL_MAX];		/* another page */
 static int g_js_replace;		/* ... in this one's place */
 static nodeid g_js_submit;		/* a form sent */
+static int g_js_turn;			/* whose it is: a picture's, a module's */
 static int g_js_hops;			/* pages gone on to so since a key */
 static int g_js_asks;			/* questions the page has asked */
 static FILE *g_js_log;			/* config javascript_log */
@@ -4806,7 +4807,9 @@ static void img_work(void)
 		}
 		return;
 	}
-	if (js_now() || (!g_img_busy && pagejs_running())) {
+	/* (a module's many files take turns with the pictures: neither waits long) */
+	if ((js_now() || (!g_img_busy && pagejs_running()))
+		&& !(g_img_busy && !g_img_relayout && pagejs_fetching() && (g_js_turn ^= 1))) {
 		/* then its scripts (the pictures after, but for what waits for
 		 * them); the page laid out when they are through, or now and then */
 		r = pagejs_step(!g_img_busy, img_poll, NULL);

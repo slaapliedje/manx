@@ -634,6 +634,11 @@ void pagejs_synced(void)
 		js_page_synced(g_p);
 }
 
+int pagejs_fetching(void)
+{
+	return g_p && g_state != ST_OFF && g_next == 0 && js_page_wants(g_p) != NULL;
+}
+
 int pagejs_running(void)
 {
 	return g_p != NULL && g_state != ST_OFF;
