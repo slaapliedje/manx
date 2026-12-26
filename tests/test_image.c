@@ -72,7 +72,7 @@ static unsigned long rnd(unsigned long n)
 /* decode b (n bytes) in pieces of up to piece bytes (0: whole) */
 static int decode(const unsigned char *b, size_t n, size_t piece, struct out *o)
 {
-	struct img_sink s;
+	struct img_sink s = { NULL, NULL, NULL, 0, 0, 0, 0 };
 	struct img_dec *d;
 	size_t off = 0;
 	int r = IMG_OK;

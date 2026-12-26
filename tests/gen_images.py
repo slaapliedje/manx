@@ -427,6 +427,14 @@ svg_case("svg_bands", 400, 300, '<svg viewBox="0 0 400 300"><rect y="60" width="
     '<path stroke="blue" stroke-width="10" d="M100 0v300"/></svg>',
     [(0, 60, 400, 260, RED), (95, 0, 105, 300, BLUE)])
 svg_case("svg_all", 60, 40, SVG_ALL, [(0, 0, 60, 40, BLUE)])
+svg_case("svg_use", 40, 20, '<svg width="40" height="20"><defs><g id="n"><rect width="4" height="4"/></g></defs>'
+    '<symbol id="s" viewBox="0 0 10 10"><path id="p" fill="red" d="M1 1h4v4h-4z"/></symbol>'
+    '<clipPath id="c"><path d="M0 0h40v20h-40z"/></clipPath><mask><rect width="40" height="20"/></mask>'
+    '<use xlink:href="#s" width="20" height="20"/><use href="#n" x="22" y="3" fill="blue"/>'
+    '<g><use href="#none"/><use href="#n" transform="translate(30 10)"/></g></svg>',
+    [(2, 2, 10, 10, RED), (22, 3, 26, 7, BLUE), (30, 10, 34, 14, BLACK)])
+svg_case("svg_use_itself", 8, 8, '<svg width="8" height="8"><g id="a"><rect width="4" height="4" fill="red"/>'
+    '<use href="#a"/><use href="#a"/></g></svg>', [(0, 0, 4, 4, RED)])
 svg_case("svg_dash_tiny", 20, 20, '<svg width="20" height="20"><path stroke="red" stroke-width="4" '
     'stroke-dasharray="1e-30 1e-30" d="M0 10h20"/></svg>', [(0, 8, 20, 12, RED)])
 svg_case("svg_far", 10, 10, '<svg width="10" height="10"><rect width="1e30" height="5" fill="red"/>'

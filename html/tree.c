@@ -790,6 +790,9 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 			return;
 		b->skip_tag = tag;
 		b->skip_html = 0;
+#ifdef MANX_SVG
+		b->svg = tag == TAG_SVG ? id : 0;
+#endif
 		b->skip_nest = 1;
 		return;
 	}
@@ -1002,6 +1005,9 @@ void tree_tag(void *ctx, const struct tok_tag *t)
 		if (!breaks_out(b, t))
 			return;
 		b->skip_tag = 0;	/* an <svg> or <math> left open ends */
+#ifdef MANX_SVG
+		b->svg = 0;
+#endif
 		b->skip_html = 0;
 	}
 	if (breaks_line(t->tag))
@@ -1031,6 +1037,38 @@ static int all_space(const char *s, size_t n)
 			return 0;
 	return 1;
 }
+
+#ifdef MANX_SVG
+/* An <svg> in the page, as written: its element gets it as a picture's
+ * src=, a data: URL (what CSS says of the element is still said of it). */
+void tree_svg(void *ctx, const char *s, size_t n)
+{
+	static const char pre[] = "data:image/svg+xml,";
+	struct tree *b = ctx;
+	nodeid id = b->svg;
+	size_t i, k;
+	char *u;
+
+	b->svg = 0;
+	if (id == 0 || b->skip_tag)
+		return;
+	for (i = k = 0; i < n; i++)
+		k += s[i] == '%';
+	if ((u = xmalloc(sizeof pre + n + k * 2)) == NULL)
+		return;
+	memcpy(u, pre, sizeof pre - 1);
+	for (i = 0, k = sizeof pre - 1; i < n; i++)
+		if (s[i] == '%') {
+			memcpy(u + k, "%25", 3);
+			k += 3;
+		} else if (s[i])
+			u[k++] = s[i];
+	u[k] = '\0';
+	doc_attr_more(b->d, id, ATTR_SRC, u);
+	xfree(u);
+	b->line_start = 0;		/* (it shows: a space after it counts) */
+}
+#endif
 
 /* does this element start or end a line? (then white space next to it
  * is not worth a space) */

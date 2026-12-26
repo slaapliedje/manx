@@ -1486,6 +1486,15 @@ static unsigned long side_rgb(const struct lay *L, const struct css_box *b, int 
 static void add_box(struct lay *L, unsigned long line, long dy, int x, int w,
 	long h, unsigned long bg, int border, unsigned long border_rgb, unsigned bgi);
 
+static int box_units(const struct lay *L, struct css_len l, int of);
+#ifdef MANX_SVG
+/* a colour the sheet says (0x1000000: that it does; see image.h) */
+static unsigned long svg_color(unsigned long c, unsigned long fg)
+{
+	return c == CSS_BG_NONE ? c : 0x1000000UL | (c == CSS_BG_CURRENT ? fg : c);
+}
+#endif
+
 static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 {
 	struct page *p = L->p;
@@ -1497,6 +1506,28 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	unsigned long k;
 	char b[LAYOUT_IMG_BYTES];
 
+#ifdef MANX_SVG
+	if (L->d->nodes[id].tag == TAG_SVG) {
+		/* its size is CSS's first, then its attributes' (1em...) */
+		struct css_len l;
+		const char *v;
+
+		if ((v = doc_attr(L->d, id, ATTR_WIDTH)) != NULL && css_parse_len(v, strlen(v), &l))
+			aw = box_units(L, l, (int)avail);
+		if ((v = doc_attr(L->d, id, ATTR_HEIGHT)) != NULL && css_parse_len(v, strlen(v), &l))
+			ah = l.u == CSS_U_PCT ? 0 : box_units(L, l, 0);
+		if (cb && (cb->set & CSS_B_W))
+			aw = box_units(L, cb->w, (int)avail);
+		if (cb && (cb->set & CSS_B_H))
+			ah = cb->h.u == CSS_U_PCT ? 0 : box_units(L, cb->h, 0);
+		if (cb && (cb->set & CSS_B_MAXW) && cb->maxw.u != CSS_U_AUTO && (aw <= 0
+			|| aw > box_units(L, cb->maxw, (int)avail)))
+			aw = box_units(L, cb->maxw, (int)avail);
+		if ((cb && (((cb->set & CSS_B_W) && cb->w.u != CSS_U_AUTO && aw <= 0)
+			|| ((cb->set & CSS_B_H) && cb->h.u != CSS_U_AUTO && cb->h.u != CSS_U_PCT && ah <= 0))))
+			return 0;		/* (as wide or high as nothing) */
+	}
+#endif
 	if (aw > 0 && ah > 0) {
 		w = aw;
 		h = ah;
@@ -1532,6 +1563,14 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	p->images[k].node = id;
 	p->images[k].w = (unsigned short)w;
 	p->images[k].h = (unsigned short)h;
+#ifdef MANX_SVG
+	p->images[k].fg = L->fg && p->palette ? p->palette[L->fg - 1] : 0;
+	p->images[k].fill = !cb || !(cb->set & CSS_B_FILL) ? 0
+		: svg_color(cb->fill, p->images[k].fg);
+	p->images[k].stroke = !cb || !(cb->set & CSS_B_STROKE) ? 0
+		: svg_color(cb->stroke, p->images[k].fg);
+	p->images[k].stroke_w = cb && (cb->set2 & CSS_B2_SW) ? (short)cb->sw.v : 0;
+#endif
 	b[0] = '\001';
 	b[1] = (char)(2 + k / 900);
 	b[2] = (char)(2 + k / 30 % 30);
@@ -2682,6 +2721,24 @@ static int enter(struct lay *L, nodeid id, int depth)
 		if (L->m && L->m->image && doc_object_image(d, id) && put_image(L, id, &bx) == 0)
 			return 0;
 		break;
+#ifdef MANX_SVG
+	case TAG_SVG:
+		if (L->m && L->m->image && doc_attr(d, id, ATTR_SRC)) {
+			/* (with its own colour and font size: 1em) */
+			int at = L->attr, f = L->face, fg = L->fg, fsz = L->fsz, cfsz = L->cfsz;
+
+			font_look(L, 0, &ct);
+			text_look(L, tag, &s, &ct, NULL);
+			put_image(L, id, &bx);
+			L->attr = at;
+			L->face = f;
+			L->fg = fg;
+			L->fsz = fsz;
+			L->cfsz = cfsz;
+			set_span(L);
+		}
+		return 0;
+#endif
 	case TAG_IMG:
 	case TAG_IMAGE:
 		if (L->m && L->m->image && put_image(L, id, &bx) == 0)

@@ -164,7 +164,7 @@ int main(int argc, char **argv)
 		int k = (int)rnd((unsigned long)n), edits = 1 + (int)rnd(6), e, r = IMG_OK;
 		size_t len = ilen[k], cap = len + 64, off = 0;
 		unsigned char *b = malloc(cap);
-		struct img_sink s;
+		struct img_sink s = { NULL, NULL, NULL, 0, 0, 0, 0 };
 		struct img_dec *d;
 		struct out o;
 		struct px_format pf;

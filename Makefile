@@ -127,7 +127,7 @@ CC      := $(TOSCPU)-tos-gcc
 LD      := $(CC)
 AR      := llvm-ar
 OS      := os/tosx86
-CFLAGS  := -DMANX_NO_C68K=1 -std=gnu99 -O2 $(G) -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-int-conversion
+CFLAGS  := -DMANX_TOS -DMANX_NO_C68K=1 -std=gnu99 -O2 $(G) -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-int-conversion
 BRFLAGS := -O2 $(G)
 LDLIBS  := -lm
 TERMLIB :=
@@ -381,7 +381,7 @@ FUZZ_SEED ?= 1
 build/fuzz/fuzz_html: tests/fuzz_html.c $(wildcard text/*.c html/*.c style/*.c layout/*.c) os/mem.c os/host/os_time.c net/url.c
 	@mkdir -p build/fuzz
 	cc -std=c99 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-		-Ios -Itext -Ihtml -Istyle -Ilayout -Inet -o $@ $^
+		-DMANX_SVG -Ios -Itext -Ihtml -Istyle -Ilayout -Inet -o $@ $^
 
 build/fuzz/fuzz_image: tests/fuzz_image.c $(wildcard image/*.c) net/inflate.c os/mem.c
 	@mkdir -p build/fuzz

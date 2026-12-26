@@ -17,6 +17,7 @@
  * of the wrong kind ("red pink", "200" for a length), and a rule whose
  * selector a stray ';' spoils.
  */
+#include <stdlib.h>
 #include <string.h>
 #include "os.h"
 #include "tags.h"
@@ -1683,7 +1684,7 @@ static int box_mentions(const char *d, int n)
 		switch (d[i]) {
 		case 'm': case 'p': case 'b': case 'w': case 'h': case 'f':
 		case 'c': case 't': case 'l': case 'r': case 'z': case 'd': case 'o':
-		case 'g': case 'j': case 'a':
+		case 'g': case 'j': case 'a': case 's':
 			if (starts(d + i, (size_t)(n - i), "margin")
 				|| starts(d + i, (size_t)(n - i), "padding")
 				|| starts(d + i, (size_t)(n - i), "border")
@@ -1701,6 +1702,8 @@ static int box_mentions(const char *d, int n)
 				|| starts(d + i, (size_t)(n - i), "z-index")
 				|| starts(d + i, (size_t)(n - i), "display")
 				|| starts(d + i, (size_t)(n - i), "overflow")
+				|| starts(d + i, (size_t)(n - i), "fill")
+				|| starts(d + i, (size_t)(n - i), "stroke")
 				|| starts(d + i, (size_t)(n - i), "flex")
 				|| starts(d + i, (size_t)(n - i), "gap")
 				|| starts(d + i, (size_t)(n - i), "grid")
@@ -2828,6 +2831,32 @@ static unsigned long box_decl(const char *p, size_t pn, const char *v,
 		*set2 |= side_words(v, vn, p[7] == 's' || p[7] == 'S', b);
 		return 0;
 	}
+#ifdef MANX_SVG
+	if ((pn == 4 && starts(p, pn, "fill")) || (pn == 6 && starts(p, pn, "stroke"))) {
+		const char *w[1];
+		size_t wn[1];
+		unsigned long *c = pn == 4 ? &b->fill : &b->stroke;
+
+		if (words(v, vn, w, wn, 1) != 1)
+			return 0;
+		if (is_kw(w[0], wn[0], "none"))
+			*c = CSS_BG_NONE;
+		else if (border_rgb(w[0], wn[0], c) <= 0)
+			return 0;
+		return pn == 4 ? CSS_B_FILL : CSS_B_STROKE;
+	}
+	if (pn == 12 && starts(p, pn, "stroke-width")) {
+		char *e;
+		double x = strtod(v, &e);
+
+		if (e == v || !(x >= 0 && x < 1000))
+			return 0;
+		b->sw.u = CSS_U_PX;
+		b->sw.v = (int)(x * 10 + 0.5);
+		*set2 |= CSS_B2_SW;
+		return 0;
+	}
+#endif
 	if ((pn == 16 && starts(p, pn, "background-color"))
 		|| (pn == 10 && starts(p, pn, "background"))) {
 		unsigned long rgb;
@@ -4136,6 +4165,8 @@ static void box_take(struct css_box *b, const struct css_box *a, int k)
 			b->bgfixed = a->bgfixed;
 		else if (k == 11)
 			memcpy(b->bgpos, a->bgpos, sizeof b->bgpos);
+		else if (k == 13)
+			b->sw = a->sw;
 		else
 			b->clip = a->clip;
 		b->set2 |= 1UL << k;
@@ -4143,6 +4174,10 @@ static void box_take(struct css_box *b, const struct css_box *a, int k)
 	}
 	if (bit == CSS_B_BG)
 		b->bg = a->bg;
+	else if (bit == CSS_B_FILL)
+		b->fill = a->fill;
+	else if (bit == CSS_B_STROKE)
+		b->stroke = a->stroke;
 	else if (bit >= CSS_B_M(0) && bit <= CSS_B_M(3))
 		b->m[k - 3] = a->m[k - 3];
 	else if (bit >= CSS_B_P(0) && bit <= CSS_B_P(3))

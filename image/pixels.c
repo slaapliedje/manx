@@ -478,6 +478,8 @@ void px_sink(struct px_out *o, struct img_sink *s)
 	s->size = on_size;
 	s->row = on_row;
 	s->ctx = o;
+	s->fg = s->fill = s->stroke = 0;
+	s->stroke_w = 0;
 }
 
 int px_finish(struct px_out *o)

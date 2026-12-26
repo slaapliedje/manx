@@ -156,6 +156,9 @@ void html_load_begin(struct html_load *l, struct doc *d,
 	sink.tag = tree_tag;
 	sink.text = tree_text;
 	sink.style = html_stylesheets ? tree_style : NULL;
+#ifdef MANX_SVG
+	sink.svg = d->img_w > 0 ? tree_svg : NULL;
+#endif
 	tok_init(&l->tok, &sink);
 	l->plain = plain_text;
 	if (cs != CS_UNKNOWN) {

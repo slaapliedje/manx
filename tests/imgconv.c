@@ -102,7 +102,7 @@ int main(int argc, char **argv)
 	unsigned char *b;
 	size_t n;
 	struct px_out o;
-	struct img_sink s;
+	struct img_sink s = { NULL, NULL, NULL, 0, 0, 0, 0 };
 	struct img_dec *d;
 	int i, r;
 	FILE *out;

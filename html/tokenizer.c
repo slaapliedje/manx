@@ -5,6 +5,7 @@
  * result).
  */
 #include <string.h>
+#include "os.h"
 #include "utf8.h"
 #include "tags.h"
 #include "tokenizer.h"
@@ -192,6 +193,56 @@ static void attr_done(struct tokenizer *t)
 	t->acur = -1;
 }
 
+#ifdef MANX_SVG
+static void svg_put(struct tokenizer *t, const char *s, size_t n)
+{
+	if (t->svg_len + n > t->svg_cap) {
+		size_t c = t->svg_cap ? t->svg_cap * 2 : 2048;
+		char *q;
+
+		while (c < t->svg_len + n)
+			c *= 2;
+		if (t->svg_len + n > TOK_SVG_MAX || (q = xrealloc(t->svg, c)) == NULL) {
+			t->svg_on = 0;		/* too much: not shown */
+			return;
+		}
+		t->svg = q;
+		t->svg_cap = c;
+	}
+	memcpy(t->svg + t->svg_len, s, n);
+	t->svg_len += n;
+}
+
+/* a start tag's name has just been read, c after it: is it an <svg>? */
+static void svg_begin(struct tokenizer *t, int c)
+{
+	char ch = (char)c;
+
+	if (t->sink.svg == NULL || t->svg_on || t->t.end || t->name_len != 3
+		|| memcmp(t->name, "svg", 3) != 0)
+		return;
+	t->svg_on = 1;
+	t->svg_nest = 0;
+	t->svg_len = 0;
+	svg_put(t, "<svg", 4);
+	svg_put(t, &ch, 1);
+}
+
+static void svg_tag(struct tokenizer *t)
+{
+	if (!t->svg_on || t->t.tag != TAG_SVG)
+		return;
+	if (t->t.end)
+		t->svg_nest--;
+	else if (!t->t.self_closing)
+		t->svg_nest++;
+	if (t->svg_nest <= 0) {
+		t->svg_on = 0;
+		t->sink.svg(t->sink.ctx, t->svg, t->svg_len);
+	}
+}
+#endif
+
 static void tag_emit(struct tokenizer *t)
 {
 	unsigned f;
@@ -208,6 +259,9 @@ static void tag_emit(struct tokenizer *t)
 		t->t.tag = TAG_IMG;		/* HTML5 does this too */
 	if (t->sink.tag)
 		t->sink.tag(t->sink.ctx, &t->t);
+#ifdef MANX_SVG
+	svg_tag(t);
+#endif
 	t->state = S_DATA;
 	if (t->t.end)
 		return;
@@ -385,6 +439,10 @@ static void step(struct tokenizer *t, int c)
 		break;
 
 	case S_TAG_NAME:
+#ifdef MANX_SVG
+		if (is_ws(c) || c == '/' || c == '>')
+			svg_begin(t, c);
+#endif
 		if (is_ws(c))
 			t->state = S_BEFORE_ATTR_NAME;
 		else if (c == '/')
@@ -795,6 +853,10 @@ void tok_feed(struct tokenizer *t, const char *s, size_t n)
 
 				while (j < n && !stop[(unsigned char)s[j]])
 					j++;
+#ifdef MANX_SVG
+				if (t->svg_on)
+					svg_put(t, s + i, j - i);
+#endif
 				fast_run(t, s + i, j - i);
 				i = j;
 				continue;
@@ -811,6 +873,13 @@ void tok_feed(struct tokenizer *t, const char *s, size_t n)
 			continue;
 		} else
 			t->prev_cr = 0;
+#ifdef MANX_SVG
+		if (t->svg_on) {
+			char ch = (char)c;
+
+			svg_put(t, &ch, 1);
+		}
+#endif
 		do {
 			t->reconsume = 0;
 			step(t, c);
@@ -846,4 +915,10 @@ void tok_end(struct tokenizer *t)
 	/* a tag cut off by the end of input is dropped (as HTML5 does) */
 	flush_text(t);
 	t->state = S_DATA;
+#ifdef MANX_SVG
+	xfree(t->svg);
+	t->svg = NULL;
+	t->svg_cap = 0;
+	t->svg_on = 0;
+#endif
 }

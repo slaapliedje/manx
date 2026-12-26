@@ -57,7 +57,15 @@ struct img_sink {
 	 */
 	int (*row)(void *ctx, int y, const unsigned char *rgba);
 	void *ctx;
+	/* an SVG's: the colour currentColor is, and what is filled with where
+	 * it says nothing (0xRRGGBB; with IMG_FILL_SAID, whatever it says;
+	 * 0xFFFFFFFF: nothing) */
+	unsigned long fg, fill;
+	unsigned long stroke;	/* likewise, 0: nothing said */
+	int stroke_w;		/* its width in tenths, when > 0 */
 };
+
+#define IMG_FILL_SAID	0x1000000UL
 
 struct img_dec;
 
@@ -81,5 +89,12 @@ int img_feed(struct img_dec *d, const unsigned char *b, size_t n);
 int img_finish(struct img_dec *d);
 
 void img_free(struct img_dec *d);
+
+#ifdef MANX_SVG
+/* In an SVG's text s: the next <use> of an id from *at on (1, *at past it),
+ * and the element of an id (1, where it is) */
+int svg_next_use(const char *s, size_t n, size_t *at, const char **id, size_t *idn);
+int svg_by_id(const char *s, size_t n, const char *id, size_t idn, size_t *from, size_t *len);
+#endif
 
 #endif /* MANX_IMAGE_H */

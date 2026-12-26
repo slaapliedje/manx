@@ -243,7 +243,7 @@ static int make_head(char *head, size_t cap, const struct cache_meta *m, long si
 /* tmp, written, becomes path: 0, or -1 (and it is gone) */
 static int into_place(const char *tmp, const char *path)
 {
-#if defined(MANX_HELIOS) || defined(_WIN32) || defined(__MINT__)
+#if defined(MANX_HELIOS) || defined(_WIN32) || defined(MANX_TOS)
 	remove(path);		/* (GEMDOS's and Windows' rename won't replace a file) */
 #endif
 	if (rename(tmp, path) == 0)

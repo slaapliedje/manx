@@ -706,6 +706,52 @@ static int boxes_with(const struct page *pg, unsigned k)
 }
 
 #ifdef MANX_SVG
+/* an <svg> in the page: its text kept as its src, its size and colours */
+static void check_svg_in_page(void)
+{
+	struct page pg;
+	static struct doc d;
+	static struct html_load l;
+	static const struct lmetrics m = { fake_w, fake_h, NULL, 10, fake_img, NULL };
+	static const char html[] = "<style>.i{width:24px;height:30px;color:#123456;"
+		"fill:currentColor;stroke:#f00;stroke-width:1.5}.n{fill:none;font-size:32px}</style>"
+		"<p><svg class=i viewBox='0 0 9 9'><g>50%<path d='M0 0'/></g><svg></svg></svg>a"
+		"<svg class=n width=16 height=1em><path/></svg><svg width=5 height=5><b>out</b>";
+	const char *v;
+	size_t cut;
+	int ok = 1;
+
+	/* (fed in two pieces, cut everywhere) */
+	for (cut = 0; cut < sizeof html && ok; cut++) {
+		const struct limage *im;
+
+		doc_init(&d, 0);
+		d.img_w = 400;
+		html_load_begin(&l, &d, "utf-8", 0);
+		html_load_feed(&l, (const unsigned char *)html, cut);
+		html_load_feed(&l, (const unsigned char *)html + cut, sizeof html - 1 - cut);
+		html_load_end(&l);
+		layout_run_m(&pg, &d, 400, TCS_UTF8, 0, 0, NULL, &m);
+		im = pg.images;
+		ok = pg.nimages == 2 && im[0].w == 24 && im[0].h == 30 && im[0].fg == 0x123456UL
+			&& im[0].fill == 0x1123456UL && im[0].stroke == 0x1FF0000UL
+			&& im[0].stroke_w == 15 && im[1].w == 16 && im[1].h == 32
+			&& im[1].fill == CSS_BG_NONE && im[1].stroke == 0
+			&& (v = doc_attr(&d, im[0].node, ATTR_SRC)) != NULL
+			&& strcmp(v, "data:image/svg+xml,<svg class=i viewBox='0 0 9 9'><g>50%25"
+				"<path d='M0 0'/></g><svg></svg></svg>") == 0;
+		if (!ok)
+			printf("FAIL svg in the page, cut at %lu: %lu images: %dx%d %lx %lx %lx %d,"
+				" %dx%d %lx %lx [%s]\n", (unsigned long)cut, pg.nimages, im[0].w,
+				im[0].h, im[0].fg, im[0].fill, im[0].stroke, im[0].stroke_w, im[1].w,
+				im[1].h, im[1].fill, im[1].stroke, doc_attr(&d, im[0].node, ATTR_SRC));
+		layout_free(&pg);
+		doc_free(&d);
+	}
+	runs++;
+	fails += !ok;
+}
+
 #define SVGS	1
 #else
 #define SVGS	0
@@ -1113,6 +1159,9 @@ int main(void)
 	check_acid2_boxes();
 	check_table_widths();
 	check_grid_bands();
+#ifdef MANX_SVG
+	check_svg_in_page();
+#endif
 	check_bg_pics();
 	check_acid1_floats();
 	check_minmax("max-width, in the middle", "<div style='max-width:100px;"

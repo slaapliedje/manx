@@ -118,7 +118,8 @@ extern int css_boxes;
 
 /* which of struct css_box's fields were said */
 #define CSS_B_BG	0x000001UL
-/* (0x000002, 0x000004: free) */
+#define CSS_B_FILL	0x000002UL	/* fill (an <svg>'s, itself) */
+#define CSS_B_STROKE	0x000004UL	/* stroke (likewise) */
 #define CSS_B_M(i)	(0x000008UL << (i))	/* margin: top right bottom left */
 #define CSS_B_P(i)	(0x000080UL << (i))	/* padding */
 #define CSS_B_BW(i)	(0x000800UL << (i))	/* border width */
@@ -144,7 +145,8 @@ extern int css_boxes;
 #define CSS_B2_BGA	0x400UL		/* background-attachment */
 #define CSS_B2_BGP	0x800UL		/* background-position */
 #define CSS_B2_OVF	0x1000UL	/* overflow */
-#define CSS_B2_NBITS	13
+#define CSS_B2_SW	0x2000UL	/* stroke-width */
+#define CSS_B2_NBITS	14
 /* ... and of set3: flex and grid */
 #define CSS_B3_FDIR	0x0001UL	/* flex-direction */
 #define CSS_B3_FWRAP	0x0002UL	/* flex-wrap */
@@ -203,6 +205,8 @@ struct css_box {
 	unsigned long set;		/* CSS_B_* */
 	unsigned long set2;		/* CSS_B2_* */
 	unsigned long bg;		/* 0xRRGGBB, or CSS_BG_NONE */
+	unsigned long fill, stroke;	/* ... or CSS_BG_CURRENT */
+	struct css_len sw;		/* stroke-width (a number: px) */
 	unsigned long bcolor[4];	/* each side's border colour, 0xRRGGBB,
 					 * CSS_BG_NONE: transparent, or
 					 * CSS_BG_CURRENT (unset: currentcolor) */

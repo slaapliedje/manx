@@ -381,6 +381,25 @@ void doc_attr_end(struct doc *d)
 	d->attr[d->attr_len++] = 0;
 }
 
+void doc_attr_more(struct doc *d, nodeid id, int attr, const char *value)
+{
+	unsigned long from = d->nodes[id].data, to = from, at;
+
+	if (d->truncated)
+		return;
+	while (d->attr[to])
+		to += ATTR_HDR + ATTR_LEN(d->attr + to) + 1;
+	at = d->attr_len;
+	if (grow(d, (void **)&d->attr, &d->attr_cap,
+		at + (to - from) + strlen(value) + ATTR_HDR + 2, 1) < 0)
+		return;
+	memcpy(d->attr + at, d->attr + from, to - from);
+	d->attr_len += to - from;
+	doc_attr_add(d, attr, value);
+	doc_attr_end(d);
+	d->nodes[id].data = at;
+}
+
 void doc_add_text(struct doc *d, nodeid parent, const char *s, size_t n)
 {
 	nodeid last = d->nodes[parent].last;

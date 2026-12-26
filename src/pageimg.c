@@ -318,6 +318,60 @@ static char *pick(const struct doc *d, nodeid id)
 	return r;
 }
 
+#ifdef MANX_SVG
+#define IN_PAGE(d, id)	((d)->nodes[id].tag == TAG_SVG \
+				&& doc_attr(d, (nodeid)(id), ATTR_SRC) != NULL)
+#else
+#define IN_PAGE(d, id)	0
+#endif
+static int data_url(struct pent *e, const char *s);
+#ifdef MANX_SVG
+static int append(struct pent *e, const unsigned char *b, size_t n);
+
+/* What an <svg>'s <use>s name and it hasn't got, another <svg> of the page
+ * may have (a sheet of icons at its start): put in, before its end. */
+static void other_svgs(const struct doc *d, struct pent *e)
+{
+	const char *id;
+	size_t at = 0, idn, from, len, i;
+	int left = 50;
+
+	while (left-- > 0 && svg_next_use((char *)e->data, e->len, &at, &id, &idn)) {
+		unsigned long k;
+		char name[100];
+
+		if (idn >= sizeof name || svg_by_id((char *)e->data, e->len, id, idn, &from, &len))
+			continue;
+		memcpy(name, id, idn);
+		for (k = 2; k < d->nnodes; k++) {
+			const char *s;
+
+			if (d->nodes[k].type != NODE_ELEM || !IN_PAGE(d, k) || k == e->node)
+				continue;
+			s = doc_attr(d, (nodeid)k, ATTR_SRC);
+			if (!svg_by_id(s, strlen(s), name, idn, &from, &len))
+				continue;
+			for (i = e->len; i > 6 && memcmp(e->data + i - 6, "</svg", 5) != 0; i--)
+				;
+			if (i <= 6)
+				return;
+			e->len = i - 6;
+			if (append(e, (const unsigned char *)"<defs>", 6) < 0)
+				return;
+			for (s += from, i = 0; i < len; i++) {	/* (% is %25 there) */
+				if (append(e, (const unsigned char *)s + i, 1) < 0)
+					return;
+				if (s[i] == '%')
+					i += 2;
+			}
+			if (append(e, (const unsigned char *)"</defs></svg>", 13) < 0)
+				return;
+			break;
+		}
+	}
+}
+#endif
+
 void pimg_begin(const struct doc *d, const struct url *base, const char *page_url)
 {
 	unsigned long id;
@@ -335,7 +389,7 @@ void pimg_begin(const struct doc *d, const struct url *base, const char *page_ur
 	for (id = 2; id < d->nnodes; id++)
 		if (d->nodes[id].type == NODE_ELEM
 			&& (d->nodes[id].tag == TAG_IMG || d->nodes[id].tag == TAG_IMAGE
-			|| doc_object_image(d, (nodeid)id)))
+			|| IN_PAGE(d, id) || doc_object_image(d, (nodeid)id)))
 			n++;
 	if (n == 0)
 		return;
@@ -350,6 +404,28 @@ void pimg_begin(const struct doc *d, const struct url *base, const char *page_ur
 
 		if (d->nodes[id].type != NODE_ELEM)
 			continue;
+#ifdef MANX_SVG
+		if (IN_PAGE(d, id)) {
+			/* an <svg> in the page: all here already */
+			e = &g_e[g_n++];
+			e->node = (nodeid)id;
+			e->src = doc_attr(d, (nodeid)id, ATTR_SRC);
+			if ((tiny(doc_attr(d, (nodeid)id, ATTR_WIDTH))
+				&& tiny(doc_attr(d, (nodeid)id, ATTR_HEIGHT)))
+				|| data_url(e, e->src) < 0
+				|| !img_probe(e->data, e->len, &e->iw, &e->ih)) {
+				drop_data(e);
+				e->iw = e->ih = 0;
+				e->state = P_SKIP;
+			} else {
+				other_svgs(d, e);
+				g_held += e->len;
+				e->held = 1;
+				e->state = P_HAVE;
+			}
+			continue;
+		}
+#endif
 		if (d->nodes[id].tag == TAG_OBJECT) {
 			/* (an <object> showing a picture: as an <img>) */
 			if ((src = doc_object_image(d, (nodeid)id)) == NULL)
@@ -856,7 +932,7 @@ static void dec_alpha(void *ctx, int y, const unsigned char *rgba)
 	scr_image_alpha(g->e->scr, y, rgba);
 }
 
-static int decode_one(struct pent *e, int w, int h,
+static int decode_one(struct pent *e, int w, int h, const struct limage *im,
 	int (*poll)(void *ctx, int shown), void *ctx)
 {
 	struct decoding g;
@@ -879,6 +955,16 @@ static int decode_one(struct pent *e, int w, int h,
 	o.alpha = dec_alpha;
 	o.ctx = &g;
 	px_sink(&o, &s);
+#ifdef MANX_SVG
+	if (im) {
+		s.fg = im->fg;
+		s.fill = im->fill;
+		s.stroke = im->stroke;
+		s.stroke_w = im->stroke_w;
+	}
+#else
+	(void)im;
+#endif
 	/* (a JPEG or WebP keeps its whole file: room for that and its state) */
 	d = img_new(img_sniff(e->data, e->len), &s, e->len + PIMG_DEC_EXTRA);
 	if (d == NULL)
@@ -946,7 +1032,8 @@ static int work_on(const struct page *p, long k, int (*poll)(void *ctx, int show
 	switch (needs(p, k, &e)) {
 	case 1:
 		e->bad = 0;
-		return decode_one(e, (int)p->images[k].w, (int)p->images[k].h, poll, ctx);
+		return decode_one(e, (int)p->images[k].w, (int)p->images[k].h,
+			&p->images[k], poll, ctx);
 	case 2:
 		return fetch_one(e, poll, ctx);
 	}
@@ -1010,7 +1097,7 @@ static int bg_work(struct pent *e, int (*poll)(void *ctx, int shown), void *ctx)
 		e->state = P_FAILED;
 		return PIMG_WORKED;
 	}
-	r = decode_one(e, e->iw, e->ih, poll, ctx);
+	r = decode_one(e, e->iw, e->ih, NULL, poll, ctx);
 	return r == PIMG_SIZED ? PIMG_WORKED : r;
 }
 

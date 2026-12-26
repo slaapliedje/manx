@@ -1486,7 +1486,7 @@ static const char help_html[] =
 	"A newer Manx: <a href=\"about:update\">about:update</a>.";
 
 static const char start_html[] =
-#ifdef __MINT__
+#ifdef MANX_TOS
 	"<title>Manx</title><h1>Manx - a web browser for TOS/%s</h1>"
 #else
 	"<title>Manx</title><h1>Manx - a web browser for %s Unix</h1>"
@@ -2721,7 +2721,7 @@ static void edit_area(struct field *f)
 	unsigned char *text;
 	size_t n;
 
-#ifdef __MINT__
+#ifdef MANX_TOS
 	(void)path;			/* TOS: no editor to count on */
 	(void)cmd;
 	(void)text;
@@ -3175,7 +3175,7 @@ static void https_setup(void)
 	if (g_https_asked || (!roots && !seed))
 		return;
 	g_https_asked = 1;
-#ifdef __MINT__
+#ifdef MANX_TOS
 	if (roots && !seed) {		/* TOS/x86: a blink, nothing to ask */
 		g_tls_ok = tls_init(g_cafile, NULL) == 0;
 		return;

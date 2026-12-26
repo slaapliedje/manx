@@ -85,7 +85,7 @@ static void rec_free(struct rec *r)
 static int run(struct px_out *o, struct rec *r, const unsigned char *src, int sw, int sh,
 	int alpha, int interlaced, const int *order, int *shift_out)
 {
-	struct img_sink s;
+	struct img_sink s = { NULL, NULL, NULL, 0, 0, 0, 0 };
 	struct img_info in;
 	int shift = 0, i, res;
 
@@ -413,7 +413,7 @@ static void test_scale(void)
 
 	/* a JPEG's scale: 640x480 shown 100 wide decodes at 1/4 (160x120) */
 	{
-		struct img_sink s;
+		struct img_sink s = { NULL, NULL, NULL, 0, 0, 0, 0 };
 		struct img_info in;
 
 		memset(&o, 0, sizeof o);

@@ -83,7 +83,7 @@ int main(int argc, char **argv)
 	}
 	t0 = os_msec();
 	for (i = 0; i < reps; i++) {
-		struct img_sink s;
+		struct img_sink s = { NULL, NULL, NULL, 0, 0, 0, 0 };
 		struct img_dec *d;
 		struct px_out o;
 

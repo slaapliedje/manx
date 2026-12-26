@@ -494,7 +494,7 @@ int dns_resolve(const char *host, unsigned char ip[4])
 		return DNS_OK;
 	}
 	nns = nameservers(ns);
-#ifdef __MINT__
+#ifdef MANX_TOS
 	if (nns == 0) {			/* TOS/x86: the kernel passes these on to DHCP's */
 		static const unsigned char local[4] = { 127, 0, 0, 1 };
 

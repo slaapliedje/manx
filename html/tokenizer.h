@@ -14,6 +14,7 @@
 #define TOK_NAME_MAX	32
 #define TOK_ABUF	8192	/* all attribute values of one tag */
 #define TOK_TEXT_BUF	1024
+#define TOK_SVG_MAX	(128UL * 1024)
 
 struct tok_tag {
 	int tag;			/* enum tag */
@@ -31,6 +32,11 @@ struct tok_sink {
 	void (*text)(void *ctx, const char *s, size_t n);
 	/* the text of a <style> element (never page text); may be NULL */
 	void (*style)(void *ctx, const char *s, size_t n);
+#ifdef MANX_SVG
+	/* an <svg> as written, from its < to its end tag's >, after its end
+	 * tag's tag(); not one past TOK_SVG_MAX; may be NULL */
+	void (*svg)(void *ctx, const char *s, size_t n);
+#endif
 };
 
 struct tokenizer {
@@ -58,6 +64,11 @@ struct tokenizer {
 	int ret_state, in_attr;
 	char ref[40];
 	size_t ref_len;
+#ifdef MANX_SVG
+	char *svg;			/* the <svg> being read, as written */
+	size_t svg_len, svg_cap;
+	int svg_on, svg_nest;
+#endif
 };
 
 void tok_init(struct tokenizer *t, const struct tok_sink *sink);

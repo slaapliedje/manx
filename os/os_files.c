@@ -20,7 +20,7 @@ void _exit(int);
 #else
 #include <unistd.h>
 #endif
-#ifdef __MINT__
+#ifdef MANX_TOS
 #include <osbind.h>
 #endif
 #if defined(__sgi)
@@ -56,7 +56,7 @@ const char *os_cpu(void)
 			strcpy(cpu, "MIPS");
 	}
 	return cpu;
-#elif defined(__MINT__)
+#elif defined(MANX_TOS)
 #ifdef __x86_64__
 	return "x86_64";
 #else
@@ -98,7 +98,7 @@ const char *os_datadir(void)
 		sprintf(dir, "%s/Manx", e);
 	else if ((e = getenv("USERPROFILE")) != NULL && *e && strlen(e) + sizeof "/.manx" < sizeof dir)
 		sprintf(dir, "%s/.manx", e);
-#elif defined(__MINT__)
+#elif defined(MANX_TOS)
 	else {
 		/* TOS: the folder it was started from, when that has its
 		 * fonts, else C:\MANX (one user, and HOME is seldom set) */
@@ -127,7 +127,7 @@ const char *os_datadir(void)
 		sprintf(dir, "%s/.manx", strcmp(e, "/") == 0 ? "" : e);
 #endif
 #endif
-#ifndef __MINT__
+#ifndef MANX_TOS
 	else
 		return NULL;
 #endif
@@ -225,7 +225,7 @@ int os_spawn(const char *prog, const char *arg)
 	(void)prog;
 	(void)arg;
 	return -1;
-#elif defined(__MINT__)
+#elif defined(MANX_TOS)
 	/* TOS: no fork; Pexec 100 starts it beside this program */
 	char tail[128];
 	size_t n = strlen(arg);
@@ -276,7 +276,7 @@ int os_write_file(const char *path, const void *data, size_t len, int mode)
 
 	if (strlen(path) + 5 > sizeof tmp)
 		return -1;
-#if defined(MANX_HELIOS) || defined(__MINT__)
+#if defined(MANX_HELIOS) || defined(MANX_TOS)
 	/* GEMDOS keeps 8.3 names, so "x.html.tmp" would be "x.htm" itself:
 	 * the extension is replaced instead */
 	{
@@ -295,7 +295,7 @@ int os_write_file(const char *path, const void *data, size_t len, int mode)
 	chmod(tmp, (mode_t)mode);
 	ok = fwrite(data, 1, len, f) == len;
 	ok = (fclose(f) == 0) && ok;
-#if defined(MANX_HELIOS) || defined(_WIN32) || defined(__MINT__)
+#if defined(MANX_HELIOS) || defined(_WIN32) || defined(MANX_TOS)
 	if (ok)
 		unlink(path);	/* (GEMDOS's and Windows' rename won't replace a file) */
 #endif

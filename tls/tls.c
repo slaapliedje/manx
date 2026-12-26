@@ -385,7 +385,7 @@ const char *tls_find_bundle(void)
 	long size, mtime;
 	int i;
 
-#ifdef __MINT__
+#ifdef MANX_TOS
 	{
 		static char own[600];	/* (kept by the caller) */
 

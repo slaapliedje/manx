@@ -77,6 +77,12 @@ struct limage {
 	nodeid node;			/* the <img> */
 	unsigned short w, h;		/* the size it is shown at, in units */
 	unsigned long line;		/* the line it is on */
+#ifdef MANX_SVG
+	unsigned long fg, fill, stroke;	/* an <svg> in the page: the text's
+					 * colour, and what it is filled with
+					 * (image.h's struct img_sink) */
+	short stroke_w;
+#endif
 };
 
 enum { LK_HREF = 1, LK_FIELD };

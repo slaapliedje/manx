@@ -68,6 +68,8 @@ void doc_attr_add(struct doc *d, int attr, const char *value);
 #define ATTR_LEN(p)	((unsigned long)(p)[1] << 16 | (unsigned long)(p)[2] << 8 | (p)[3])
 #define ATTR_NEXT(p)	((p) + ATTR_HDR + ATTR_LEN(p) + 1)
 void doc_attr_end(struct doc *d);
+/* One more for an element read a while ago (its list is written again). */
+void doc_attr_more(struct doc *d, nodeid id, int attr, const char *value);
 
 /*
  * Of an <img> or <source> srcset (url [Nw | Nx], ...), the candidate to

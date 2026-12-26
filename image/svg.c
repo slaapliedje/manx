@@ -1,7 +1,8 @@
 /*
  * svg.c - SVG pictures, drawn by NanoSVG (third_party/nanosvg) at the very
  * size they are shown at (img_info.vector). Kept whole and drawn at the
- * end, in bands of rows. Its text, <use>, filters and masks aren't drawn.
+ * end, in bands of rows. Its text, filters and masks aren't drawn, and
+ * clipping isn't done.
  *
  * Only in builds with floating point worth the name (MANX_SVG).
  */
@@ -13,6 +14,7 @@
 #include <string.h>
 #include <math.h>
 
+#define NANOSVG_ALL_COLOR_KEYWORDS
 #define NANOSVG_IMPLEMENTATION
 #define NANOSVGRAST_IMPLEMENTATION
 #if defined(__GNUC__)
@@ -95,70 +97,93 @@ static double length(const char *s)
 	return v;
 }
 
-/* the size the <svg tag gives: width and height, or by the viewBox's
- * shape; 300 x 150 for one that says nothing (CSS's own default) */
-int svg_probe(const unsigned char *b, size_t n, int *w, int *h)
+/* attribute name's value in the tag at b (n bytes from its <), cut to out:
+ * 1, 0 when it has none, or -1 when the tag isn't all there */
+static int tag_attr(const unsigned char *b, size_t n, const char *name, char *out, size_t max)
 {
-	long at = svg_tag(b, n);
-	size_t i, k;
-	double sw = 0, sh = 0, vw = 0, vh = 0;
+	size_t i = 1, nl = strlen(name), at, k;
+	int found = 0;
 
-	if (at < 0)
-		return 0;
-	for (i = (size_t)at + 4; i < n && b[i] != '>'; ) {
-		size_t name, nn;
-		char v[100];
+	while (i < n && b[i] > ' ' && b[i] != '>' && b[i] != '/')
+		i++;
+	while (i < n && b[i] != '>') {
 		unsigned char q;
 
 		while (i < n && (b[i] <= ' ' || b[i] == '/'))
 			i++;
-		for (name = i; i < n && b[i] > ' ' && b[i] != '=' && b[i] != '>'; i++)
+		for (at = i; i < n && b[i] > ' ' && b[i] != '=' && b[i] != '>' && b[i] != '/'; i++)
 			;
-		nn = i - name;
+		k = i - at;
 		while (i < n && b[i] <= ' ')
 			i++;
 		if (i >= n || b[i] != '=') {
-			if (nn == 0 && i < n && b[i] != '>')
+			if (k == 0 && i < n && b[i] != '>')
 				i++;
 			continue;
 		}
 		for (i++; i < n && b[i] <= ' '; i++)
 			;
-		if (i >= n || (b[i] != '"' && b[i] != '\''))
-			continue;
-		for (q = b[i++], k = 0; i < n && b[i] != q; i++)
-			if (k < sizeof v - 1)
-				v[k++] = (char)b[i];
-		v[k] = '\0';
-		i++;
-		if (nn == 5 && memcmp(b + name, "width", 5) == 0)
-			sw = length(v);
-		else if (nn == 6 && memcmp(b + name, "height", 6) == 0)
-			sh = length(v);
-		else if (nn == 7 && memcmp(b + name, "viewBox", 7) == 0) {
-			char *p = v;
-			double d[4];
-
-			for (k = 0; k < 4; k++) {
-				while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t' || *p == '\r')
-					p++;
-				d[k] = strtod(p, &p);
-			}
-			if (d[2] > 0 && d[2] < 1e6 && d[3] > 0 && d[3] < 1e6) {
-				vw = d[2];
-				vh = d[3];
-			}
-		}
+		q = i < n && (b[i] == '"' || b[i] == '\'') ? b[i++] : 0;
+		if (k == nl && memcmp(b + at, name, nl) == 0) {
+			for (k = 0; i < n && (q ? b[i] != q : b[i] > ' ' && b[i] != '>'); i++)
+				if (k < max - 1)
+					out[k++] = (char)b[i];
+			out[k] = '\0';
+			found = 1;
+		} else
+			while (i < n && (q ? b[i] != q : b[i] > ' ' && b[i] != '>'))
+				i++;
+		if (q)
+			i++;
 	}
-	if (i >= n)
+	return i >= n ? -1 : found;
+}
+
+/* its viewBox: 1 and v[] (x, y, width, height), or 0 */
+static int view_box(const unsigned char *b, size_t n, double *v)
+{
+	char a[100], *p = a;
+	int k;
+
+	if (tag_attr(b, n, "viewBox", a, sizeof a) != 1)
+		return 0;
+	for (k = 0; k < 4; k++) {
+		while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t' || *p == '\r')
+			p++;
+		v[k] = strtod(p, &p);
+	}
+	return v[0] > -1e6 && v[0] < 1e6 && v[1] > -1e6 && v[1] < 1e6
+		&& v[2] > 0 && v[2] < 1e6 && v[3] > 0 && v[3] < 1e6;
+}
+
+/* the size the <svg tag gives: width and height, or by the viewBox's
+ * shape; 300 x 150 for one that says nothing (CSS's own default) */
+int svg_probe(const unsigned char *b, size_t n, int *w, int *h)
+{
+	long at = svg_tag(b, n);
+	double sw = 0, sh = 0, v[4];
+	char a[60];
+	int k;
+
+	if (at < 0)
+		return 0;
+	b += at;
+	n -= (size_t)at;
+	if ((k = tag_attr(b, n, "width", a, sizeof a)) < 0)
 		return 0;		/* (the tag isn't all there) */
+	if (k)
+		sw = length(a);
+	if (tag_attr(b, n, "height", a, sizeof a) == 1)
+		sh = length(a);
+	if (!view_box(b, n, v))
+		v[2] = v[3] = 0;
 	if (sw <= 0 && sh <= 0) {
-		sw = vw > 0 ? vw : 300;
-		sh = vw > 0 ? vh : 150;
+		sw = v[2] > 0 ? v[2] : 300;
+		sh = v[2] > 0 ? v[3] : 150;
 	} else if (sw <= 0)
-		sw = vw > 0 ? sh * vw / vh : 300;
+		sw = v[2] > 0 ? sh * v[2] / v[3] : 300;
 	else if (sh <= 0)
-		sh = vw > 0 ? sw * vh / vw : 150;
+		sh = v[2] > 0 ? sw * v[3] / v[2] : 150;
 	if (sw > IMG_MAX_SIDE || sh > IMG_MAX_SIDE) {
 		double f = IMG_MAX_SIDE / (sw > sh ? sw : sh);
 
@@ -168,6 +193,18 @@ int svg_probe(const unsigned char *b, size_t n, int *w, int *h)
 	*w = sw < 1 ? 1 : (int)(sw + 0.5);
 	*h = sh < 1 ? 1 : (int)(sh + 0.5);
 	return 1;
+}
+
+/* does the picture say how big it is? */
+static int says_size(const unsigned char *b, size_t n)
+{
+	long at = svg_tag(b, n);
+	char a[60];
+	double v[4];
+
+	return at >= 0 && (tag_attr(b + at, n - (size_t)at, "width", a, sizeof a) == 1
+		|| tag_attr(b + at, n - (size_t)at, "height", a, sizeof a) == 1
+		|| view_box(b + at, n - (size_t)at, v));
 }
 
 int svg_new(struct img_dec *d)
@@ -244,20 +281,275 @@ static void tame(NSVGimage *im, float scale)
 	}
 }
 
+/* --- <use> --- */
+
+static int name_char(int c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		|| c == '-' || c == '_' || c == ':' || c == '.';
+}
+
+/* the next <use>'s id (its href="#id") in s from *at on: 1, and *at past it */
+int svg_next_use(const char *s, size_t n, size_t *at, const char **id, size_t *idn)
+{
+	size_t i, k;
+
+	for (i = *at; i + 5 < n; i++) {
+		if (s[i] != '<' || memcmp(s + i, "<use", 4) != 0 || name_char((unsigned char)s[i + 4]))
+			continue;
+		for (i += 4; i + 7 < n && s[i] != '>'; i++)
+			if (memcmp(s + i, "href=", 5) == 0 && (s[i + 5] == '"' || s[i + 5] == '\'')
+				&& s[i + 6] == '#') {
+				for (k = i + 7; k < n && s[k] != s[i + 5] && s[k] != '>'; k++)
+					;
+				*id = s + i + 7;
+				*idn = k - (i + 7);
+				*at = k;
+				if (*idn > 0)
+					return 1;
+				break;
+			}
+	}
+	return 0;
+}
+
+/* the element with that id, from its < to its end: 1, or 0 when there is
+ * none (or it isn't closed) */
+int svg_by_id(const char *s, size_t n, const char *id, size_t idn, size_t *from, size_t *len)
+{
+	size_t i, at, nn, k;
+	int nest = 0;
+
+	for (i = 1; i + idn + 5 <= n; i++) {
+		if (s[i] != 'i' || s[i + 1] != 'd' || s[i + 2] != '='
+			|| (s[i + 3] != '"' && s[i + 3] != '\'') || s[i + 4 + idn] != s[i + 3]
+			|| memcmp(s + i + 4, id, idn) != 0 || (unsigned char)s[i - 1] > ' ')
+			continue;
+		for (at = i; at > 0 && s[at] != '<' && s[at] != '>'; at--)
+			;
+		if (s[at] != '<')
+			continue;
+		for (nn = 1; at + nn < n && name_char((unsigned char)s[at + nn]); nn++)
+			;
+		/* its end: tags of its own name count */
+		for (k = at; k < n; k++) {
+			size_t e;
+			int end;
+
+			if (s[k] != '<')
+				continue;
+			end = k + 1 < n && s[k + 1] == '/';
+			if (k + end + nn >= n || memcmp(s + k + 1 + end, s + at + 1, nn - 1) != 0
+				|| name_char((unsigned char)s[k + end + nn]))
+				continue;
+			for (e = k; e < n && s[e] != '>'; e++)
+				;
+			if (e == n)
+				return 0;
+			if (end)
+				nest--;
+			else if (s[e - 1] != '/')
+				nest++;
+			if (nest <= 0) {
+				*from = at;
+				*len = e + 1 - at;
+				return 1;
+			}
+			k = e;
+		}
+		return 0;
+	}
+	return 0;
+}
+
+/* --- NanoSVG's parser, told a few things more --- */
+
+#define USE_DEEP	6		/* a <use> of a <use>... */
+#define USE_MAX		400		/* a picture's */
+
+struct reading {
+	NSVGparser *p;
+	const char *text;		/* as it came (NanoSVG writes in its), or
+					 * NULL: it has no <use> */
+	size_t n;
+	int w, h;
+	const struct img_sink *say;	/* what CSS says of it */
+	int in_svg, deep, uses;
+};
+
+/* NanoSVG's order: red lowest */
+static unsigned int rgb(unsigned long c)
+{
+	return (unsigned int)((c >> 16 & 0xFF) | (c & 0xFF00) | (c & 0xFF) << 16);
+}
+
+/* what is only there to be used: not drawn where it stands */
+static int only_defined(const char *el)
+{
+	return strcmp(el, "defs") == 0 || strcmp(el, "symbol") == 0
+		|| strcmp(el, "clipPath") == 0 || strcmp(el, "mask") == 0
+		|| strcmp(el, "marker") == 0 || strcmp(el, "pattern") == 0;
+}
+
+/* what CSS says of the <svg> itself, over its attributes */
+static void said(NSVGattrib *a, const struct img_sink *s)
+{
+	if (s->fill > 0xFFFFFFUL) {
+		a->hasFill = s->fill != 0xFFFFFFFFUL;
+		a->fillColor = rgb(s->fill);
+	}
+	if (s->stroke > 0xFFFFFFUL) {
+		a->hasStroke = s->stroke != 0xFFFFFFFFUL;
+		a->strokeColor = rgb(s->stroke);
+	}
+	if (s->stroke_w > 0)
+		a->strokeWidth = (float)s->stroke_w / 10;
+}
+
+static void on_start(void *ud, const char *el, const char **attr);
+static void on_end(void *ud, const char *el);
+static void on_text(void *ud, const char *s);
+
+static void shift(NSVGparser *p, float x, float y, float scale)
+{
+	float t[6];
+
+	t[0] = t[3] = scale;
+	t[1] = t[2] = 0;
+	t[4] = x;
+	t[5] = y;
+	nsvg__xformPremultiply(nsvg__getAttr(p)->xform, t);
+}
+
+static void use(struct reading *q, const char **attr)
+{
+	NSVGparser *p = q->p;
+	const char *id = NULL;
+	float x = 0, y = 0, w = 0, h = 0;
+	size_t from, len;
+	char *t;
+	int i;
+
+	for (i = 0; attr[i]; i += 2)
+		if (strcmp(attr[i], "href") == 0 || strcmp(attr[i], "xlink:href") == 0)
+			id = attr[i + 1];
+		else if (strcmp(attr[i], "x") == 0)
+			x = (float)nsvg__atof(attr[i + 1]);
+		else if (strcmp(attr[i], "y") == 0)
+			y = (float)nsvg__atof(attr[i + 1]);
+		else if (strcmp(attr[i], "width") == 0 && !strchr(attr[i + 1], '%'))
+			w = (float)nsvg__atof(attr[i + 1]);
+		else if (strcmp(attr[i], "height") == 0 && !strchr(attr[i + 1], '%'))
+			h = (float)nsvg__atof(attr[i + 1]);
+	if (q->text == NULL || id == NULL || *id != '#' || q->deep >= USE_DEEP
+		|| q->uses >= USE_MAX
+		|| !svg_by_id(q->text, q->n, id + 1, strlen(id + 1), &from, &len)
+		|| (t = malloc(len + 1)) == NULL)
+		return;
+	memcpy(t, q->text + from, len);
+	t[len] = '\0';
+	q->deep++;
+	q->uses++;
+	nsvg__pushAttr(p);
+	nsvg__parseAttribs(p, attr);
+	shift(p, x, y, 1);
+	if (memcmp(t, "<symbol", 7) == 0) {
+		/* its own viewBox, fitted in the <use>'s size (the picture's) */
+		double v[4];
+
+		if (view_box((unsigned char *)t, len, v)) {
+			float s;
+
+			if (w <= 0)
+				w = p->viewWidth > 0 ? p->viewWidth : (float)q->w;
+			if (h <= 0)
+				h = p->viewHeight > 0 ? p->viewHeight : (float)q->h;
+			s = w / (float)v[2] < h / (float)v[3] ? w / (float)v[2] : h / (float)v[3];
+			shift(p, (w - (float)v[2] * s) / 2, (h - (float)v[3] * s) / 2, s);
+			shift(p, (float)-v[0], (float)-v[1], 1);
+		}
+		memcpy(t + 1, "g     ", 6);
+		for (len -= 2; len > 0 && memcmp(t + len, "</", 2) != 0; len--)
+			;
+		if (len > 0)
+			memcpy(t + len + 2, "g     ", 6);
+	}
+	nsvg__parseXML(t, on_start, on_end, on_text, q);
+	nsvg__popAttr(p);
+	free(t);
+	q->deep--;
+}
+
+static void on_start(void *ud, const char *el, const char **attr)
+{
+	struct reading *q = ud;
+	NSVGparser *p = q->p;
+
+	if (only_defined(el)) {
+		if (p->defsFlag < 100)
+			p->defsFlag++;
+		return;
+	}
+	if (strcmp(el, "svg") == 0 && q->in_svg++)
+		return;			/* (one in it: as a <g> without its place) */
+	if (strcmp(el, "use") == 0) {
+		if (!p->defsFlag)
+			use(q, attr);
+		return;
+	}
+	nsvg__startElement(p, el, attr);
+	if (strcmp(el, "svg") == 0)
+		said(&p->attr[0], q->say);
+}
+
+static void on_end(void *ud, const char *el)
+{
+	struct reading *q = ud;
+
+	if (only_defined(el)) {
+		if (q->p->defsFlag > 0)
+			q->p->defsFlag--;
+		return;
+	}
+	if (q->p->defsFlag && strcmp(el, "style") != 0)
+		return;			/* (it wasn't opened: a </g>) */
+	nsvg__endElement(q->p, el);
+}
+
+static void on_text(void *ud, const char *s)
+{
+	nsvg__content(((struct reading *)ud)->p, s);
+}
+
 /* nsvgParse, but the picture w x h (NanoSVG doesn't work out one side from
  * the other), and its viewBox centred in that unless it says otherwise, as
  * SVG has it (NanoSVG's own default stretches it) */
-static NSVGimage *parse(char *text, int w, int h)
+static NSVGimage *parse(char *text, size_t n, int w, int h, const struct img_sink *say)
 {
-	NSVGparser *p = nsvg__createParser();
+	struct reading q;
 	NSVGimage *im;
+	NSVGparser *p;
+	const char *id;
+	size_t at = 0, idn;
+	char *copy = NULL;
 
-	if (p == NULL)
+	if ((p = nsvg__createParser()) == NULL)
 		return NULL;
 	p->dpi = 96;
 	p->alignType = NSVG_ALIGN_MEET;
 	p->alignX = p->alignY = NSVG_ALIGN_MID;
-	nsvg__parseXML(text, nsvg__startElement, nsvg__endElement, nsvg__content, p);
+	memset(&q, 0, sizeof q);
+	q.p = p;
+	q.w = w;
+	q.h = h;
+	q.say = say;
+	if (svg_next_use(text, n, &at, &id, &idn) && (copy = malloc(n)) != NULL) {
+		memcpy(copy, text, n);
+		q.text = copy;
+		q.n = n;
+	}
+	nsvg__parseXML(text, on_start, on_end, on_text, &q);
+	free(copy);
 	p->image->width = (float)w;
 	p->image->height = (float)h;
 	nsvg__createGradients(p);
@@ -276,6 +568,7 @@ int svg_finish(struct img_dec *d)
 	NSVGrasterizer *ra = NULL;
 	unsigned char *px = NULL;
 	size_t i, row, size = 0;
+	char cur[16];
 	float scale, sy, tx, ty;
 	int shift = 0, r = IMG_BAD, w, h, y, band, k;
 
@@ -290,18 +583,22 @@ int svg_finish(struct img_dec *d)
 		return IMG_STOP;
 	w = in.w;
 	h = in.h;
+	if (!says_size(p->buf, p->len)) {
+		in.full_w = w;		/* its units are the screen's */
+		in.full_h = h;
+	}
 
 	for (i = 0; i < p->len; i++)
 		if (p->buf[i] == 0)
 			p->buf[i] = ' ';
 	p->buf[p->len] = '\0';
-	/* in a picture of its own, the current colour is black */
+	snprintf(cur, sizeof cur, "#%06lx     ", d->sink.fg & 0xFFFFFFUL);
 	for (i = 0; i + 12 <= p->len; i++)
 		if (p->buf[i] == 'c' && (memcmp(p->buf + i, "currentColor", 12) == 0
 			|| memcmp(p->buf + i, "currentcolor", 12) == 0))
-			memcpy(p->buf + i, "#000000     ", 12);
+			memcpy(p->buf + i, cur, 12);
 
-	if ((im = parse((char *)p->buf, in.full_w, in.full_h)) == NULL)
+	if ((im = parse((char *)p->buf, p->len, in.full_w, in.full_h, &d->sink)) == NULL)
 		return IMG_BAD;
 	if (!(im->width > 0 && im->height > 0 && im->width < 1e6f && im->height < 1e6f))
 		goto out;

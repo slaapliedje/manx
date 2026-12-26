@@ -26,6 +26,9 @@ struct tree {
 	int skip_tag, skip_nest;	/* inside a dropped subtree */
 	int skip_html;			/* ... in HTML in it (<foreignObject>,
 					 * <mtext>...): that ends nothing */
+#ifdef MANX_SVG
+	nodeid svg;			/* the <svg> being read */
+#endif
 	int pre_newline;		/* just opened <pre>/<textarea>/<listing> */
 	int line_start;			/* last text ended a line or with a space */
 	int in_pre;
@@ -54,6 +57,9 @@ void tree_init(struct tree *b, struct doc *d);
 void tree_tag(void *ctx, const struct tok_tag *t);
 void tree_text(void *ctx, const char *s, size_t n);
 void tree_style(void *ctx, const char *s, size_t n);
+#ifdef MANX_SVG
+void tree_svg(void *ctx, const char *s, size_t n);
+#endif
 
 /* End of input: nothing more to close explicitly. */
 void tree_end(struct tree *b);
