@@ -378,6 +378,9 @@ const char *tls_find_bundle(void)
 		"/usr/share/manx/cacert.pem",
 		"/etc/ssl/certs/ca-certificates.crt",	/* Debian, Alpine */
 		"/etc/pki/tls/certs/ca-bundle.crt",	/* Fedora */
+#ifdef __MINT__
+		"C:/MANX/ROOTS.PEM",			/* TOS */
+#endif
 		"/etc/ssl/cert.pem",			/* the BSDs, macOS */
 		"/usr/sgug/etc/pki/tls/certs/ca-bundle.crt",	/* IRIX */
 		NULL

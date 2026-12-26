@@ -121,7 +121,7 @@ TERMLIB := -ltinfo
 X11LIB  := -lX11
 else ifeq ($(TARGET),tosx86)
 # TOS/x86 (the SDK's compiler driver on the PATH; TOSCPU=x32 for the 64-bit
-# system): ufetch so far
+# system): ufetch and xmanx.app
 TOSCPU  ?= i386
 CC      := $(TOSCPU)-tos-gcc
 LD      := $(CC)
@@ -198,7 +198,7 @@ endif
 ifeq ($(TARGET),tosx86)
 SPIKES :=
 BENCH  :=
-TOOLS  := $(B)/ufetch
+TOOLS  := $(B)/ufetch $(B)/xmanx.app
 endif
 
 all: $(SPIKES) $(TOOLS) $(BENCH)
@@ -225,6 +225,13 @@ $(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(WIN32_OB
 
 $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(LDLIBS)
+
+# TOS/x86: the same browser in a GEM window (frontend/gem), its fonts in
+# MANX\FONTS (stb_truetype draws them)
+GEM_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/gem/*.c))
+$(GEM_OBJ): CFLAGS += -Ithird_party/stb -Wno-pointer-sign
+$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+	$(LD) --keep-elf -o $@ $^ -lgem $(LDLIBS)
 
 comma := ,
 $(B)/%.res.o: %.rc VERSION

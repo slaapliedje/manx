@@ -56,6 +56,12 @@ const char *os_cpu(void)
 			strcpy(cpu, "MIPS");
 	}
 	return cpu;
+#elif defined(__MINT__)
+#ifdef __x86_64__
+	return "x86_64";
+#else
+	return "x86";
+#endif
 #elif defined(_WIN32)
 	SYSTEM_INFO si;
 

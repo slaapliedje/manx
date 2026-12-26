@@ -1482,7 +1482,11 @@ static const char help_html[] =
 	"A newer Manx: <a href=\"about:update\">about:update</a>.";
 
 static const char start_html[] =
+#ifdef __MINT__
+	"<title>Manx</title><h1>Manx - a web browser for TOS/%s</h1>"
+#else
 	"<title>Manx</title><h1>Manx - a web browser for %s Unix</h1>"
+#endif
 	"<p>Press <b>g</b> and type a URL, or words to search for. "
 	"<b>?</b> lists the keys.</p><ul>"
 	"<li><a href=\"https://lite.duckduckgo.com/lite/\">DuckDuckGo Lite</a>"
@@ -2713,6 +2717,15 @@ static void edit_area(struct field *f)
 	unsigned char *text;
 	size_t n;
 
+#ifdef __MINT__
+	(void)path;			/* TOS: no editor to count on */
+	(void)cmd;
+	(void)text;
+	(void)n;
+	(void)ed;
+	edit_text(f);
+}
+#else
 	if (ed == NULL || !*ed)
 		ed = getenv("EDITOR");
 	if (ed == NULL || !*ed)
@@ -2744,6 +2757,7 @@ static void edit_area(struct field *f)
 	}
 	remove(path);
 }
+#endif
 
 static void field_action(nodeid node)
 {
@@ -3157,6 +3171,12 @@ static void https_setup(void)
 	if (g_https_asked || (!roots && !seed))
 		return;
 	g_https_asked = 1;
+#ifdef __MINT__
+	if (roots && !seed) {		/* TOS/x86: a blink, nothing to ask */
+		g_tls_ok = tls_init(g_cafile, NULL) == 0;
+		return;
+	}
+#endif
 	if (!confirm(roots && seed ? "Set up HTTPS now: the certificates, then a "
 			"seed from your typing? (y/n) " : roots ? "Build the "
 			"certificate store for HTTPS now? (y/n) " : "HTTPS needs a "
