@@ -14,7 +14,7 @@
 
 extern const char js_dom_text[];	/* js/dom.js (made by the Makefile) */
 
-#define STACK		(400UL * 1024)
+#define STACK		(1600UL * 1024)	/* (the program's own: 2.5 MB, gscreen.c) */
 
 /* a module's file: by its full URL */
 struct mod {

@@ -4278,12 +4278,14 @@ static void relayout_same_text(void)
 {
 	unsigned long off = g_have_page && g_top < (long)g_page.nlines ?
 		g_page.lines[g_top].off : 0;
+	int at_top = g_top == 0;
 	long i;
 
 	relayout(0);
 	g_sel_a = g_sel_b = -1;	/* (its bytes have moved) */
 	g_selecting = 0;
-	for (i = 0; i + 1 < (long)g_page.nlines
+	/* (at the top it stays there: its first lines may have no text) */
+	for (i = 0; !at_top && i + 1 < (long)g_page.nlines
 		&& g_page.lines[i + 1].off <= off; i++)
 		;
 	g_top = i;

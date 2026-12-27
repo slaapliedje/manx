@@ -252,7 +252,7 @@ $(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o 
 # the manifest for themed controls and high DPI)
 WIN32_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/win32/*.c)) $(B)/frontend/win32/manx.res.o
 $(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
-	$(LD) -mwindows -o $@ $^ -lgdi32 -luser32 -lcomctl32 -luxtheme -lmsimg32 -lshell32 $(LDLIBS)
+	$(LD) -mwindows -Wl,--stack,4194304 -o $@ $^ -lgdi32 -luser32 -lcomctl32 -luxtheme -lmsimg32 -lshell32 $(LDLIBS)
 
 $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(LDLIBS)

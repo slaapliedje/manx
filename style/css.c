@@ -1402,6 +1402,10 @@ static int read_name(const char **pp, const char *e, char *out, int cap)
 	return n > 0 ? n : -1;
 }
 
+/* around what counts for nothing in a selector's weight, once expanded */
+#define NOSPEC	3
+#define SPEC	4
+
 /*
  * One selector, p to e, compiled into out[], the subject first: the
  * count, or 0 when it can't be used (anything Manx doesn't follow).
@@ -1412,6 +1416,7 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 	struct cmp cur;
 	int n = 0, have = 0, comb = 0, i;
 	char name[128];
+	unsigned long kept = 0;
 
 	memset(&cur, 0, sizeof cur);
 	*spec = 0;
@@ -1444,6 +1449,15 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 			cur.comb = (unsigned char)comb;
 			comb = 0;
 			have = 0;
+		}
+		if (c == NOSPEC || c == SPEC) {
+			/* (from a :where(), see expand) */
+			if (c == NOSPEC)
+				kept = *spec;
+			else
+				*spec = kept;
+			p++;
+			continue;
 		}
 		if (c == '*') {
 			p++;
@@ -2144,7 +2158,7 @@ static int calc_sum(const char **pp, const char *e, struct css_len *l, long *t, 
 static int parse_len(const char *v, size_t vn, struct css_len *l)
 {
 	const char *e = v + vn, *q, *u;
-	long t;
+	long t, fine;
 	int pct;
 	size_t un;
 
@@ -2171,6 +2185,7 @@ static int parse_len(const char *v, size_t vn, struct css_len *l)
 	for (u = q; u > v && ((u[-1] | 32) >= 'a' && (u[-1] | 32) <= 'z'); u--)
 		;
 	un = (size_t)(q - u);
+	fine = t;
 	t /= 100;			/* thousandths to tenths */
 	if (pct) {
 		if (un)
@@ -2178,9 +2193,14 @@ static int parse_len(const char *v, size_t vn, struct css_len *l)
 		l->u = CSS_U_PCT;
 	} else if (is_kw(u, un, "px"))
 		l->u = CSS_U_PX;
-	else if (is_kw(u, un, "em") || is_kw(u, un, "rem"))
+	else if (is_kw(u, un, "em") || is_kw(u, un, "rem")) {
 		l->u = CSS_U_EM;
-	else if (is_kw(u, un, "ex") || is_kw(u, un, "ch")) {
+		if (t == 0 && fine != 0) {
+			/* (.0625rem, a border: in pixels, of 16) */
+			l->u = CSS_U_PX;
+			t = fine * 16 / 100;
+		}
+	} else if (is_kw(u, un, "ex") || is_kw(u, un, "ch")) {
 		l->u = CSS_U_EM;
 		t /= 2;
 	} else if (is_kw(u, un, "pt")) {
@@ -3813,6 +3833,127 @@ static void el_info(const struct doc *d, nodeid n, const char *id, const char *c
 	struct elinfo *e);
 static int cmp_match(const struct cmp *c, const struct doc *d, const struct elinfo *e);
 
+#ifdef MANX_BIG
+static int word_char(int c);
+
+struct xbuf {
+	char *b;
+	size_t n, cap;
+	int count;			/* selectors so far */
+};
+
+static void xput(struct xbuf *x, const char *s, size_t n)
+{
+	if (x->n + n <= x->cap)
+		memcpy(x->b + x->n, s, n);
+	x->n += n;			/* (past cap: it's all dropped) */
+}
+
+/* from p on, the first of the characters in stop that isn't in ( ) or [ ] */
+static const char *outside(const char *p, const char *e, const char *stop)
+{
+	int depth = 0;
+
+	for (; p < e; p++)
+		if (*p == '(' || *p == '[')
+			depth++;
+		else if (*p == ')' || *p == ']') {
+			if (depth == 0)
+				return p;
+			depth--;
+		} else if (depth == 0 && strchr(stop, *p))
+			return p;
+	return p;
+}
+
+/*
+ * Selector p..e into x, its :is() and :where() written out: one selector for
+ * each of what they list. An element's name goes to the front of its part
+ * (.x:is(a) is a.x), what comes before it in a list ("nav a") before that part,
+ * if nothing else is. What can't be so written is left out.
+ */
+static void expand(const char *p, const char *e, struct xbuf *x, int depth)
+{
+	const char *q = p, *f = NULL, *a, *ae, *end, *part, *k, *last;
+	char buf[1024];
+	int where = 0;
+
+	while (q < e && (q = outside(q, e, ":")) < e && *q == ':') {
+		if (starts(q, (size_t)(e - q), ":where(") || starts(q, (size_t)(e - q), ":is(")) {
+			f = q;
+			where = q[1] == 'w' || q[1] == 'W';
+			break;
+		}
+		q++;
+	}
+	if (f == NULL) {
+		if (x->count++)
+			xput(x, ",", 1);
+		xput(x, p, (size_t)(e - p));
+		return;
+	}
+	if (depth > 5 || x->count > 60)
+		return;
+	/* (its part of the selector starts here) */
+	for (part = p, k = p; (k = outside(k, f, " >+~\t\r\n")) < f; part = ++k)
+		;
+	a = f + (where ? 7 : 4);
+	end = outside(a, e, "");	/* its ) */
+	if (end >= e)
+		return;
+	for (; a < end; a = ae + 1) {
+		const char *te;
+		struct xbuf y;
+
+		ae = outside(a, end, ",");
+		while (a < ae && is_space((unsigned char)*a))
+			a++;
+		for (k = ae; k > a && is_space((unsigned char)k[-1]); k--)
+			;
+		if (k == a)
+			continue;
+		/* the last part of it, what is before that */
+		for (last = a, q = a; (q = outside(q, k, " >+~\t\r\n")) < k; last = ++q)
+			;
+		if (last > a && part > p)
+			continue;
+		y.b = buf;
+		y.cap = sizeof buf;
+		y.n = 0;
+		xput(&y, p, (size_t)(part - p));
+		if (last > a)
+			xput(&y, a, (size_t)(last - a));
+		/* a name (or *) first */
+		te = last;
+		if (te < k && *te == '*')
+			te++;
+		else
+			while (te < k && (word_char((unsigned char)*te)))
+				te++;
+		if (te > last && *last != '*') {
+			if (part < f && *part != '.' && *part != '#' && *part != '[' && *part != ':'
+				&& *part != NOSPEC)
+				continue;	/* (two names: none has both) */
+			xput(&y, "\003", 1);
+			xput(&y, last, (size_t)(te - last));
+			xput(&y, "\004", 1);
+		}
+		xput(&y, part, (size_t)(f - part));
+		if (te < k) {
+			if (where)
+				xput(&y, "\003", 1);
+			xput(&y, te, (size_t)(k - te));
+			if (where)
+				xput(&y, "\004", 1);
+		} else if (te > last && *last == '*' && part == f)
+			xput(&y, "*", 1);
+		xput(&y, end + 1, (size_t)(e - end - 1));
+		if (y.n <= y.cap)
+			expand(buf, buf + y.n, x, depth + 1);
+	}
+}
+#endif
+
 /* is selector p..e about the page's <html> or <body> alone, as it is
  * (a theme's: [data-color-mode=light][data-light-theme=light])? */
 static int root_sel(const struct css_sheet *s, const char *p, const char *e)
@@ -3839,6 +3980,25 @@ static int root_sel(const struct css_sheet *s, const char *p, const char *e)
 	return 0;
 }
 
+#ifdef MANX_BIG
+static int has_is(const char *v, int n)
+{
+	int i;
+
+	for (i = 0; i + 4 < n; i++)
+		if (v[i] == ':' && (starts(v + i, (size_t)(n - i), ":is(")
+			|| starts(v + i, (size_t)(n - i), ":where(")))
+			return 1;
+	return 0;
+}
+
+static int word_char(int c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		|| c == '-' || c == '_' || c >= 128;
+}
+#endif
+
 static int has_var(const char *v, size_t vn)
 {
 	size_t i;
@@ -3854,6 +4014,8 @@ static int has_var(const char *v, size_t vn)
  * for the whole page are kept */
 static void end_rule(struct css_sheet *s)
 {
+	const char *pre;		/* its selectors */
+	int plen;
 	const char *d = s->decl, *p, *e;
 	int disp = 0, vis = 0, ls = 0, disp_imp = 0, vis_imp = 0, ls_imp = 0;
 	int global = -1;		/* a :root/html/body rule: not known yet */
@@ -4044,13 +4206,34 @@ static void end_rule(struct css_sheet *s)
 	if (!disp && !vis && !ls && box < 0 && !cont && s->ntext >= MAX_TEXT_RULES)
 		return;
 	/* the selectors */
-	for (p = s->pre; p < s->pre + s->plen; p = e + 1) {
+	pre = s->pre;
+	plen = s->plen;
+#ifdef MANX_BIG
+	if (has_is(pre, plen)) {
+		static char xb[16384];
+		struct xbuf x;
+
+		x.b = xb;
+		x.cap = sizeof xb;
+		x.n = 0;
+		x.count = 0;
+		for (p = pre; p < pre + plen; p = e + 1) {
+			e = outside(p, pre + plen, ",");
+			expand(p, e, &x, 0);
+		}
+		if (x.n <= x.cap) {
+			pre = xb;
+			plen = (int)x.n;
+		}
+	}
+#endif
+	for (p = pre; p < pre + plen; p = e + 1) {
 		struct cmp sel[SEL_CMPS];
 		unsigned long spec;
 		struct rule *r;
 		int n, b, paren = 0;
 
-		for (e = p; e < s->pre + s->plen; e++) {
+		for (e = p; e < pre + plen; e++) {
 			if (*e == '(')
 				paren++;
 			else if (*e == ')')

@@ -503,6 +503,19 @@ int main(void)
 	check("unknown attribute: not followed", "[x-y]{display:none} [x-cloak]{display:none}",
 		"<p x-y=1>a</p>", "a|");
 #ifdef MANX_BIG
+#ifdef MANX_BIG
+	check("where and is", ".b :where(.x):where([data-k=v]){display:none} .c:is(.p, .q){display:none}",
+		"<div class=b><i class=x data-k=v>1</i><i class=x>2</i></div><p class='c p'>3<p class='c q'>4<p class=c>5",
+		"2||5|");
+	check("is, with names", ".n:is(b,p){display:none} :is(nav,div) > :where(i){display:none} .z:is(*){display:none}",
+		"<b class=n>1</b><u class=n>2</u><div><i>3</i><s><i>4</i></s></div><b class=z>5</b>", "2|4|");
+	check("where weighs nothing", ".a{display:block} p:where(.a){display:none} b{display:none} :where(b.k.l.m){display:inline}",
+		"<p class=a>1</p><b class='k l m'>2</b><p>3", "1||3|");
+	check("is, in is, with parts before", ":is(.o :where(.i, .j), .m){display:none} .r :is(.s .t){display:none}",
+		"<div class=o><i class=i>1</i><i class=k>2</i></div><i class=i>3</i><b class=m>4</b><div class=r><div class=s><i class=t>5</i></div></div>",
+		"2|3|5|");	/* (a part before a list with parts: not followed) */
+	check("not, of is: left alone", "p:not(:is(.a,.b)){display:none} :is(){display:none} :where(.x{display:none}", "<p>1<p class=a>2", "1||2|");
+#endif
 	check("not a class", ".m:not(.open){display:none} .n:not(.a,.b){display:none}",
 		"<p class=m>a</p><p class='m open'>b</p><p class=n>c</p><p class='n b'>d</p>", "b||d|");
 	check("not an attribute", "p:not([data-on=yes]){display:none} b:not([title]){display:none}",

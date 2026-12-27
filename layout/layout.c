@@ -2182,6 +2182,9 @@ static void box_sides(const struct lay *L, const struct css_box *b, int of,
 			pd[i] = 0;
 		if (bw[i] < 0)
 			bw[i] = 0;
+		/* (a thin one is a unit wide, never none) */
+		if (bw[i] == 0 && side_drawn(b, i) && (b->set & CSS_B_BW(i)) && b->bw[i].v > 0)
+			bw[i] = 1;
 	}
 }
 
@@ -2540,7 +2543,9 @@ static void box_open(struct lay *L, struct saved *sv, const struct css_box *b,
 	if (m[1] < 0 && right > L->base_w)
 		right = L->base_w > L->width ? L->base_w : L->width;
 	sides = pd[1] + pd[3] + bw[1] + bw[3];
-	said = (b->set & CSS_B_W) && b->w.u != CSS_U_AUTO;
+	/* (a % of a width that is only being looked for says nothing yet) */
+	said = (b->set & CSS_B_W) && b->w.u != CSS_U_AUTO
+		&& !(L->sizing && b->w.u == CSS_U_PCT);
 	cw = said ? box_w(L, b, b->w, of) : right - x - sides;
 	k = clamp_w(L, b, of, cw);
 	if (k > cw)
@@ -2848,15 +2853,23 @@ static int has_picture(const struct doc *d, nodeid n, int *left)
 
 /* is <button> id (its box: b) seen to be one, a picture in it or a border
  * or a background of its own? (else it is put in brackets) */
-static int button_bare(const struct lay *L, nodeid id, const struct css_box *b)
+static int button_bare(struct lay *L, nodeid id, const struct css_box *b)
 {
 	int i, left = 64;
+	struct css_box own;
+	struct eattr ea;
 
 	if (L->m == NULL || L->m->image == NULL)
 		return 0;
 	if (has_picture(L->d, id, &left))
 		return 1;
 	left = 64;
+	if (L->nobox == id) {
+		/* (an item in a row or a grid: drawn there) */
+		scan_attrs(L->d, id, &ea);
+		if (el_box(L, id, &ea, &own))
+			b = &own;
+	}
 	if (!b->set || !shows_more(L->d, id, 0, &left))
 		return 0;
 	if ((b->set & CSS_B_BG) && b->bg != CSS_BG_NONE)
@@ -7466,6 +7479,8 @@ static int grid_cols(struct lay *L, struct track *tr, int ncols, struct fgitem *
 	for (c = 0; c < ncols; c++) {
 		struct track *t = &tr[c];
 
+		if (L->measure)
+			t->fr = 0;	/* (as wide as what is in it, no share yet) */
 		t->empty = 1;
 		t->lo = t->fixed >= 0 ? t->fixed : t->minpx >= 0 ? t->minpx : 0;
 		/* (minmax(a, b), both lengths: b; fit-content(b): what is in
@@ -7564,6 +7579,8 @@ static int grid_cols(struct lay *L, struct track *tr, int ncols, struct fgitem *
 	for (c = 0; c < ncols; c++)
 		if (!tr[c].fr && !(tr[c].fit && tr[c].empty))
 			left -= tr[c].w;
+	if (L->measure)
+		left = 0;
 	if (anyfr) {
 		/* the flexible ones share what is left; one whose narrowest is
 		 * more than its share keeps that, and the others share the rest */
@@ -8283,6 +8300,20 @@ static int fixed_fits(struct lay *L, nodeid id, const struct css_box *b)
 }
 
 /*
+ * ... or is it a tall one at a side of it, no wider than a quarter? The page
+ * leaves room for that: it goes beside the text, at the page's top (not kept in
+ * the window, whose height it may be past).
+ */
+static int side_panel(const struct lay *L, const struct css_box *b)
+{
+	int off[4], has[4];
+
+	offsets(L, b, L->vw, 0, off, has);
+	return (b->set & CSS_B_W) && b->w.u != CSS_U_AUTO && (has[1] || has[3])
+		&& (has[0] || has[2]) && box_units(L, b->w, L->vw) <= L->vw / 4;
+}
+
+/*
  * Positioned element id (box b) as enter() meets it: an absolute or fixed
  * one waits for its containing block's end; a block moved by top, left...
  * (relative) is laid out now, as a layer over the room it keeps. 1 when
@@ -8293,6 +8324,7 @@ static int positioned(struct lay *L, nodeid id, const struct css_box *b,
 	int block)
 {
 	struct pend pe;
+	int side = 0;
 
 	memset(&pe, 0, sizeof pe);
 	pe.node = id;
@@ -8300,7 +8332,8 @@ static int positioned(struct lay *L, nodeid id, const struct css_box *b,
 	if (b->pos == CSS_PO_ABSOLUTE || b->pos == CSS_PO_FIXED) {
 		if (!out_of_flow(L, b))
 			return 0;
-		if (b->pos == CSS_PO_FIXED && !fixed_fits(L, id, b))
+		if (b->pos == CSS_PO_FIXED && !fixed_fits(L, id, b)
+			&& !(side = side_panel(L, b)))
 			return 0;
 		if (L->npend == L->pend_cap) {
 			int n = L->pend_cap ? L->pend_cap * 2 : 8;
@@ -8311,8 +8344,8 @@ static int positioned(struct lay *L, nodeid id, const struct css_box *b,
 			L->pend = q;
 			L->pend_cap = n;
 		}
-		pe.cb = L->cb_top;
-		pe.fixed = b->pos == CSS_PO_FIXED;
+		pe.cb = side ? -1 : L->cb_top;
+		pe.fixed = b->pos == CSS_PO_FIXED && !side;
 		/* its static position: a block's on the next line, an inline's
 		 * where the text has got to; in an inline containing block,
 		 * where that starts */

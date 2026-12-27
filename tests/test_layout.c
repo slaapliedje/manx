@@ -187,6 +187,37 @@ static void check_deep(void)
 	}
 	layout_free(&pg);
 	doc_free(&d);
+	/* a label "100%" wide is as wide as its text beside others */
+	strcpy(h, "<style>.f{display:flex}</style><div class=f><i>a</i><span><div style=width:100%>label</div></span><i>b</i></div>");
+	doc_init(&d, 0);
+	html_load_begin(&l, &d, "utf-8", 0);
+	html_load_feed(&l, (const unsigned char *)h, strlen(h));
+	html_load_end(&l);
+	layout_run_m(&pg, &d, 600, TCS_UTF8, 0, 0, NULL, &m);
+	runs++;
+	if (pg.nlines != 1) {
+		fails++;
+		printf("FAIL a label's 100%%: %lu lines, not 1\n", pg.nlines);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+	/* a grid in a row is as wide as what is in it: 5 letters, not the page */
+	strcpy(h, "<style>.f{display:flex}.g{display:grid;background:#ccc;border:.0625rem solid red}</style><div class=f><div class=g>label</div><i>b</i></div>");
+	doc_init(&d, 0);
+	html_load_begin(&l, &d, "utf-8", 0);
+	html_load_feed(&l, (const unsigned char *)h, strlen(h));
+	html_load_end(&l);
+	layout_run_m(&pg, &d, 600, TCS_UTF8, 0, 0, NULL, &m);
+	runs++;
+	for (i = 0, bad = 0; i < (int)pg.nboxes; i++)
+		if (pg.boxes[i].w > bad)
+			bad = pg.boxes[i].w;
+	if (bad != 52) {
+		fails++;
+		printf("FAIL a grid in a row: %d wide, not 52\n", bad);
+	}
+	layout_free(&pg);
+	doc_free(&d);
 #endif
 }
 

@@ -65,7 +65,7 @@ static double m_sqrt(double x)
 #include "stb_truetype.h"
 #pragma GCC diagnostic pop
 
-long _stksize = 1024L * 1024;		/* (layout and the certificates go deep, scripts
+long _stksize = 2560L * 1024;		/* (layout and the certificates go deep, scripts
 					 * deeper) */
 
 typedef unsigned long COLORREF;		/* 0xRRGGBB */
