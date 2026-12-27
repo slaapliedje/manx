@@ -1721,6 +1721,8 @@ static int put_image(struct lay *L, nodeid id, const struct css_box *cb)
 	unsigned long k;
 	char b[LAYOUT_IMG_BYTES];
 
+	if (L->m->image(L->m->image_ctx, id, &i, &x0) && (i <= 0 || x0 <= 0))
+		return 0;	/* known to be nothing (a blocked host): no box, no alt text */
 	if ((r = image_dims(L, id, cb, avail, &w, &h, &soft)) <= 0)
 		return r;		/* (0: as wide or high as nothing) */
 	if (avail < 1)
@@ -8212,6 +8214,8 @@ static void layer_colors(struct page *pg, const unsigned long *pal, struct page 
 		layer_colors(&pg->layers[i].pg, pal, p);
 }
 
+#define LAYER_FAR	3000		/* units: a layer so far below the page is out of sight
+					 * on purpose */
 #define LAYER_NARROW	80		/* units: narrower, it is looked at closely */
 
 /*
@@ -8700,14 +8704,43 @@ int layout_run_m(struct page *p, const struct doc *d, int width,
 		/* (absolute ones with no positioned box around: the page's) */
 		struct cbox c;
 
+		if (p->nlines == 0) {		/* (nothing else in it: a line to start from) */
+			vspace(L, 1);
+			end_line(L);
+		}
 		c.line = 0;
 		c.dy = 0;
 		c.x = 0;
 		c.w = p->width;
-		c.h = lines_h(L, 0);
+		/* (as high as the window: a % or a bottom is of that) */
+		c.h = m && m->view_h > 0 ? m->view_h : lines_h(L, 0);
 		emit_pend(L, -2, &c);
 	}
 	xfree(L->pend);
+	if (p->nlayers && p->heights) {
+		/* the page goes on to where its lowest layer ends (one with
+		 * nothing else in it is all layers) */
+		long had = lines_h(L, 0), end = had;
+		unsigned long i;
+
+		for (i = 0; i < p->nlayers; i++) {
+			const struct llayer *y = &p->layers[i];
+			long h = 0, top = y->dy;
+			unsigned long k;
+
+			if (y->fixed)
+				continue;
+			for (k = 0; k < y->line && k < p->nlines; k++)
+				top += p->heights[k].height;
+			page_extent(L, &y->pg, NULL, &h);
+			if (top + h > end && top < had + LAYER_FAR)
+				end = top + h;
+		}
+		if (end > had) {
+			vspace(L, (int)(end - had));
+			end_line(L);
+		}
+	}
 	if (p->nlayers)
 		merge_links(L);
 	/* (boxes reserved that had nothing to draw in the end: gone) */

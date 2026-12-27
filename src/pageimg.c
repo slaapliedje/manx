@@ -63,7 +63,9 @@
 #define PIMG_BG_PIXELS	(1024UL * 1024)	/* none bigger (held whole, at its
 					 * own size, on the screen) */
 
-enum { P_NEW, P_HAVE, P_FAILED, P_SKIP };
+enum { P_NEW, P_HAVE, P_FAILED, P_SKIP,
+	P_BLOCKED };			/* its host is on the block list: nothing
+					   shows, not even the alt text */
 
 struct pent {
 	nodeid node;
@@ -609,7 +611,13 @@ int pimg_size(nodeid node, int *w, int *h)
 {
 	struct pent *e = find(node);
 
-	if (e == NULL || e->iw <= 0 || e->ih <= 0 || e->state == P_FAILED)
+	if (e == NULL)
+		return 0;
+	if (e->state == P_BLOCKED) {
+		*w = *h = 0;		/* known: there is nothing to show */
+		return 1;
+	}
+	if (e->iw <= 0 || e->ih <= 0 || e->state == P_FAILED)
 		return 0;
 	*w = e->iw;
 	*h = e->ih;
@@ -706,7 +714,8 @@ void *pimg_bg_screen(const struct page *p, unsigned k, int *w, int *h)
 {
 	struct pent *e = bg_of(p, k);
 
-	if (e == NULL || e->scr == NULL || e->state == P_FAILED)
+	if (e == NULL || e->scr == NULL || e->state == P_FAILED
+		|| e->state == P_BLOCKED)
 		return NULL;
 	*w = e->sw;
 	*h = e->sh;
@@ -941,7 +950,7 @@ static int fetch_one(struct pent *e, int (*poll)(void *ctx, int shown), void *ct
 	struct fetch_result *res;
 	struct url u;
 	char url[URL_MAX], final[URL_MAX], cond[400];
-	int rc, cached = 0;
+	int rc, cached = 0, blocked = 0;
 
 #ifdef MANX_SVG
 	if (g_d->nodes[e->node].tag == TAG_CANVAS && e->node) {
@@ -962,6 +971,7 @@ static int fetch_one(struct pent *e, int (*poll)(void *ctx, int shown), void *ct
 			return PIMG_WORKED;
 		}
 		memset(&opts, 0, sizeof opts);
+		opts.page_host = g_local ? NULL : g_base.host;
 		/* the disk cache: a fresh copy is all it takes; a stale one
 		 * may only need the server's word that it is still good */
 		if (strncmp(url, "file:", 5) != 0 && cache_lookup(url, &m)) {
@@ -1000,10 +1010,19 @@ static int fetch_one(struct pent *e, int (*poll)(void *ctx, int shown), void *ct
 		rc = fetch_ex(url, "GET", &opts, &cb, res);
 		g_fetch_len = 0;
 		snprintf(final, sizeof final, "%s", res->url[0] ? res->url : url);
+		blocked = res->blocked;
 		xfree(res);
 		if (f.stopped) {
 			drop_data(e);		/* (from the start next time) */
 			return PIMG_STOPPED;
+		}
+		if (blocked) {
+			/* an ad or tracker host: nothing to show, and the alt
+			 * text goes too, so lay out again */
+			drop_data(e);
+			e->iw = e->ih = 0;
+			e->state = P_BLOCKED;
+			return PIMG_SIZED;
 		}
 		if (rc < 0 && !f.answered && ++e->tries < 3) {
 			/* no answer at all (the network gone a moment, as a
@@ -1212,7 +1231,8 @@ static int needs(const struct page *p, long k, struct pent **ep)
 	struct pent *e = find(p->images[k].node);
 
 	*ep = e;
-	if (e == NULL || e->state == P_SKIP || e->state == P_FAILED)
+	if (e == NULL || e->state == P_SKIP || e->state == P_FAILED
+		|| e->state == P_BLOCKED)
 		return 0;
 	if (e->scr && e->sw == p->images[k].w && e->sh == p->images[k].h && e->whole)
 		return 0;
@@ -1287,6 +1307,7 @@ static int bg_work(struct pent *e, int (*poll)(void *ctx, int shown), void *ctx)
 	int r;
 
 	if (e == NULL || e->state == P_SKIP || e->state == P_FAILED
+		|| e->state == P_BLOCKED
 		|| (e->scr && e->whole) || e->bad)
 		return -1;
 	if (e->state != P_HAVE)

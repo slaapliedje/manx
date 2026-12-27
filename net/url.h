@@ -43,4 +43,10 @@ unsigned url_port(const struct url *u);
 /* The request target: path (at least "/") and "?query". */
 int url_target(const struct url *u, char *buf, size_t n);
 
+/* Whether two hosts (lower case) are one site: the same registrable
+ * domain, by the usual guess without a public suffix list (the last two
+ * labels; the last three when the second is short, as in co.uk).
+ * Addresses and single labels must be equal. */
+int url_same_site(const char *a, const char *b);
+
 #endif /* MANX_URL_H */

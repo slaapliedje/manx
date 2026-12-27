@@ -9,6 +9,7 @@
 #include "cookie.h"
 
 int cookie_enabled = 1;
+int cookie_third_party = 0;
 
 struct cookie {
 	char *name, *value, *domain, *path;

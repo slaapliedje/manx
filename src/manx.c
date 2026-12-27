@@ -40,6 +40,8 @@
 #include "forms.h"
 #include "cookie.h"
 #include "sites.h"
+#include "block.h"
+#include "hide.h"
 #include "config.h"
 #include "cache.h"
 #include "pageimg.h"
@@ -675,6 +677,9 @@ static void draw_status(void)
 			g_info[0] ? "  " : "", done, total);
 	} else
 		snprintf(buf, sizeof buf, "%s", g_info);
+	if (block_hits() && !g_msg[0] && strlen(buf) + 24 < sizeof buf)
+		sprintf(buf + strlen(buf), "%s%u blocked", buf[0] ? "  " : "",
+			block_hits());
 	scr_put(r, 0, buf, (int)strlen(buf), 0);
 }
 
@@ -1501,6 +1506,14 @@ static const char help_html[] =
 	"link_color = blue      links' colour (cyan; blue suits white)\n"
 	"proportional = off     xmanx: the page in a fixed font\n"
 	"cookies = off          no cookies\n"
+	"cookies = all          cookies for other sites' pictures and sheets too\n"
+	"                       (on: only the page's own site gets and sets them)\n"
+	"block = off            ask the known advertising and tracking hosts too\n"
+	"                       (~/.manx/block lists more, a host a line)\n"
+	"agent = STRING         the User-Agent sent (Manx/VERSION (PLATFORM))\n"
+	"gpc = off              don't send Sec-GPC: 1, the do-not-sell signal\n"
+	"hide = off             show the cookie bars and ad boxes the hide list\n"
+	"                       hides (~/.manx/hide lists more, EasyList's ##)\n"
 	"geometry = 120x40+0+0  xmanx: the window's columns, rows (and place;\n"
 	"                       or: xmanx -geometry 120x40 URL)\n"
 	"images = off           xmanx: no pictures, only their alt text\n"
@@ -1566,6 +1579,27 @@ static void error_page(const char *url, const char *why)
 	snprintf(html, sizeof html, "<title>Can't load the page</title>"
 		"<h1>Can't load the page</h1><p>%.1000s</p><p><b>%.300s</b></p>"
 		"<p>r tries again, Left goes back.</p>", eu, ew);
+	load_string(html, url);
+	g_msg[0] = '\0';
+}
+
+/* the page's host is on the block list (block.h): say so, and offer
+ * the way there anyway */
+static void blocked_page(const char *url)
+{
+	static char html[URL_MAX * 3 + 800];
+	static char eu[URL_MAX + 200];
+	static struct url u;
+
+	html_escape(url, eu, sizeof eu);
+	if (url_parse(url, &u) != URL_OK)
+		u.host[0] = '\0';
+	snprintf(html, sizeof html, "<title>Blocked</title><h1>Blocked</h1>"
+		"<p>%.1000s</p><p><b>%.250s</b> is on the block list: an "
+		"advertising or tracking host (the built-in list, and "
+		"~/.manx/block).</p><p><a href=\"about:unblock?%.1000s\">Go "
+		"there anyway</a>, for the rest of the run. Left goes back.</p>",
+		eu, u.host, eu);
 	load_string(html, url);
 	g_msg[0] = '\0';
 }
@@ -1707,6 +1741,25 @@ static void frames_page(void)
 	g_frames = state;
 }
 
+/* the hide list's sheet (hide.h) for this page: its cookie bars and ad
+ * boxes, last in the cascade, whatever the page's own sheets say */
+static void hide_page(void)
+{
+	size_t n;
+	char *css = hide_sheet(g_base.host, &n);
+
+	if (css == NULL)
+		return;
+	if (g_doc.sheet == NULL)
+		g_doc.sheet = css_new();
+	if (g_doc.sheet != NULL) {
+		css_begin(g_doc.sheet, NULL, (nodeid)0xffff);
+		css_feed(g_doc.sheet, css, n);
+		css_end(g_doc.sheet);
+	}
+	xfree(css);
+}
+
 /* the document is complete: its base URL, forms, layout, the fragment */
 static void finish_doc(const char *frag)
 {
@@ -1737,6 +1790,7 @@ static void finish_doc(const char *frag)
 		pcss_begin(&g_doc, &g_base, g_url);
 		g_css_busy = 1;
 	}
+	hide_page();
 	js_begin();
 	relayout(0);
 	g_top = 0;
@@ -1917,6 +1971,16 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 
 	/* (a copy: the caller may pass g_url, which this rewrites) */
 	snprintf(url, sizeof url, "%s", url_in);
+	/* about:unblock?URL, from about:blocked: URL's host is let through
+	 * for the rest of the run, and the page is URL */
+	if (strncmp(url, "about:unblock?", 14) == 0) {
+		static struct url bu;
+
+		if (url_parse(url + 14, &bu) == URL_OK)
+			block_allow(bu.host);
+		memmove(url, url + 14, strlen(url + 14) + 1);
+	}
+	block_reset_hits();
 	g_msg[0] = '\0';
 	frag[0] = '\0';
 	h_refresh[0] = '\0';
@@ -1951,6 +2015,17 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 	}
 	if (strncmp(url, "view-source:", 12) == 0)
 		return source_page(url + 12, url);
+	/* a page on a blocked host: said now, before HTTPS is set up for it
+	 * or anything is sent (fetch_ex would refuse it too) */
+	if (strncmp(url, "http:", 5) == 0 || strncmp(url, "https:", 6) == 0
+		|| strncmp(url, "gopher:", 7) == 0) {
+		static struct url pu;
+
+		if (url_parse(url, &pu) == URL_OK && block_host(pu.host)) {
+			blocked_page(url);
+			return -1;
+		}
+	}
 	/* the first https page of a run without the trust store or the seed
 	 * offers to make them */
 	if (strncmp(url, "https:", 6) == 0)
@@ -2049,6 +2124,10 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 		snprintf(g_msg, sizeof g_msg, "%s", said);
 		g_msg_sticky = 1;
 		return 1;
+	}
+	if (res.blocked) {
+		blocked_page(url);
+		return -1;
 	}
 	if (g_unsupported) {
 		static char why[300];
@@ -5014,9 +5093,22 @@ int main(int argc, char **argv)
 				scr_link_color = i;
 	}
 	fetch_early_requests = config_bool("early_requests", 1);
-	cookie_enabled = config_bool("cookies", 1);
+	/* cookies: on (the page's own site's), all (other sites' pictures
+	 * and sheets get and set them too), off */
+	cookie_third_party = strcmp(config_str("cookies", "on"), "all") == 0;
+	cookie_enabled = cookie_third_party || config_bool("cookies", 1);
 	if (cookie_enabled)
 		cookie_init(os_datapath(path, sizeof path, "cookies"));
+	/* the advertising and tracking hosts never asked for */
+	block_enabled = config_bool("block", 1);
+	if (block_enabled)
+		block_load(os_datapath(path, sizeof path, "block"));
+	fetch_agent = config_str("agent", NULL);
+	http_gpc = config_bool("gpc", 1);
+	/* the cookie bars and ad boxes not shown */
+	hide_enabled = config_bool("hide", 1);
+	if (hide_enabled)
+		hide_load(os_datapath(path, sizeof path, "hide"));
 	/* a site's own User-Agent, cookies (a browser's pass through a wall) */
 	sites_load(os_datapath(path, sizeof path, "sites"));
 	if (config_long("cache_kb", CACHE_KB) > 0)
