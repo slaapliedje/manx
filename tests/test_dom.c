@@ -291,7 +291,12 @@ int main(int argc, char **argv)
 	while (nkept > 0) {
 		nkept--;
 		if (!verbose)
-			printf("%s: kept %d, used %d\n", strrchr(kept[nkept].key, '/') + 1, kept[nkept].puts, kept[nkept].gets);
+			if (kept[nkept].puts != 2 || kept[nkept].gets != 2) {
+				/* (put anew once, after the damage; asked for on each visit) */
+				printf("FAIL %s: kept %d times, used %d\n", strrchr(kept[nkept].key, '/') + 1,
+					kept[nkept].puts, kept[nkept].gets);
+				bad++;
+			}
 		xfree(kept[nkept].b);
 	}
 	xfree(got);
