@@ -363,6 +363,10 @@ static void check_said(void)
 			"<li style='width:9px;" RED "'></ul></div>", 0, 9 },
 		{ "<div style='height:80px'><div style='height:50%'><div style='width:9px;height:50%;background:#f00'>"
 			"</div></div></div>", 0, 9 },
+		{ "<style>:root{--c:#0f0}.d{--c:#f00}.b{width:12px;height:9px;background-color:var(--c)}</style>"
+			"<div class=d><p><div class=b></div></div>", 0, 12 },
+		{ "<style>:root{--c:#f00}.d{--c:transparent}.b{width:12px;height:9px;background-color:var(--c)}</style>"
+			"<div class=d><div class=b></div></div><div class=b style='width:7px'></div>", 0, 7 },
 		{ "<html style='--w:23px'><style>.b{width:var(--w);" RED "}</style><div class=b></div>", 0, 23 },
 		{ "<div style='width:calc(100% * .5);" RED "'></div>", 0, 200 },
 		{ "<div style='margin-inline:20px 30px;" RED "'></div>", 20, 350 },

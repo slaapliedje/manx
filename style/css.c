@@ -44,10 +44,12 @@
 #define LVAR_MAX	24			/* one's text */
 #define SEEN_BYTES	(CSS_MISSED / 3)			/* css_only_for: a bit for each hash */
 #define NVSLOT		BIG(1024, 4096)		/* their table (a power of 2) */
-#define PAL_MAX		253		/* distinct colours: index 1..253 */
+#define PAL_MAX		251		/* distinct colours: index 1..251 */
 #define NPSLOT		512		/* the palette's lookup table */
 #define FG_VAR		254		/* a rule's colour is a custom property's */
 #define FG_DEFAULT	255		/* back to the screen's own colour */
+#define FG_INHERIT	253		/* what it is around it: other rules' say nothing */
+#define FG_CLEAR	252		/* transparent (a custom property's) */
 #define MAX_MEDIA	BIG(256, 1024)		/* distinct @media conditions */
 #define PRELUDE_MAX	1024		/* a longer selector list is dropped */
 #define DECLS_MAX	BIG(2048, 65536)	/* declaration bytes looked at */
@@ -111,10 +113,24 @@ struct rule {
 	unsigned char pseudo;		/* about its ::before (1), ::after (2) */
 };
 
+#ifdef MANX_BIG
+/* a rule's custom properties (colours) for a part of the page: svars[var...], by name */
+struct scope {
+	struct rule r;			/* its selector, media, place */
+	int var, nvar;
+};
+#define MAX_SCOPES	1024
+#define MAX_SVARS	32768
+#endif
+
 /* what a rule says of the box, and which of it is !important */
 struct bdecl {
 	struct css_box b;
 	unsigned long imp, imp2, imp3;	/* CSS_B_*, CSS_B2_*, CSS_B3_* */
+#ifdef MANX_BIG
+	unsigned long bgvar, bcvar;	/* the custom property its background and
+					 * its borders' colours are, 0: none */
+#endif
 };
 
 /* the box's properties, CSS_B_*, CSS_B2_* then CSS_B3_*, numbered */
@@ -190,6 +206,11 @@ struct css_sheet {
 					 * as it was when the sheets were last read */
 	int again;			/* reading them for the second time */
 	int whole;			/* this one with all its rules (css_whole) */
+#ifdef MANX_BIG
+	struct scope *scopes;		/* colours only parts of the page have */
+	struct cvar *svars;
+	int nscopes, scopes_cap, nsvars, svars_cap;
+#endif
 	unsigned char *vbits;		/* custom properties, in three maps: those
 					 * known; asked for in vain in this sheet;
 					 * when it was last read, and known now */
@@ -365,6 +386,10 @@ void css_free(struct css_sheet *s)
 	xfree(s->lvars);
 	xfree(s->seen);
 	xfree(s->vbits);
+#ifdef MANX_BIG
+	xfree(s->scopes);
+	xfree(s->svars);
+#endif
 	xfree(s->memo);
 	xfree(s->bmemo);
 	xfree(s->bx);
@@ -1903,9 +1928,13 @@ static int text_decl(struct css_sheet *s, const char *p, size_t pn,
 		struct cval c;
 
 		parse_color(v, vn, &c, 0);
-		if (c.kind == CV_NONE)
-			return 0;
-		color_decl(s, &c, t);
+		if (is_kw(v, vn, "inherit") || is_kw(v, vn, "unset") || is_kw(v, vn, "currentcolor"))
+			t->fg = FG_INHERIT;
+		else {
+			if (c.kind == CV_NONE)
+				return 0;
+			color_decl(s, &c, t);
+		}
 		if (t->fg == 0)
 			return 0;
 		bit = T_FG;
@@ -4144,6 +4173,139 @@ static int has_var(const char *v, size_t vn)
 	return 0;
 }
 
+#ifdef MANX_BIG
+/* the custom property value v is, and nothing else (var(--x), var(--x, y)): its hash,
+ * or 0 */
+static unsigned long one_var(const char *v, size_t vn)
+{
+	size_t i, k;
+	int d = 0;
+
+	while (vn && is_space((unsigned char)*v))
+		v++, vn--;
+	while (vn && is_space((unsigned char)v[vn - 1]))
+		vn--;
+	if (vn < 8 || !starts(v, vn, "var("))
+		return 0;
+	for (i = 3; i < vn; i++)
+		if (v[i] == '(')
+			d++;
+		else if (v[i] == ')' && --d == 0)
+			break;
+	if (i + 1 != vn)
+		return 0;
+	for (i = 4; i < vn && is_space((unsigned char)v[i]); i++)
+		;
+	for (k = i; k < vn && v[k] != ',' && v[k] != ')' && !is_space((unsigned char)v[k]); k++)
+		;
+	return hash_bytes(v + i, k - i);
+}
+#endif
+
+#ifdef MANX_BIG
+/* custom property p (pn bytes) set to v in the rule whose svars start at from */
+static void scope_var(struct css_sheet *s, int from, const char *p, size_t pn, const char *v, size_t vn)
+{
+	struct cval c;
+	struct tdecl t;
+	struct cvar *q;
+	unsigned long name = hash_bytes(p, pn);
+	int i;
+
+	parse_color(v, vn, &c, 0);
+	memset(&t, 0, sizeof t);
+	if (is_kw(v, vn, "transparent") || is_kw(v, vn, "#0000"))
+		t.fg = FG_CLEAR;
+	else if (c.kind == CV_RGB)
+		t.fg = 1;
+	else if (c.kind != CV_NONE)
+		color_decl(s, &c, &t);
+	if (t.fg == 0)
+		return;
+	for (i = from; i < s->nsvars && s->svars[i].name != name; i++)
+		;
+	if (i == s->svars_cap) {
+		int n = s->svars_cap ? s->svars_cap * 2 : 256;
+
+		if (n > MAX_SVARS || (q = xrealloc(s->svars, (size_t)n * sizeof *q)) == NULL)
+			return;
+		s->svars = q;
+		s->svars_cap = n;
+	}
+	if (i == s->nsvars)
+		s->nsvars++;
+	q = &s->svars[i];
+	q->name = name;
+	q->fg = t.fg;
+	q->ref = t.fvar;
+	q->ffb = t.ffb;
+	if ((q->lazy = c.kind == CV_RGB) != 0)
+		q->ref = c.rgb;
+}
+
+static int by_name(const void *a, const void *b)
+{
+	unsigned long x = ((const struct cvar *)a)->name, y = ((const struct cvar *)b)->name;
+
+	return x < y ? -1 : x > y;
+}
+
+/* the rule just read sets svars[from...] for what its selectors name */
+static void file_scopes(struct css_sheet *s, unsigned short media, int late, int from)
+{
+	const char *p, *e, *end = s->pre + s->plen;
+	int had = s->nscopes;
+
+	qsort(s->svars + from, (size_t)(s->nsvars - from), sizeof *s->svars, by_name);
+	for (p = s->pre; p < end; p = e + 1) {
+		struct cmp sel[SEL_CMPS];
+		struct scope *q;
+		unsigned long spec;
+		int n;
+
+		e = outside(p, end, ",");
+		if ((late ? !may_match_by(s, 0, p, e) : !may_match(s, p, e))
+			|| (n = compile(p, e, sel, &spec)) == 0 || sel[0].pseudo
+			|| s->nscopes == MAX_SCOPES || s->ncmps + n > MAX_CMPS)
+			continue;
+		if (s->nscopes == s->scopes_cap) {
+			int c = s->scopes_cap ? s->scopes_cap * 2 : 16;
+
+			if ((q = xrealloc(s->scopes, (size_t)c * sizeof *q)) == NULL)
+				break;
+			s->scopes = q;
+			s->scopes_cap = c;
+		}
+		if (s->ncmps + n > s->cmps_cap) {
+			int c = s->cmps_cap ? s->cmps_cap * 2 : 128;
+			struct cmp *m;
+
+			while (c < s->ncmps + n)
+				c *= 2;
+			if ((m = xrealloc(s->cmps, (size_t)c * sizeof *m)) == NULL)
+				break;
+			s->cmps = m;
+			s->cmps_cap = c;
+		}
+		memcpy(s->cmps + s->ncmps, sel, (size_t)n * sizeof *sel);
+		q = &s->scopes[s->nscopes++];
+		memset(q, 0, sizeof *q);
+		q->r.spec = spec;
+		q->r.order = s->order;
+		q->r.cmp = (unsigned short)s->ncmps;
+		q->r.ncmp = (unsigned short)n;
+		q->r.media = media;
+		q->var = from;
+		q->nvar = s->nsvars - from;
+		s->ncmps += n;
+	}
+	if (s->nscopes == had)
+		s->nsvars = from;		/* (nothing it could be for) */
+	else
+		s->gen++;
+}
+#endif
+
 /* the rule just read: if it says something about display, visibility,
  * list-style or text, file each of its selectors; custom properties set
  * for the whole page are kept */
@@ -4163,6 +4325,9 @@ static void end_rule(struct css_sheet *s)
 	unsigned long cont = 0;
 	char vbuf[512];
 	int vars, late;
+#ifdef MANX_BIG
+	int sv0 = s->nsvars;
+#endif
 
 	/* (counted all, the dropped too: read again, each has its place) */
 	if ((s->order & 0xFFFF) != 0xFFFF)
@@ -4195,18 +4360,23 @@ static void end_rule(struct css_sheet *s)
 			struct tdecl vt;
 			const char *q, *qe;
 
-			if (media != 0)
-				continue;
 			if (global < 0) {
 				global = 0;
+				/* (for some screens only: as for a part of the page) */
 				for (q = s->pre; q < s->pre + s->plen && !global; q = qe + 1) {
 					for (qe = q; qe < s->pre + s->plen && *qe != ','; qe++)
 						;
 					global = global_sel(q, qe) || root_sel(s, q, qe);
 				}
 			}
-			if (!global)
+			if (global && media != 0)
 				continue;
+			if (!global) {
+#ifdef MANX_BIG
+				scope_var(s, sv0, p, pn, v, vn);
+#endif
+				continue;
+			}
 			if (css_boxes && vn < sizeof vbuf) {
 				size_t k = put_vars(s, v, vn, vbuf, sizeof vbuf, 0, 0);
 
@@ -4241,6 +4411,22 @@ static void end_rule(struct css_sheet *s)
 			else
 				bvn = vn;
 			bits = box_decl(p, pn, bv, bvn, &bd.b, &bits2, &bits3);
+#ifdef MANX_BIG
+			{
+				/* (a part of the page may have its own: css_box) */
+				unsigned long name = vars ? one_var(v, vn) : 0;
+
+				if ((pn == 16 && starts(p, pn, "background-color"))
+					|| (pn == 10 && starts(p, pn, "background"))) {
+					if (name && bits == 0) {
+						bd.b.bg = CSS_BG_NONE;
+						bits |= CSS_B_BG;
+					}
+					bd.bgvar = name;
+				} else if (pn == 12 && starts(p, pn, "border-color"))
+					bd.bcvar = name;
+			}
+#endif
 
 			/* (a grid's templates, kept: the text goes) */
 			for (k = 0; k < 3; k++)
@@ -4335,6 +4521,10 @@ static void end_rule(struct css_sheet *s)
 			box = s->nboxes++;
 		}
 	}
+#ifdef MANX_BIG
+	if (s->nsvars > sv0)
+		file_scopes(s, media, late, sv0);
+#endif
 	if (cv)
 		cont = cpool_add(s, -1, cv, cvn);
 	if (!disp && !vis && !ls && !t.fg && !t.fw && !t.fs && !t.td && !t.ta
@@ -5056,17 +5246,106 @@ static int memo_out(const struct css_sheet *s, unsigned long m, struct css_text 
 	return M_DISP(m) | (m & M_BEFORE ? CSS_BEFORE : 0) | (m & M_AFTER ? CSS_AFTER : 0);
 }
 
+#ifdef MANX_BIG
+/* What custom property name comes to for element e (its ancestors s->path[0..top)),
+ * set for it or for the nearest of those that it is set for: a palette index,
+ * FG_DEFAULT, or 0: only the page's may say. */
+static int scoped_fg(struct css_sheet *s, const struct doc *d, const struct elinfo *e, int top,
+	int vw, unsigned long name, int depth)
+{
+	for (; depth < 7; e = &s->path[--top]) {
+		const char *st = doc_attr(d, e->node, ATTR_STYLE);
+		struct cvar own, *v = NULL;
+		const struct rule *best = NULL;
+		int i, k;
+
+		if (e->tag == TAG_HTML || e->tag == TAG_BODY)
+			break;
+		if (st && strstr(st, "--")) {
+			/* (its own style="") */
+			const char *p, *q, *end = st + strlen(st), *n, *val;
+			size_t nn, vn;
+			char nbuf[64];
+			int imp;
+
+			for (p = st; p < end; p = q + 1) {
+				struct cval c;
+				struct tdecl t;
+
+				q = decl_end(p, end);
+				if (!split_decl(p, q, &n, &nn, &val, &vn, &imp, nbuf, sizeof nbuf)
+					|| nn < 3 || n[0] != '-' || n[1] != '-' || hash_bytes(n, nn) != name)
+					continue;
+				parse_color(val, vn, &c, 0);
+				memset(&t, 0, sizeof t);
+				if (c.kind == CV_RGB)
+					t.fg = 1;
+				else if (c.kind != CV_NONE)
+					color_decl(s, &c, &t);
+				if (t.fg == 0)
+					continue;
+				own.name = name;
+				own.fg = t.fg;
+				own.ffb = t.ffb;
+				own.lazy = c.kind == CV_RGB;
+				own.ref = own.lazy ? c.rgb : t.fvar;
+				v = &own;
+			}
+		}
+		for (i = 0; v != &own && i < s->nscopes; i++) {
+			const struct scope *q = &s->scopes[i];
+			struct cvar key, *f;
+
+			key.name = name;
+			if (!beats(0, &q->r, 0, best)
+				|| (f = bsearch(&key, s->svars + q->var, (size_t)q->nvar, sizeof key, by_name)) == NULL
+				|| (q->r.media && !media_ok(s, q->r.media, vw))
+				|| !rule_match(s, &q->r, d, e, top))
+				continue;
+			v = f;
+			best = &q->r;
+		}
+		if (v) {
+			if (v->lazy)
+				return pal_index(s, v->ref);
+			if (v->fg != FG_VAR)
+				return v->fg;
+			/* (what it names: as that is there) */
+			if ((k = scoped_fg(s, d, e, top, vw, v->ref, depth + 1)) == 0)
+				k = var_fg(s, v->ref, 0);
+			return k ? k : v->ffb;
+		}
+		if (top == 0)
+			break;
+	}
+	return 0;
+}
+#endif
+
 /* the winners' say on the text, as a memo */
 static unsigned long win_memo(struct css_sheet *s, const struct winners *w,
-	int k)
+	int k, const struct doc *d, const struct elinfo *me, int vw)
 {
 	int fg = 0;
 
 	if (w->fg) {
 		fg = w->fg->t.fg;
+#ifdef MANX_BIG
+		if (fg == FG_VAR && me) {
+			int f = scoped_fg(s, d, me, s->npath, vw, w->fg->t.fvar, 0);
+
+			fg = f ? f : fg;
+		}
+#else
+		(void)d;
+		(void)me;
+		(void)vw;
+#endif
 		if (fg == FG_VAR && (fg = var_fg(s, w->fg->t.fvar, 0)) == 0)
 			fg = w->fg->t.ffb;
 	}
+	if (fg == FG_INHERIT || fg == FG_CLEAR)
+		fg = 0;
 	return (unsigned long)(k + 1)
 		| (unsigned long)(w->fw ? w->fw->t.fw : 0) << 4
 		| (unsigned long)(w->fs ? w->fs->t.fs : 0) << 6
@@ -5174,7 +5453,7 @@ int css_style(struct css_sheet *s, const struct doc *d, nodeid node,
 		if (w.ls)
 			k |= w.ls->ls == CSS_HIDE ? CSS_NO_MARKER : CSS_MARKER;
 	}
-	m = win_memo(s, &w, k);
+	m = win_memo(s, &w, k, d, &me, vw);
 	if (s->memo && node < s->memo_n)
 		s->memo[node] = m;
 	/* its children's turn next: it is their parent */
@@ -5395,6 +5674,24 @@ int css_box(struct css_sheet *s, const struct doc *d, nodeid node,
 	for (k = 0; k < BOX_NBITS; k++)
 		if (w.box[k])
 			box_take(&t, &s->boxes[w.box[k]->box].b, k);
+#ifdef MANX_BIG
+	if (s->nscopes || doc_attr(d, node, ATTR_STYLE)) {
+		int c;
+
+		if (w.box[0] && s->boxes[w.box[0]->box].bgvar
+			&& (c = scoped_fg(s, d, &me, s->npath, vw, s->boxes[w.box[0]->box].bgvar, 0)) != 0
+			&& c != FG_DEFAULT)
+			t.bg = c == FG_CLEAR ? CSS_BG_NONE : s->pal[c - 1];
+		for (k = 0; k < 4; k++) {
+			const struct rule *q = w.box[CSS_B_NBITS + 4 + k];
+
+			if (q && s->boxes[q->box].bcvar
+				&& (c = scoped_fg(s, d, &me, s->npath, vw, s->boxes[q->box].bcvar, 0)) != 0
+				&& c != FG_DEFAULT)
+				t.bcolor[k] = c == FG_CLEAR ? CSS_BG_NONE : s->pal[c - 1];
+		}
+	}
+#endif
 	bg_url(s, &t);
 	if (memo)
 		s->bmemo[node] = (unsigned short)bx_keep(s, &t);
@@ -5529,7 +5826,7 @@ int css_pseudo(struct css_sheet *s, const struct doc *d, nodeid node,
 	if (w.cont == NULL || (w.disp && w.disp->disp == CSS_HIDE)
 		|| (len = content_text(s->cpool + w.cont->cont - 1, d, node, out, n)) < 0)
 		return 0;
-	(void)memo_out(s, win_memo(s, &w, 0), t);
+	(void)memo_out(s, win_memo(s, &w, 0, d, NULL, vw), t);
 	for (k = 0; b && k < BOX_NBITS; k++)
 		if (w.box[k])
 			box_take(b, &s->boxes[w.box[k]->box].b, k);
