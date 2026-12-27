@@ -517,6 +517,7 @@ class DOMTokenList {
 	toString() { return this.value; }
 }
 const dash = k => k === 'cssFloat' ? 'float' : k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, '-$1-');
+const prop = k => (k = str(k)).startsWith('--') ? k : low(k);
 class CSSStyleDeclaration {
 	constructor(e) { hide(this, '_e', e); }
 	_all() {
@@ -527,13 +528,12 @@ class CSSStyleDeclaration {
 		}
 		return m;
 	}
-	_put(m) { const s = [...m].map(([k, v]) => k + ': ' + v + ';').join(' '); if (s) this._e.setAttribute('style', s); else this._e.removeAttribute('style'); }
-	getPropertyValue(k) { return (this._all().get(k) ?? '').replace(/\s*!important$/, ''); }
-	getPropertyPriority(k) { return /!important$/.test(this._all().get(k) ?? '') ? 'important' : ''; }
+	getPropertyValue(k) { return ((this._e && M.style(this._e._id, prop(k))) ?? '').replace(/\s*!important$/, ''); }
+	getPropertyPriority(k) { return /!important$/.test((this._e && M.style(this._e._id, prop(k))) ?? '') ? 'important' : ''; }
 	setProperty(k, v, p) {
-		const m = this._all(); v = v == null ? '' : str(v).trim();
-		if (v === '') { if (!m.delete(k)) return; } else { const w = v + (p ? ' !important' : ''); if (m.get(k) === w) return; m.set(k, w); }
-		this._put(m);
+		k = prop(k); v = v == null ? '' : str(v).trim();
+		const e = this._e, old = custom.size || observers.size ? M.get(e._id, 'style') : null;
+		if (M.style(e._id, k, v === '' ? null : v + (p ? ' !important' : '')) && (custom.size || observers.size)) attrChanged(e, 'style', old, M.get(e._id, 'style'));
 	}
 	removeProperty(k) { const v = this.getPropertyValue(k); this.setProperty(k, ''); return v; }
 	get cssText() { return this._e.getAttribute('style') ?? ''; }

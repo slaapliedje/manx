@@ -302,6 +302,7 @@ int doc_tidy(struct doc *d)
 	d->attr = a;
 	d->text_len = text;
 	d->attr_len = attr;
+	d->attr_own = 0;
 	d->text_cap = text + text / 4 + 64;
 	d->attr_cap = attr + attr / 4 + 64;
 	d->last_text = 0;
@@ -393,13 +394,15 @@ int doc_connected(const struct doc *d, nodeid id)
 /* attribute attr of id set (NULL: gone): its list again, at the end */
 static int attr_put(struct doc *d, nodeid id, int attr, const char *value)
 {
-	unsigned long from = d->nodes[id].data, at = d->attr_len, end = from;
+	unsigned long from = d->nodes[id].data, at = d->attr_len, end = from, was = from;
 	size_t n = value ? strlen(value) : 0;
+	int own;
 
 	if (n > ATTR_VALUE_MAX)
 		return -1;
 	while (d->attr[end])
 		end += ATTR_HDR + ATTR_LEN(d->attr + end) + 1;
+	own = d->attr_own == id && was && end + 1 == at;
 	if (grow(d, (void **)&d->attr, &d->attr_cap, at + (end - from) + n + ATTR_HDR + 2, 1) < 0) {
 		d->truncated = 0;
 		return -1;
@@ -425,6 +428,13 @@ static int attr_put(struct doc *d, nodeid id, int attr, const char *value)
 	}
 	d->attr[d->attr_len++] = 0;
 	d->nodes[id].data = at;
+	if (own) {
+		/* (its old list was the last, and only its: in its place) */
+		memmove(d->attr + was, d->attr + at, d->attr_len - at);
+		d->attr_len -= at - was;
+		d->nodes[id].data = was;
+	}
+	d->attr_own = id;
 	return 0;
 }
 
@@ -963,6 +973,137 @@ const char *doc_hidden(const struct doc *d, nodeid id)
 	}
 #endif
 	return h;
+}
+
+/* --- style="", a property at a time ------------------------------------------- */
+
+struct decl {
+	const char *k, *v;		/* its name and its value, trimmed */
+	size_t kn, vn;
+};
+
+/* the next declaration from *p on: 1, or 0 at the end */
+static int next_decl(const char **p, struct decl *o)
+{
+	const char *s = *p, *c, *e;
+
+	while (*s) {
+		int paren = 0, quote = 0;
+
+		while (is_ws(*s) || *s == ';')
+			s++;
+		for (c = NULL, e = s; *e; e++) {
+			if (*e == '\\' && e[1])
+				e++;
+			else if (quote)
+				quote = *e == quote ? 0 : quote;
+			else if (*e == '"' || *e == '\'')
+				quote = *e;
+			else if (*e == '(')
+				paren++;
+			else if (*e == ')' && paren > 0)
+				paren--;
+			else if (*e == ';' && paren == 0)
+				break;
+			else if (*e == ':' && c == NULL)
+				c = e;
+		}
+		if (c && c > s) {
+			o->k = s;
+			for (o->kn = (size_t)(c - s); o->kn && is_ws(s[o->kn - 1]); o->kn--)
+				;
+			for (c++; c < e && is_ws(*c); c++)
+				;
+			o->v = c;
+			for (o->vn = (size_t)(e - c); o->vn && is_ws(c[o->vn - 1]); o->vn--)
+				;
+			*p = e;
+			return 1;
+		}
+		s = e;
+	}
+	*p = s;
+	return 0;
+}
+
+static int is_prop(const struct decl *o, const char *key, size_t n)
+{
+	size_t i;
+
+	if (o->kn != n)
+		return 0;
+	if (n > 2 && key[0] == '-' && key[1] == '-')
+		return memcmp(o->k, key, n) == 0;
+	for (i = 0; i < n; i++)
+		if ((o->k[i] >= 'A' && o->k[i] <= 'Z' ? o->k[i] + 32 : o->k[i]) != key[i])
+			return 0;
+	return 1;
+}
+
+const char *doc_style_get(const struct doc *d, nodeid id, const char *key, size_t *n)
+{
+	const char *p = doc_attr(d, id, ATTR_STYLE), *r = NULL;
+	size_t k = strlen(key);
+	struct decl o;
+
+	while (p && next_decl(&p, &o))
+		if (is_prop(&o, key, k)) {
+			r = o.v;		/* (the last counts) */
+			*n = o.vn;
+		}
+	return r;
+}
+
+/* "k: v; " at w: where it ends */
+static char *put_decl(char *w, const char *k, size_t kn, const char *v, size_t vn)
+{
+	size_t i;
+	int low = !(kn > 2 && k[0] == '-' && k[1] == '-');
+
+	for (i = 0; i < kn; i++)
+		*w++ = (char)(low && k[i] >= 'A' && k[i] <= 'Z' ? k[i] + 32 : k[i]);
+	*w++ = ':';
+	*w++ = ' ';
+	memcpy(w, v, vn);
+	w += vn;
+	*w++ = ';';
+	*w++ = ' ';
+	return w;
+}
+
+int doc_style_set(struct doc *d, nodeid id, const char *key, const char *value)
+{
+	const char *old, *p;
+	size_t k = strlen(key), vn = value ? strlen(value) : 0, n;
+	struct decl o;
+	char *b, *w;
+	int done = 0, r;
+
+	old = doc_style_get(d, id, key, &n);
+	if (old == NULL ? value == NULL : value && n == vn && memcmp(old, value, n) == 0)
+		return 0;
+	/* (each may grow by the three signs it was written without) */
+	p = doc_attr(d, id, ATTR_STYLE);
+	for (n = 0, old = p; p && next_decl(&p, &o); )
+		n += o.kn + o.vn + 4;
+	if ((b = xmalloc(n + k + vn + 5)) == NULL)
+		return -1;
+	w = b;
+	for (p = old; p && next_decl(&p, &o); )
+		if (!is_prop(&o, key, k))
+			w = put_decl(w, o.k, o.kn, o.v, o.vn);
+		else if (value && !done) {
+			w = put_decl(w, key, k, value, vn);
+			done = 1;
+		}
+	if (value && !done)
+		w = put_decl(w, key, k, value, vn);
+	if (w > b)
+		w--;
+	*w = '\0';
+	r = doc_set(d, id, "style", *b ? b : NULL);
+	xfree(b);
+	return r == 0 ? 1 : -1;
 }
 
 /* --- <details> --------------------------------------------------------------- */

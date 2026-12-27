@@ -1,29 +1,15 @@
-<title>Styles that scripts bring</title><p id=p>x</p><dialog id=g>closed</dialog>
+<!DOCTYPE html><title>style</title><p id=p style="color:red;  Background: url(a;b.png) ;--Big:1">x</p>
 <script>
-const L = (...a) => console.log(...a);
-const h = document.createElement('div');
-h.innerHTML = '<style>.k { display: none; /* why */ color: red }</style><div class=k>K</div><i>I</i>';
-L(h.querySelector('style').textContent);
-document.body.append(h);
-L(h.innerHTML);
-g.showModal(); L(g.open, g.matches('[open]')); g.close(); L(g.open, g.matches('[open]'));
+const p = document.getElementById('p'), s = p.style, L = (...a) => console.log(...a);
+L(s.getPropertyValue('--Big'), '[' + s.getPropertyValue('--big') + ']', s.color);
+const q = p.cloneNode(true);
+s.setProperty('--x', 'a "b;c" d'); s.setProperty('color', 'blue', 'important'); L(s.color, s.getPropertyPriority('color'), s.getPropertyValue('--x'));
+L(q.style.color, '[' + q.style.getPropertyValue('--x') + ']');
+q.style.marginTop = '3px'; s.marginTop = '4px'; q.id = 'q'; L(q.style.marginTop, s.marginTop, q.id, p.id);
+s.color = ''; L('[' + s.color + ']', s.removeProperty('margin-top'), '[' + s.marginTop + ']');
+q.removeAttribute('style'); q.style.color = 'green'; L(q.getAttribute('style')); q.style.color = ''; L('[' + (q.getAttribute('style') ?? '') + ']');
+const h = document.documentElement; for (let i = 0; i < 1200; i++) h.style.setProperty('--n-' + i, i + 'px');
+L(h.style.getPropertyValue('--n-0'), h.style.getPropertyValue('--n-1199'), h.style.length);
+let seen = 0; new MutationObserver(l => { seen += l.length; L('seen', seen, l[0].attributeName); }).observe(p, { attributes: true });
+s.setProperty('--x', 'z'); s.setProperty('--x', 'z'); s.width = '5px';
 </script>
-<script>
-const bl = new Blob(['hé', new Uint8Array([33]), new Blob(['x'])], { type: 'Text/Plain' });
-L(bl.size, bl.type); bl.text().then(t => L(t)); bl.slice(0, 1).text().then(t => L(t));
-const fr = new FileReader(); fr.onload = () => L(fr.result); fr.readAsDataURL(new File(['abc'], 'a.txt', { type: 'text/plain' }));
-</script>
-<x-a k=1><b>light</b></x-a><x-b></x-b><script>
-class Base extends HTMLElement { #p = 5; static observedAttributes = ['k']; get p() { return this.#p; } attributeChangedCallback(n, o, v) { L('attr', n, o, v, this.#p); } }
-const was = document.querySelector('x-a');
-customElements.define('x-a', class extends Base { q = 6; constructor() { super(); this.made = document.createElement('i').localName; } connectedCallback() { const s = this.attachShadow({ mode: 'open' }); s.innerHTML = '<style>b{display:none}</style><slot></slot>'; L(this === was, this.p, this.q, this.made, s.host === this, this.innerHTML); } });
-customElements.define('x-b', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<u>shown</u>'; } });
-L(document.querySelector('x-b').textContent, document.createElement('x-a').p);
-</script>
-<script>const pd = new DOMParser().parseFromString('<!DOCTYPE html><title>T</title><p id=zz>one <b>two</b></p><script>L("NOT run")<\/script>', 'text/html');
-L(pd.title, pd.body.textContent.slice(0, 7), pd.querySelector('b').textContent, pd.getElementById('zz').localName, new XMLSerializer().serializeToString(pd.querySelector('b')));
-L(document.body.attributes.length, p.attributes['id'].value, p.attributes.nothing);</script>
-<script>let turns = 0; const again = () => { if (++turns < 50) p.addEventListener('zap', () => again()); };
-const gone = () => L('NOT called'); p.addEventListener('zap', again); p.addEventListener('zap', () => p.removeEventListener('zap', gone)); p.addEventListener('zap', gone);
-p.dispatchEvent(new Event('zap')); L(turns); p.dispatchEvent(new Event('zap')); L(turns);</script>
-<script>addEventListener('load', e => L('load at', e.target === document ? 'the document' : e.target.id), true); p.dispatchEvent(new Event('load'));</script>

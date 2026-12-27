@@ -314,6 +314,29 @@ F(m_get)
 	return r;
 }
 
+/* attribute s of element i was set to v (NULL: taken away) */
+static void was_set(struct js_page *p, nodeid i, const char *s, const char *v)
+{
+	int tag = p->d->nodes[i].tag;
+
+	if (!doc_connected(p->d, i))
+		return;
+	if (tag != TAG_SVG || strcmp(s, "viewbox") == 0 || strcmp(s, "fill") == 0
+		|| strcmp(s, "stroke") == 0)
+		svg_touched(p, i);
+	/* (a script's marks of its own, data-this and that, show only by
+	 * style sheets: so they do count) */
+	p->changed |= JS_TEXT;
+	if (tag == TAG_HTML && strcmp(s, "style") == 0)
+		p->root = 1;
+	if (strcmp(s, "src") == 0 || strcmp(s, "srcset") == 0 || strcmp(s, "type") == 0
+		|| tag == TAG_INPUT || tag == TAG_OPTION)
+		p->changed |= JS_NODES;
+	if (v && (strcmp(s, "class") == 0 || strcmp(s, "id") == 0)
+		&& css_news(p->d->sheet, *s == 'i' ? v : NULL, *s == 'c' ? v : NULL))
+		p->changed |= JS_CLASS;
+}
+
 F(m_set)
 {
 	struct js_page *p = PAGE(c);
@@ -324,27 +347,43 @@ F(m_set)
 		JS_FreeCString(c, s);
 		return JS_EXCEPTION;
 	}
-	if (i && doc_set(p->d, i, s, v) == 0 && doc_connected(p->d, i)) {
-		int tag = p->d->nodes[i].tag;
-
-		if (tag != TAG_SVG || strcmp(s, "viewbox") == 0 || strcmp(s, "fill") == 0
-			|| strcmp(s, "stroke") == 0)
-			svg_touched(p, i);
-		/* (a script's marks of its own, data-this and that, show only by
-		 * style sheets: so they do count) */
-		p->changed |= JS_TEXT;
-		if (tag == TAG_HTML && strcmp(s, "style") == 0)
-			p->root = 1;
-		if (strcmp(s, "src") == 0 || strcmp(s, "srcset") == 0 || strcmp(s, "type") == 0
-			|| tag == TAG_INPUT || tag == TAG_OPTION)
-			p->changed |= JS_NODES;
-		if (v && (strcmp(s, "class") == 0 || strcmp(s, "id") == 0)
-			&& css_news(p->d->sheet, *s == 'i' ? v : NULL, *s == 'c' ? v : NULL))
-			p->changed |= JS_CLASS;
-	}
+	if (i && doc_set(p->d, i, s, v) == 0)
+		was_set(p, i, s, v);
 	JS_FreeCString(c, s);
 	JS_FreeCString(c, v);
 	return JS_UNDEFINED;
+}
+
+/* style(id, property): its value in the style="", or null; style(id, property,
+ * value or null): set there; true if that changed it */
+F(m_style)
+{
+	struct js_page *p = PAGE(c);
+	nodeid i = arg_id(c, a[0]);
+	const char *s = JS_ToCString(c, a[1]), *v = NULL;
+	JSValue r = JS_NULL;
+	size_t len;
+
+	if (s == NULL)
+		return JS_EXCEPTION;
+	if (JS_IsUndefined(a[2])) {
+		if (i && (v = doc_style_get(p->d, i, s, &len)) != NULL)
+			r = JS_NewStringLen(c, v, len);
+		JS_FreeCString(c, s);
+		return r;
+	}
+	if (!JS_IsNull(a[2]) && (v = JS_ToCString(c, a[2])) == NULL) {
+		JS_FreeCString(c, s);
+		return JS_EXCEPTION;
+	}
+	r = JS_FALSE;
+	if (i && doc_style_set(p->d, i, s, v) == 1) {
+		was_set(p, i, "style", v);
+		r = JS_TRUE;
+	}
+	JS_FreeCString(c, s);
+	JS_FreeCString(c, v);
+	return r;
 }
 
 F(m_names)
@@ -880,10 +919,10 @@ static nodeid copy(struct doc *d, nodeid par, const struct doc *s, nodeid k, int
 			doc_set_text(d, id, t, strlen(t));
 		xfree(t);
 	} else if (s->nodes[k].type == NODE_ELEM) {
-		if (s == d)
-			d->nodes[id].data = d->nodes[k].data;	/* (lists aren't changed in
-								 * place: they can share one) */
-		else {
+		if (s == d) {
+			d->attr_own = 0;	/* (they share the list) */
+			d->nodes[id].data = d->nodes[k].data;
+		} else {
 			const unsigned char *p;
 			unsigned long at = d->attr_len;
 
@@ -2062,7 +2101,7 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "last", m_last, 1 }, { "next", m_next, 1 }, { "prev", m_prev, 1 },
 		{ "name", m_name, 1 }, { "text", m_text, 1 }, { "setText", m_set_text, 2 },
 		{ "make", m_make, 0 }, { "insert", m_insert, 3 }, { "remove", m_remove, 1 },
-		{ "connected", m_connected, 1 }, { "within", m_within, 2 }, { "get", m_get, 2 }, { "set", m_set, 3 },
+		{ "connected", m_connected, 1 }, { "within", m_within, 2 }, { "get", m_get, 2 }, { "set", m_set, 3 }, { "style", m_style, 3 },
 		{ "names", m_names, 1 }, { "hasClass", m_has_class, 2 }, { "find", m_find, 3 },
 		{ "html", m_html, 1 }, { "clone", m_clone, 2 }, { "parse", m_parse, 2 },
 		{ "log", m_log, 1 }, { "now", m_now, 0 }, { "go", m_go, 1 }, { "submit", m_submit, 1 },

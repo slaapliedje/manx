@@ -42,6 +42,7 @@ struct doc {
 	unsigned long text_len, text_cap;
 	unsigned char *attr;		/* (id, value NUL)... 0 per element */
 	unsigned long attr_len, attr_cap;	/* (see ATTR_LEN below) */
+	nodeid attr_own;		/* whose list alone the last one written is (0: maybe shared) */
 	size_t byte_cap;		/* all three together */
 	int truncated;			/* hit a limit: the rest was dropped */
 	nodeid last_text;		/* the text node that ends the text pool */
@@ -153,6 +154,10 @@ int doc_folded(const struct doc *d, nodeid id);
 nodeid doc_fold_of(const struct doc *d, nodeid id);
 /* is <details> id open? */
 int doc_open(const struct doc *d, nodeid id);
+/* One property (key, small letters or --x) of its style="": set (NULL: taken out);
+ * 1: changed, 0: it was so, -1: no memory. Its value (*n bytes), or NULL. */
+int doc_style_set(struct doc *d, nodeid id, const char *key, const char *value);
+const char *doc_style_get(const struct doc *d, nodeid id, const char *key, size_t *n);
 /* the names of all it has, each NUL-ended, and an empty one, into out */
 void doc_names(const struct doc *d, nodeid id, char *out, size_t n);
 /* An element's name: its tag's, or what an unknown one was called. */
