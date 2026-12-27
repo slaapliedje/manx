@@ -77,3 +77,5 @@ unsigned long pimg_fetching(void)
 }
 void pimg_sync(void) { }
 void pimg_moved(void) { }
+int pimg_drawn(void) { return 0; }
+unsigned char *pimg_pixels(nodeid node, int *w, int *h) { return NULL; }

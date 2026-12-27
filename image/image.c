@@ -10,6 +10,8 @@
 
 enum img_type img_sniff(const unsigned char *b, size_t n)
 {
+	if (n >= IMG_RAW_HEAD && memcmp(b, "\1MXC", 4) == 0)
+		return IMG_RAW;
 	if (n >= 6 && memcmp(b, "GIF8", 4) == 0 && (b[4] == '7' || b[4] == '9')
 		&& b[5] == 'a')
 		return IMG_GIF;
@@ -75,6 +77,10 @@ int img_probe(const unsigned char *b, size_t n, int *w, int *h)
 		return 0;
 	case IMG_WEBP:
 		return webp_probe(b, n, w, h);
+	case IMG_RAW:
+		*w = b[4] | b[5] << 8;
+		*h = b[8] | b[9] << 8;
+		return 1;
 	case IMG_SVG:
 		return svg_probe(b, n, w, h);
 	default:
@@ -144,6 +150,26 @@ const unsigned char *img_gather(struct img_dec *d, const unsigned char **b,
 	return d->hold;
 }
 
+static int raw_feed(struct img_dec *d, const unsigned char *b, size_t n)
+{
+	struct img_info in;
+	int shift = 0, y, w, h;
+
+	memset(&in, 0, sizeof in);
+	if (!img_probe(b, n, &w, &h) || w < 1 || h < 1
+		|| n < IMG_RAW_HEAD + (size_t)w * (size_t)h * 4)
+		return IMG_BAD;
+	in.w = in.full_w = w;
+	in.h = in.full_h = h;
+	in.alpha = 1;
+	if (d->sink.size(d->sink.ctx, &in, &shift) < 0)
+		return IMG_STOP;
+	for (y = 0; y < h; y++)
+		if (d->sink.row(d->sink.ctx, y, b + IMG_RAW_HEAD + (size_t)y * (size_t)w * 4) < 0)
+			return IMG_STOP;
+	return IMG_END;
+}
+
 struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	size_t cap)
 {
@@ -151,7 +177,7 @@ struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	int r;
 
 	if (t != IMG_GIF && t != IMG_PNG && t != IMG_JPEG && t != IMG_WEBP
-		&& t != IMG_SVG)
+		&& t != IMG_SVG && t != IMG_RAW)
 		return NULL;
 	if ((d = xmalloc(sizeof *d)) == NULL)
 		return NULL;
@@ -160,7 +186,7 @@ struct img_dec *img_new(enum img_type t, const struct img_sink *sink,
 	d->sink = *sink;
 	d->cap = cap ? cap : DEFAULT_CAP;
 	r = t == IMG_GIF ? gif_new(d) : t == IMG_PNG ? png_new(d)
-		: t == IMG_JPEG ? jpeg_new(d) : t == IMG_SVG ? svg_new(d) : webp_new(d);
+		: t == IMG_RAW ? 0 : t == IMG_JPEG ? jpeg_new(d) : t == IMG_SVG ? svg_new(d) : webp_new(d);
 	if (r < 0) {
 		img_free(d);
 		return NULL;
@@ -175,7 +201,7 @@ int img_feed(struct img_dec *d, const unsigned char *b, size_t n)
 	d->result = d->type == IMG_GIF ? gif_feed(d, b, n)
 		: d->type == IMG_PNG ? png_feed(d, b, n)
 		: d->type == IMG_JPEG ? jpeg_feed(d, b, n)
-		: d->type == IMG_SVG ? svg_feed(d, b, n) : webp_feed(d, b, n);
+		: d->type == IMG_RAW ? raw_feed(d, b, n) : d->type == IMG_SVG ? svg_feed(d, b, n) : webp_feed(d, b, n);
 	return d->result;
 }
 
@@ -186,7 +212,7 @@ int img_finish(struct img_dec *d)
 	d->result = d->type == IMG_GIF ? gif_finish(d)
 		: d->type == IMG_PNG ? png_finish(d)
 		: d->type == IMG_JPEG ? jpeg_finish(d)
-		: d->type == IMG_SVG ? svg_finish(d) : webp_finish(d);
+		: d->type == IMG_RAW ? IMG_BAD : d->type == IMG_SVG ? svg_finish(d) : webp_finish(d);
 	return d->result;
 }
 
@@ -200,6 +226,7 @@ void img_free(struct img_dec *d)
 		case IMG_PNG: png_free(d); break;
 		case IMG_JPEG: jpeg_free(d); break;
 		case IMG_WEBP: webp_free(d); break;
+		case IMG_RAW: break;
 		case IMG_SVG: svg_free(d); break;
 		default: break;
 		}

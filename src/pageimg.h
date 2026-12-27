@@ -28,6 +28,10 @@ void pimg_begin(const struct doc *d, const struct url *base, const char *page_ur
 void pimg_sync(void);
 /* Only their attributes or texts were: strings that may have moved. */
 void pimg_moved(void);
+/* scripts drew on <canvas>es: how many are to be shown again */
+int pimg_drawn(void);
+/* a picture's pixels (R, G, B, A; xmalloc'd), NULL: not here */
+unsigned char *pimg_pixels(nodeid node, int *w, int *h);
 
 /* No page any more: free everything. */
 void pimg_end(void);

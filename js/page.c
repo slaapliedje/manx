@@ -11,6 +11,7 @@
 #include "load.h"
 #include "engine.h"
 #include "url.h"
+#include "canvas.h"
 #include "page.h"
 
 extern const char js_dom_text[];	/* js/dom.js (made by the Makefile) */
@@ -50,6 +51,7 @@ struct ssel {
 	int n;
 };
 
+struct cv;
 struct js_page {
 	JSContext *c;
 	struct doc *d;
@@ -72,6 +74,7 @@ struct js_page {
 	struct ssel *sels;
 	int nsels, sels_cap;
 	int svgs;			/* some <svg> has NF_REDRAW */
+	struct cv *cvs;			/* the canvases drawn on */
 	int missed;			/* a module's file wasn't there yet */
 	JSValue imap, prefix;		/* an import map's: all, its names with a / last */
 };
@@ -1238,6 +1241,419 @@ static void svg_pictures(struct js_page *p)
 	}
 }
 
+#ifdef MANX_SVG
+/* --- <canvas> ------------------------------------------------------------------------- */
+
+struct cv {
+	struct canvas c;
+	nodeid node;			/* 0: in no page */
+	struct js_page *p;		/* NULL: the page is gone */
+	struct cv *next;
+};
+
+static JSClassID cv_class;
+
+static void cv_gone(JSRuntime *rt, JSValueConst v)
+{
+	struct cv *q = JS_GetOpaque(v, cv_class), **at;
+
+	(void)rt;
+	if (q == NULL)
+		return;
+	if (q->p)
+		for (at = &q->p->cvs; *at; at = &(*at)->next)
+			if (*at == q) {
+				*at = q->next;
+				break;
+			}
+	canvas_free(&q->c);
+	xfree(q);
+}
+
+static const JSClassDef cv_def = { "Canvas", .finalizer = cv_gone };
+
+static struct cv *cv_arg(JSContext *c, JSValueConst v)
+{
+	return JS_GetOpaque2(c, v, cv_class);
+}
+
+/* it was drawn on */
+static JSValue cv_done(struct js_page *p, struct cv *q)
+{
+	if (q->node && !(p->changed & JS_DRAWN) && doc_connected(p->d, q->node))
+		p->changed |= JS_DRAWN;
+	return JS_UNDEFINED;
+}
+
+/* the numbers of a Float32Array */
+static const float *floats(JSContext *c, JSValueConst v, size_t *n)
+{
+	size_t at = 0, len = 0, each = 0, all = 0;
+	JSValue b;
+	const unsigned char *d;
+
+	*n = 0;
+	if (!JS_IsObject(v))
+		return NULL;
+	b = JS_GetTypedArrayBuffer(c, v, &at, &len, &each);
+	if (JS_IsException(b)) {
+		JS_FreeValue(c, JS_GetException(c));
+		return NULL;
+	}
+	d = JS_GetArrayBuffer(c, &all, b);
+	JS_FreeValue(c, b);		/* (v has it still) */
+	if (d == NULL || each != 4)
+		return NULL;
+	*n = len / 4;
+	return (const float *)(const void *)(d + at);
+}
+
+static float num(JSContext *c, JSValueConst v)
+{
+	double d = 0;
+
+	if (JS_ToFloat64(c, &d, v) < 0)
+		JS_FreeValue(c, JS_GetException(c));
+	return d > 1e9 ? 1e9f : d > -1e9 ? (float)d : d <= -1e9 ? -1e9f : 0;
+}
+
+/* cvnew(id, w, h): pixels for canvas id (0: for none in the page), or null */
+F(m_cvnew)
+{
+	struct js_page *p = PAGE(c);
+	struct cv *q, *o;
+	JSValue v;
+
+	if ((q = xmalloc(sizeof *q)) == NULL)
+		return JS_NULL;
+	memset(q, 0, sizeof *q);
+	if (canvas_init(&q->c, (int)num(c, a[1]), (int)num(c, a[2])) < 0) {
+		xfree(q);
+		return JS_NULL;
+	}
+	v = JS_NewObjectClass(c, cv_class);
+	if (JS_IsException(v)) {
+		canvas_free(&q->c);
+		xfree(q);
+		return v;
+	}
+	q->node = arg_id(c, a[0]);
+	for (o = p->cvs; o && q->node; o = o->next)
+		if (o->node == q->node) {	/* (a new size: these are its pixels now) */
+			q->c.version = o->c.version + 1;
+			o->node = 0;
+		}
+	q->p = p;
+	q->next = p->cvs;
+	p->cvs = q;
+	JS_SetOpaque(v, q);
+	if (q->node && doc_connected(p->d, q->node))
+		p->changed |= JS_TEXT | JS_NODES | JS_DRAWN;
+	return v;
+}
+
+#define STOPS_MAX	32
+
+/* cvpath(canvas, path, look, paint): look: stroke, even-odd, alpha, operation, width,
+ * cap, join, miter limit, dash offset, dashes...; paint: a colour (R lowest), or
+ * 1 linear, 2 radial, a matrix, then each stop's place, R, G, B, A */
+F(m_cvpath)
+{
+	struct cv *q = cv_arg(c, a[0]);
+	struct cv_paint paint;
+	struct cv_look look;
+	struct cv_stop st[STOPS_MAX];
+	size_t np, nl, nc, i;
+	const float *path, *l, *g;
+	uint32_t col = 0;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	path = floats(c, a[1], &np);
+	l = floats(c, a[2], &nl);
+	if (path == NULL || l == NULL || nl < 9)
+		return JS_UNDEFINED;
+	memset(&paint, 0, sizeof paint);
+	if ((g = floats(c, a[3], &nc)) != NULL && nc >= 7) {
+		paint.kind = (int)g[0];
+		memcpy(paint.xf, g + 1, sizeof paint.xf);
+		for (i = 7; i + 5 <= nc && paint.nstops < STOPS_MAX; i += 5) {
+			st[paint.nstops].at = g[i];
+			st[paint.nstops++].rgba = (unsigned long)(g[i + 1]) | (unsigned long)(g[i + 2]) << 8
+				| (unsigned long)(g[i + 3]) << 16 | (unsigned long)(g[i + 4]) << 24;
+		}
+		paint.stops = st;
+	} else {
+		JS_ToUint32(c, &col, a[3]);
+		paint.rgba = col;
+	}
+	memset(&look, 0, sizeof look);
+	look.stroke = l[0] != 0;
+	look.evenodd = l[1] != 0;
+	look.alpha = l[2];
+	look.op = (int)l[3];
+	look.width = l[4];
+	look.cap = (int)l[5];
+	look.join = (int)l[6];
+	look.miter = l[7];
+	look.dash_at = l[8];
+	look.dash = l + 9;
+	look.ndash = (int)(nl - 9);
+	canvas_path(&q->c, path, np, &paint, &look);
+	return cv_done(PAGE(c), q);
+}
+
+/* cvrect(canvas, x, y, w, h, colour, alpha, operation): true, or false: as a path */
+F(m_cvrect)
+{
+	struct cv *q = cv_arg(c, a[0]);
+	uint32_t col = 0;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	JS_ToUint32(c, &col, a[5]);
+	if (!canvas_rect(&q->c, num(c, a[1]), num(c, a[2]), num(c, a[3]), num(c, a[4]), col,
+		num(c, a[6]), (int)num(c, a[7])))
+		return JS_FALSE;
+	cv_done(PAGE(c), q);
+	return JS_TRUE;
+}
+
+/* cvclip(canvas, path or null, evenodd) */
+F(m_cvclip)
+{
+	struct cv *q = cv_arg(c, a[0]);
+	static const float none[1] = { 3 };
+	size_t np;
+	const float *path;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	if (JS_IsNull(a[1])) {
+		canvas_clip(&q->c, NULL, 0, 0);
+		return JS_UNDEFINED;
+	}
+	path = floats(c, a[1], &np);
+	canvas_clip(&q->c, path && np ? path : none, path && np ? np : 1, JS_ToBool(c, a[2]));
+	return JS_UNDEFINED;
+}
+
+/* cvdraw(canvas, another or a picture's id, part, matrix, alpha, operation, smooth):
+ * [w, h] of it, or null: it isn't there; with no part: only that */
+F(m_cvdraw)
+{
+	struct js_page *p = PAGE(c);
+	struct cv *q = cv_arg(c, a[0]), *from = NULL;
+	const unsigned char *px;
+	unsigned char *own = NULL;
+	const float *part, *m;
+	size_t n1, n2;
+	int w = 0, h = 0;
+	JSValue r;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	if (JS_IsObject(a[1])) {
+		if ((from = cv_arg(c, a[1])) == NULL)
+			return JS_EXCEPTION;
+		w = from->c.w;
+		h = from->c.h;
+		px = from->c.px;
+		if (from == q) {		/* (itself: as it was) */
+			if ((own = xmalloc((size_t)w * (size_t)h * 4)) != NULL)
+				memcpy(own, px, (size_t)w * (size_t)h * 4);
+			px = own;
+		}
+	} else
+		px = own = p->h.pixels && arg_id(c, a[1]) ? p->h.pixels(p->h.ctx, arg_id(c, a[1]), &w, &h) : NULL;
+	if (px == NULL)
+		return JS_NULL;
+	part = floats(c, a[2], &n1);
+	m = floats(c, a[3], &n2);
+	if (part && m && n1 >= 4 && n2 >= 6) {
+		canvas_picture(&q->c, px, w, h, part, m, num(c, a[4]), (int)num(c, a[5]), JS_ToBool(c, a[6]));
+		cv_done(p, q);
+	}
+	xfree(own);
+	r = JS_NewArray(c);
+	JS_SetPropertyUint32(c, r, 0, JS_NewInt32(c, w));
+	JS_SetPropertyUint32(c, r, 1, JS_NewInt32(c, h));
+	return r;
+}
+
+/* cvget(canvas, x, y, w, h): their bytes, as an ArrayBuffer */
+F(m_cvget)
+{
+	struct cv *q = cv_arg(c, a[0]);
+	int32_t v[4] = { 0, 0, 0, 0 };
+	unsigned char *b;
+	JSValue r;
+	int i, y;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	for (i = 0; i < 4; i++)
+		JS_ToInt32(c, &v[i], a[i + 1]);
+	if (v[2] < 1 || v[3] < 1 || (long)v[2] > CANVAS_MAX / v[3]
+		|| (b = xmalloc((size_t)v[2] * (size_t)v[3] * 4)) == NULL)
+		return JS_NULL;
+	memset(b, 0, (size_t)v[2] * (size_t)v[3] * 4);
+	for (y = 0; y < v[3]; y++) {
+		long sy = (long)v[1] + y, l = v[0] < 0 ? -(long)v[0] : 0, e = (long)q->c.w - v[0];
+
+		if (e > v[2])
+			e = v[2];
+		if (sy >= 0 && sy < q->c.h && l < e)
+			memcpy(b + ((size_t)y * (size_t)v[2] + (size_t)l) * 4,
+				q->c.px + ((size_t)sy * (size_t)q->c.w + (size_t)(v[0] + l)) * 4, (size_t)(e - l) * 4);
+	}
+	r = JS_NewArrayBufferCopy(c, b, (size_t)v[2] * (size_t)v[3] * 4);
+	xfree(b);
+	return r;
+}
+
+/* cvput(canvas, Uint8ClampedArray, w, x, y, left, top, right, bottom): those of its
+ * pixels, x and y where its first goes */
+F(m_cvput)
+{
+	struct cv *q = cv_arg(c, a[0]);
+	int32_t v[7] = { 0, 0, 0, 0, 0, 0, 0 };
+	size_t at = 0, len = 0, each = 0, all = 0;
+	const unsigned char *d;
+	JSValue b;
+	int i;
+	long x, y;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	for (i = 0; i < 7; i++)
+		JS_ToInt32(c, &v[i], a[i + 2]);
+	b = JS_GetTypedArrayBuffer(c, a[1], &at, &len, &each);
+	if (JS_IsException(b))
+		return b;
+	d = JS_GetArrayBuffer(c, &all, b);
+	JS_FreeValue(c, b);
+	if (d == NULL || v[0] < 1)
+		return JS_UNDEFINED;
+	for (y = v[4] < 0 ? 0 : v[4]; y < v[6]; y++)
+		for (x = v[3] < 0 ? 0 : v[3]; x < v[5] && x < v[0]; x++) {
+			size_t o = ((size_t)y * (size_t)v[0] + (size_t)x) * 4;
+			long tx = x + v[1], ty = y + v[2];
+
+			if (o + 4 > len)
+				goto out;
+			if (tx >= 0 && ty >= 0 && tx < q->c.w && ty < q->c.h)
+				memcpy(q->c.px + ((size_t)ty * (size_t)q->c.w + (size_t)tx) * 4, d + at + o, 4);
+		}
+out:
+	q->c.version++;
+	return cv_done(PAGE(c), q);
+}
+
+/* cvtext(style, size, text, true): its outline, a Float32Array's buffer; without
+ * the last, how wide it is */
+F(m_cvtext)
+{
+	struct js_page *p = PAGE(c);
+	int32_t style = 0;
+	const unsigned char *f;
+	const char *s;
+	float *path;
+	size_t np = 0;
+	JSValue r;
+
+	JS_ToInt32(c, &style, a[0]);
+	if ((s = JS_ToCString(c, a[2])) == NULL)
+		return JS_EXCEPTION;
+	f = p->h.font ? p->h.font(p->h.ctx, style) : NULL;
+	if (!JS_ToBool(c, a[3]))
+		/* (without a font: as good a guess as any) */
+		r = JS_NewFloat64(c, f ? (double)canvas_text_width(f, num(c, a[1]), s)
+			: (double)strlen(s) * (double)num(c, a[1]) / 2);
+	else {
+		path = canvas_text(f, num(c, a[1]), s, &np);
+		r = path && np ? JS_NewArrayBufferCopy(c, (const uint8_t *)path, np * sizeof *path) : JS_NULL;
+		xfree(path);
+	}
+	JS_FreeCString(c, s);
+	return r;
+}
+
+/* cvpng(canvas): a PNG file's bytes */
+F(m_cvpng)
+{
+	struct cv *q = cv_arg(c, a[0]);
+	size_t len = 0;
+	unsigned char *b;
+	JSValue r;
+
+	if (q == NULL)
+		return JS_EXCEPTION;
+	b = canvas_png(&q->c, &len);
+	r = b ? JS_NewArrayBufferCopy(c, b, len) : JS_NULL;
+	xfree(b);
+	return r;
+}
+
+static void cv_setup(JSContext *c)
+{
+	JSRuntime *rt = JS_GetRuntime(c);
+
+	JS_NewClassID(rt, &cv_class);
+	if (!JS_IsRegisteredClass(rt, cv_class))
+		JS_NewClass(rt, cv_class, &cv_def);
+}
+
+static void cv_leave(struct js_page *p)
+{
+	struct cv *q;
+
+	for (q = p->cvs; q; q = q->next)
+		q->p = NULL;
+	p->cvs = NULL;
+}
+
+const unsigned char *js_page_canvas(const struct js_page *p, nodeid id, int *w, int *h,
+	unsigned long *version)
+{
+	const struct cv *q;
+
+	for (q = p ? p->cvs : NULL; q; q = q->next)
+		if (q->node == id) {
+			*w = q->c.w;
+			*h = q->c.h;
+			*version = q->c.version + 1;
+			return q->c.px;
+		}
+	return NULL;
+}
+#else
+#define cv_setup(c)	((void)0)
+#define cv_leave(p)	((void)0)
+
+const unsigned char *js_page_canvas(const struct js_page *p, nodeid id, int *w, int *h,
+	unsigned long *version)
+{
+	(void)p;
+	(void)id;
+	(void)w;
+	(void)h;
+	(void)version;
+	return NULL;
+}
+#endif
+
+/* color(name): a colour's name, or #rgb: 0xRRGGBB, or -1 */
+F(m_color)
+{
+	const char *s = JS_ToCString(c, a[0]);
+	unsigned long rgb = 0;
+	int ok = s && css_attr_color(s, &rgb);
+
+	JS_FreeCString(c, s);
+	return JS_NewInt32(c, ok ? (int32_t)(rgb & 0xFFFFFFUL) : -1);
+}
+
 F(m_log)
 {
 	struct js_page *p = PAGE(c);
@@ -2101,7 +2517,12 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "last", m_last, 1 }, { "next", m_next, 1 }, { "prev", m_prev, 1 },
 		{ "name", m_name, 1 }, { "text", m_text, 1 }, { "setText", m_set_text, 2 },
 		{ "make", m_make, 0 }, { "insert", m_insert, 3 }, { "remove", m_remove, 1 },
-		{ "connected", m_connected, 1 }, { "within", m_within, 2 }, { "get", m_get, 2 }, { "set", m_set, 3 }, { "style", m_style, 3 },
+		{ "connected", m_connected, 1 }, { "within", m_within, 2 }, { "get", m_get, 2 }, { "set", m_set, 3 }, { "style", m_style, 3 }, { "color", m_color, 1 },
+#ifdef MANX_SVG
+		{ "cvnew", m_cvnew, 3 }, { "cvpath", m_cvpath, 4 }, { "cvrect", m_cvrect, 8 }, { "cvclip", m_cvclip, 3 },
+		{ "cvdraw", m_cvdraw, 7 }, { "cvget", m_cvget, 5 }, { "cvput", m_cvput, 9 }, { "cvtext", m_cvtext, 4 },
+		{ "cvpng", m_cvpng, 1 },
+#endif
 		{ "names", m_names, 1 }, { "hasClass", m_has_class, 2 }, { "find", m_find, 3 },
 		{ "html", m_html, 1 }, { "clone", m_clone, 2 }, { "parse", m_parse, 2 },
 		{ "log", m_log, 1 }, { "now", m_now, 0 }, { "go", m_go, 1 }, { "submit", m_submit, 1 },
@@ -2138,6 +2559,7 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		return NULL;
 	}
 	JS_SetContextOpaque(p->c, p);
+	cv_setup(p->c);
 	JS_SetInterruptHandler(JS_GetRuntime(p->c), interrupt, p);
 	JS_SetModuleLoaderFunc(JS_GetRuntime(p->c), m_normalize, m_load, p);
 	JS_SetDynamicImportFunc(JS_GetRuntime(p->c), m_import, p);
@@ -2167,6 +2589,7 @@ void js_page_close(struct js_page *p)
 {
 	if (p == NULL)
 		return;
+	cv_leave(p);
 	JS_FreeValue(p->c, p->in);
 	JS_FreeValue(p->c, p->imap);
 	JS_FreeValue(p->c, p->prefix);

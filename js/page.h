@@ -50,6 +50,11 @@ struct js_host {
 	int (*stop)(void *ctx);
 	unsigned long run_ms;		/* no script runs longer than this at once
 					 * (0: as long as it likes) */
+	/* for a <canvas> (either may be NULL): a TrueType font's file (style: 1 bold,
+	 * 2 italic, 4 fixed-pitch); the pixels of picture id, R, G, B, A (xmalloc'd),
+	 * NULL if it isn't there */
+	const unsigned char *(*font)(void *ctx, int style);
+	unsigned char *(*pixels)(void *ctx, nodeid id, int *w, int *h);
 };
 
 /* d's scripts, the page at url. NULL: no memory. */
@@ -93,7 +98,11 @@ void js_page_answer(struct js_page *p, int id, int status, const char *url,
 /* Has a script changed the page since last asked? JS_TEXT: what it shows;
  * JS_NODES: elements, too (fields, pictures, scripts may be new); JS_CLASS: a
  * class or id the style sheets didn't know the page has. */
-enum { JS_TEXT = 1, JS_NODES = 2, JS_CLASS = 4 };
+enum { JS_TEXT = 1, JS_NODES = 2, JS_CLASS = 4, JS_DRAWN = 8 };
+/* (JS_DRAWN: a <canvas> was drawn on.) What canvas id shows: its pixels (R, G, B, A),
+ * NULL if it is none that was used; *version changes with it. */
+const unsigned char *js_page_canvas(const struct js_page *p, nodeid id, int *w, int *h,
+	unsigned long *version);
 int js_page_changed(struct js_page *p);
 
 #endif /* MANX_JS_PAGE_H */

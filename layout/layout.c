@@ -3171,6 +3171,14 @@ static int enter(struct lay *L, nodeid id, int depth)
 			return 0;
 		break;
 #ifdef MANX_SVG
+	case TAG_CANVAS: {
+		/* what a script drew (nothing yet: nothing) */
+		int w, h;
+
+		if (L->m && L->m->image && L->m->image(L->m->image_ctx, id, &w, &h))
+			put_image(L, id, &bx);
+		return 0;
+	}
 	case TAG_SVG:
 		if (L->m && L->m->image && doc_attr(d, id, ATTR_SRC)) {
 			/* (with its own colour and font size: 1em) */

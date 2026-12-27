@@ -20,7 +20,10 @@
 
 #include <stddef.h>
 
-enum img_type { IMG_NONE, IMG_GIF, IMG_PNG, IMG_JPEG, IMG_WEBP, IMG_SVG };
+enum img_type { IMG_NONE, IMG_GIF, IMG_PNG, IMG_JPEG, IMG_WEBP, IMG_SVG, IMG_RAW };
+/* (IMG_RAW: a <canvas>'s, never a file's: "\1MXC", the width and the height, 4 bytes
+ * each, lowest first, then R, G, B, A of each pixel; fed all at once) */
+#define IMG_RAW_HEAD	12
 
 enum {
 	IMG_OK = 0,		/* feed more */

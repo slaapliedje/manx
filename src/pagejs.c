@@ -12,6 +12,7 @@
 #include "cookie.h"
 #include "entropy.h"
 #include "pagejs.h"
+#include "pageimg.h"
 
 int pagejs_on;
 long pagejs_max_kb = 1024;
@@ -488,6 +489,50 @@ static int h_stop(void *ctx)
 
 /* --- a page's --------------------------------------------------------------------------- */
 
+#ifdef MANX_SVG
+/* a font for a <canvas>'s text: beside the program, or the system's */
+static const unsigned char *h_font(void *ctx, int style)
+{
+	static const char *const own[6] = { "SANS", "SANSB", "SANSI", "SANSBI", "MONO", "MONOB" };
+#ifdef _WIN32
+	static const char *const sys[6] = { "C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\arialbd.ttf",
+		"C:\\Windows\\Fonts\\ariali.ttf", "C:\\Windows\\Fonts\\arialbi.ttf",
+		"C:\\Windows\\Fonts\\cour.ttf", "C:\\Windows\\Fonts\\courbd.ttf" };
+#else
+#define LIBERATION(f)	"/usr/share/fonts/liberation/Liberation" f ".ttf"
+	static const char *const sys[6] = { LIBERATION("Sans-Regular"), LIBERATION("Sans-Bold"),
+		LIBERATION("Sans-Italic"), LIBERATION("Sans-BoldItalic"), LIBERATION("Mono-Regular"),
+		LIBERATION("Mono-Bold") };
+#endif
+	static unsigned char *data[6];
+	static unsigned char asked[6];
+	int k = style & 4 ? 4 + (style & 1) : style & 3;
+	char leaf[24], path[560];
+	size_t n = 0;
+
+	(void)ctx;
+	if (!asked[k]) {
+		asked[k] = 1;
+		sprintf(leaf, "fonts/%s.ttf", own[k]);
+		if (os_datapath(path, sizeof path, leaf))
+			data[k] = os_read_file(path, &n);
+		if (data[k] == NULL)
+			data[k] = os_read_file(sys[k], &n);
+		if (data[k] && n < 1000) {
+			xfree(data[k]);
+			data[k] = NULL;
+		}
+	}
+	return data[k] ? data[k] : k ? h_font(ctx, 0) : NULL;
+}
+
+static unsigned char *h_pixels(void *ctx, nodeid id, int *w, int *h)
+{
+	(void)ctx;
+	return pimg_pixels(id, w, h);
+}
+#endif
+
 void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 	const struct js_host *host)
 {
@@ -507,6 +552,10 @@ void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 	h.cookies = h_cookies;
 	h.cookie = h_cookie;
 	h.random = h_random;
+#ifdef MANX_SVG
+	h.font = h_font;
+	h.pixels = h_pixels;
+#endif
 	h.code_get = h_code_get;
 	h.code_put = h_code_put;
 	h.stop = h_stop;
@@ -669,6 +718,11 @@ int pagejs_event(nodeid id, const char *type, const char *arg)
 int pagejs_listens(nodeid id)
 {
 	return g_p && g_state != ST_OFF && js_page_listens(g_p, id);
+}
+
+const unsigned char *pagejs_canvas(nodeid id, int *w, int *h, unsigned long *version)
+{
+	return g_p ? js_page_canvas(g_p, id, w, h, version) : NULL;
 }
 
 int pagejs_changed(void)

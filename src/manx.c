@@ -4748,6 +4748,11 @@ static void js_sync(int now)
 {
 	int what = pagejs_changed(), total, done;
 
+	if (what & JS_DRAWN) {
+		if (pimg_drawn())
+			g_img_busy = 1;
+		what &= ~JS_DRAWN;
+	}
 	if (what == 0)
 		return;
 	if (what & JS_NODES) {

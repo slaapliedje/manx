@@ -1,0 +1,18 @@
+<!DOCTYPE html><title>canvas</title><canvas id=a width=40 height=30></canvas>
+<script>
+const L = (...a) => console.log(...a), e = document.getElementById('a'), c = e.getContext('2d'), P = (x, y, k = c) => [...k.getImageData(x, y, 1, 1).data].join();
+L(e.width, e.height, c === e.getContext('2d'), e.getContext('webgl'), c.canvas === e, P(3, 3));
+c.fillStyle = 'red'; c.fillRect(0, 0, 20, 20); c.fillStyle = '#0f08'; c.fillRect(30, 0, 10, 10); L(P(3, 3), P(25, 5), P(35, 5), c.fillStyle); c.fillStyle = 'nonsense'; L(c.fillStyle);
+c.save(); c.translate(10, 10); c.scale(2, 2); c.fillStyle = 'rgb(0, 0, 255)'; c.beginPath(); c.rect(0, 0, 5, 5); c.fill(); c.restore(); L(P(9, 9), P(10, 10), P(19, 19), P(20, 20), c.fillStyle);
+c.clearRect(12, 12, 4, 4); L(P(13, 13), P(17, 17));
+c.save(); c.beginPath(); c.rect(0, 20, 40, 5); c.clip(); c.fillStyle = 'hsl(120, 100%, 50%)'; c.fillRect(0, 0, 40, 30); L(P(30, 15), P(30, 22), P(30, 27)); c.restore(); c.fillRect(38, 28, 2, 2); L(P(39, 29));
+c.globalCompositeOperation = 'destination-over'; c.fillStyle = 'white'; c.fillRect(0, 0, 40, 30); L(P(3, 3), P(25, 5), c.globalCompositeOperation); c.globalCompositeOperation = 'source-over';
+c.lineWidth = 4; c.strokeStyle = 'black'; c.beginPath(); c.moveTo(0, 27); c.lineTo(40, 27); c.stroke(); L(P(20, 24), P(20, 25), P(20, 28));
+const g = c.createLinearGradient(0, 0, 40, 0); g.addColorStop(0, 'black'); g.addColorStop(1, 'white'); c.fillStyle = g; c.fillRect(0, 0, 40, 10); const v = +P(20, 5).split(',')[0]; L(v > 118 && v < 138, P(20, 15));
+const o = document.createElement('canvas'); o.width = o.height = 4; const d = o.getContext('2d'); d.fillStyle = 'yellow'; d.fillRect(0, 0, 2, 4); c.drawImage(o, 0, 0); L(P(1, 1), P(1, 3), P(1, 4)); c.imageSmoothingEnabled = false; c.drawImage(o, 0, 0, 2, 2, 20, 10, 10, 10); L(P(29, 19));
+const i = c.createImageData(2, 2); i.data.fill(200); c.putImageData(i, 5, 5); L(P(6, 6), P(7, 7), i.width, i.data.length);
+c.beginPath(); c.arc(20, 15, 10, 0, Math.PI * 2); L(c.isPointInPath(20, 15), c.isPointInPath(29, 24), c.isPointInPath(new Path2D('M0 0h10v10H0z'), 5, 5));
+let t = ''; try { g.addColorStop(2, 'red'); } catch (x) { t = x.name; } L(t, o.toDataURL().slice(0, 32));
+c.setTransform(1, 2, 3, 4, 5, 6); const m = c.getTransform(); L(m.a, m.f); e.width = 40; L(P(3, 3), c.getTransform().a, c.lineWidth); e.setAttribute('width', 50); c.fillRect(0, 0, 50, 1); L(P(45, 0));
+c.save(); c.font = 'bold 20px Arial'; c.textAlign = 'center'; L(c.font, c.textAlign, c.measureText('').width); c.restore(); L(c.textAlign);
+</script>

@@ -14,6 +14,7 @@ int pagejs_event(nodeid id, const char *type, const char *arg) { return 0; }
 int pagejs_listens(nodeid id) { return 0; }
 int pagejs_changed(void) { return 0; }
 void pagejs_synced(void) { }
+const unsigned char *pagejs_canvas(nodeid id, int *w, int *h, unsigned long *version) { return NULL; }
 int pagejs_running(void) { return 0; }
 int pagejs_fetching(void) { return 0; }
 void pagejs_count(int *total, int *done) { *total = *done = 0; }

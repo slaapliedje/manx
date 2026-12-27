@@ -41,6 +41,8 @@ int pagejs_event(nodeid id, const char *type, const char *arg);
 int pagejs_listens(nodeid id);
 int pagejs_changed(void);
 void pagejs_synced(void);
+/* what <canvas> id shows (js_page_canvas) */
+const unsigned char *pagejs_canvas(nodeid id, int *w, int *h, unsigned long *version);
 int pagejs_running(void);
 /* are files of modules all it is waiting for? */
 int pagejs_fetching(void);		/* has the page scripts? */

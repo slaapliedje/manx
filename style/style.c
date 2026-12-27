@@ -20,7 +20,11 @@ static const struct rule rules[] = {
 	{ TAG_BASE,	D_NONE, 0, 0, 0, 0 },
 	{ TAG_BLOCKQUOTE, D_BLOCK, 1, 4, 0, 0 },
 	{ TAG_BODY,	D_BLOCK, 0, 0, 0, 0 },
+#ifdef MANX_SVG
+	{ TAG_CANVAS,	D_INLINE, 0, 0, 0, 0 },	/* (layout.c: a picture, or nothing) */
+#else
 	{ TAG_CANVAS,	D_NONE, 0, 0, 0, 0 },
+#endif
 	{ TAG_CAPTION,	D_BLOCK, 0, 0, SA_BOLD, 0 },
 	{ TAG_CENTER,	D_BLOCK, 0, 0, 0, 0 },
 	{ TAG_CITE,	D_INLINE, 0, 0, SA_UNDER, 0 },

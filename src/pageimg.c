@@ -45,6 +45,7 @@
 #include "pixels.h"
 #include "screen.h"
 #include "pageimg.h"
+#include "pagejs.h"
 
 #define PIMG_MAX_FILE	(1536UL * 1024)	/* no image file bigger */
 #define PIMG_HOLD	(2048UL * 1024)	/* files kept, all together */
@@ -320,12 +321,61 @@ static char *pick(const struct doc *d, nodeid id)
 }
 
 #ifdef MANX_SVG
-#define IN_PAGE(d, id)	((d)->nodes[id].tag == TAG_SVG \
-				&& doc_attr(d, (nodeid)(id), ATTR_SRC) != NULL)
+#define IN_PAGE(d, id)	((d)->nodes[id].tag == TAG_CANVAS || ((d)->nodes[id].tag == TAG_SVG \
+				&& doc_attr(d, (nodeid)(id), ATTR_SRC) != NULL))
 #else
 #define IN_PAGE(d, id)	0
 #endif
 static int data_url(struct pent *e, const char *s);
+
+/* a <canvas>'s pixels, as they are now: 0, or -1 (it has none) */
+static int canvas_data(struct pent *e)
+{
+	unsigned long v = 0;
+	int w, h;
+	const unsigned char *px = pagejs_canvas(e->node, &w, &h, &v);
+	size_t n;
+
+	drop_data(e);
+	if (px == NULL)
+		return -1;
+	n = (size_t)w * (size_t)h * 4;
+	if ((e->data = xmalloc(IMG_RAW_HEAD + n)) == NULL)
+		return -1;
+	memcpy(e->data, "\1MXC", 4);
+	e->data[4] = (unsigned char)w;
+	e->data[5] = (unsigned char)(w >> 8);
+	e->data[8] = (unsigned char)h;
+	e->data[9] = (unsigned char)(h >> 8);
+	e->data[6] = e->data[7] = e->data[10] = e->data[11] = 0;
+	memcpy(e->data + IMG_RAW_HEAD, px, n);
+	e->len = e->cap = IMG_RAW_HEAD + n;
+	e->iw = w;
+	e->ih = h;
+	e->hash = v;
+	g_held += e->len;
+	e->held = 1;
+	e->state = P_HAVE;
+	return 0;
+}
+
+int pimg_drawn(void)
+{
+	unsigned long v;
+	int i, w, h, n = 0;
+
+	for (i = 0; i < g_n; i++) {
+		struct pent *e = &g_e[i];
+
+		if (g_d->nodes[e->node].tag != TAG_CANVAS || pagejs_canvas(e->node, &w, &h, &v) == NULL
+			|| v == e->hash || canvas_data(e) < 0)
+			continue;
+		e->whole = 0;
+		e->bad = 0;
+		n++;
+	}
+	return n;
+}
 #ifdef MANX_SVG
 static int append(struct pent *e, const unsigned char *b, size_t n);
 
@@ -400,7 +450,8 @@ static void gather(void)
 		if (d->nodes[id].type != NODE_ELEM)
 			continue;
 		if (d->scripts && (d->nodes[id].tag == TAG_IMG || d->nodes[id].tag == TAG_IMAGE
-			|| d->nodes[id].tag == TAG_SVG || d->nodes[id].tag == TAG_OBJECT)
+			|| d->nodes[id].tag == TAG_SVG || d->nodes[id].tag == TAG_OBJECT
+			|| d->nodes[id].tag == TAG_CANVAS)
 			&& !doc_connected(d, (nodeid)id))
 			continue;	/* (a script took it out) */
 #ifdef MANX_SVG
@@ -408,6 +459,12 @@ static void gather(void)
 			/* an <svg> in the page: all here already */
 			e = &g_e[g_n++];
 			e->node = (nodeid)id;
+			if (d->nodes[id].tag == TAG_CANVAS) {
+				e->src = "";
+				if (canvas_data(e) < 0)
+					e->state = P_SKIP;
+				continue;
+			}
 			e->src = doc_attr(d, (nodeid)id, ATTR_SRC);
 			if ((tiny(doc_attr(d, (nodeid)id, ATTR_WIDTH))
 				&& tiny(doc_attr(d, (nodeid)id, ATTR_HEIGHT)))
@@ -450,6 +507,8 @@ static void gather(void)
 	for (n = 0; n < g_n; n++) {
 		const char *s = g_e[n].src;
 
+		if (d->nodes[g_e[n].node].tag == TAG_CANVAS)
+			continue;	/* (which of its pictures it is) */
 		for (g_e[n].hash = 5381; s && *s; s++)
 			g_e[n].hash = g_e[n].hash * 33 + (unsigned char)*s;
 	}
@@ -487,6 +546,13 @@ void pimg_sync(void)
 			e->src = src;
 			e->own = own;
 		} else {
+			if (e && e->state == P_HAVE && g_d->nodes[e->node].tag == TAG_CANVAS && e->scr == NULL) {
+				/* (what it showed, until it is made again) */
+				e->scr = o->scr;
+				e->sw = o->sw;
+				e->sh = o->sh;
+				o->scr = NULL;
+			}
 			drop_data(o);
 			drop_scr(o);
 		}
@@ -502,7 +568,7 @@ void pimg_moved(void)
 	for (i = 0; i < g_n; i++) {
 		struct pent *e = &g_e[i];
 
-		if (e->own == NULL && e->src)
+		if (e->own == NULL && e->src && g_d->nodes[e->node].tag != TAG_CANVAS)
 			e->src = g_d->nodes[e->node].tag == TAG_OBJECT ? doc_object_image(g_d, e->node)
 				: doc_attr(g_d, e->node, ATTR_SRC);
 	}
@@ -877,6 +943,13 @@ static int fetch_one(struct pent *e, int (*poll)(void *ctx, int shown), void *ct
 	char url[URL_MAX], final[URL_MAX], cond[400];
 	int rc, cached = 0;
 
+#ifdef MANX_SVG
+	if (g_d->nodes[e->node].tag == TAG_CANVAS && e->node) {
+		if (canvas_data(e) < 0)
+			e->state = P_FAILED;
+		return PIMG_WORKED;
+	}
+#endif
 	drop_data(e);
 	if (strncmp(e->src, "data:", 5) == 0) {
 		rc = data_url(e, e->src);
@@ -1335,3 +1408,58 @@ int pimg_step(const struct page *p, long top, long rows,
 			return r;
 	return PIMG_IDLE;
 }
+
+#ifdef MANX_SVG
+/* --- a picture's pixels, for a <canvas> ------------------------------------------- */
+
+struct whole {
+	unsigned char *px;
+	int w, h;
+};
+
+static int whole_size(void *ctx, struct img_info *in, int *shift)
+{
+	struct whole *q = ctx;
+
+	(void)shift;
+	if (in->w < 1 || in->h < 1 || (long)in->w > 4096L * 1024 / in->h
+		|| (q->px = xmalloc((size_t)in->w * (size_t)in->h * 4)) == NULL)
+		return -1;
+	memset(q->px, 0, (size_t)in->w * (size_t)in->h * 4);
+	q->w = in->w;
+	q->h = in->h;
+	return 0;
+}
+
+static int whole_row(void *ctx, int y, const unsigned char *rgba)
+{
+	struct whole *q = ctx;
+
+	if (y >= 0 && y < q->h)
+		memcpy(q->px + (size_t)y * (size_t)q->w * 4, rgba, (size_t)q->w * 4);
+	return 0;
+}
+
+unsigned char *pimg_pixels(nodeid node, int *w, int *h)
+{
+	struct pent *e = g_d ? find(node) : NULL;
+	struct whole q = { NULL, 0, 0 };
+	struct img_sink s;
+	struct img_dec *d;
+
+	if (e == NULL || e->data == NULL || e->state != P_HAVE)
+		return NULL;
+	memset(&s, 0, sizeof s);
+	s.size = whole_size;
+	s.row = whole_row;
+	s.ctx = &q;
+	if ((d = img_new(img_sniff(e->data, e->len), &s, e->len + PIMG_DEC_EXTRA)) == NULL)
+		return NULL;
+	if (img_feed(d, e->data, e->len) == IMG_OK)
+		img_finish(d);
+	img_free(d);
+	*w = q.w;
+	*h = q.h;
+	return q.px;
+}
+#endif
