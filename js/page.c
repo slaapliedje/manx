@@ -1653,41 +1653,55 @@ static void sums(const unsigned char *b, size_t n, unsigned *x, unsigned *y)
 
 #define CODE_LEAST	1500		/* shorter ones are read as fast as looked for */
 
+/* sum: of a kept script (b, n bytes) and the key it is kept by, so that neither a
+ * damaged one is taken nor another's */
+static void kept_sum(const char *key, const unsigned char *b, size_t n, unsigned *sum)
+{
+	unsigned x, y;
+
+	sums((const unsigned char *)key, strlen(key), &x, &y);
+	sums(b, n, &sum[0], &sum[1]);
+	sum[0] ^= x;
+	sum[1] += y;
+}
+
 /* text (n bytes, NUL after them), from the URL name, read by the engine but not
- * run: kept from last time, or now, and kept for the next */
+ * run: kept from last time, or now, and kept for the next. (Reading a module reads
+ * those it imports, by way of this again: nothing static here.) */
 static JSValue compiled(struct js_page *p, const char *text, size_t n, const char *name, int type)
 {
 	JSContext *c = p->c;
-	static char key[URL_MAX + 100];
-	unsigned x, y, sum[2];
+	unsigned x, y, sum[2], was[2];
 	unsigned char *b;
-	size_t bn;
+	char *key = NULL;
+	size_t bn, kn;
 	JSValue f;
-	int keep = n >= CODE_LEAST && p->h.code_get && p->h.code_put
-		&& (strncmp(name, "https:", 6) == 0 || strncmp(name, "http:", 5) == 0);
 
-	if (keep) {
+	if (n >= CODE_LEAST && p->h.code_get && p->h.code_put
+		&& (strncmp(name, "https:", 6) == 0 || strncmp(name, "http:", 5) == 0)
+		&& (key = xmalloc(kn = strlen(name) + 100)) != NULL) {
 		sums((const unsigned char *)text, n, &x, &y);
-		snprintf(key, sizeof key, "manx-code:%s:%d:%d:%08x%08x:%lu:%s", JS_GetVersion(),
+		snprintf(key, kn, "manx-code:%s:%d:%d:%08x%08x:%lu:%s", JS_GetVersion(),
 			(int)sizeof(void *), type, x, y, (unsigned long)n, name);
 		if ((b = p->h.code_get(p->h.ctx, key, &bn)) != NULL) {
 			f = JS_UNDEFINED;
-			/* (its last 8 bytes are the sums of the others) */
 			if (bn > 8) {
-				sums(b, bn - 8, &x, &y);
-				memcpy(sum, b + bn - 8, 8);
-				if (sum[0] == x && sum[1] == y)
+				kept_sum(key, b, bn - 8, sum);
+				memcpy(was, b + bn - 8, 8);
+				if (sum[0] == was[0] && sum[1] == was[1])
 					f = JS_ReadObject(c, b, bn - 8, JS_READ_OBJ_BYTECODE);
 			}
 			xfree(b);
 			if (JS_IsException(f))
 				JS_FreeValue(c, JS_GetException(c));
-			else if (!JS_IsUndefined(f))
+			else if (!JS_IsUndefined(f)) {
+				xfree(key);
 				return f;
+			}
 		}
 	}
 	f = JS_Eval(c, text, n, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
-	if (keep && !JS_IsException(f)) {
+	if (key && !JS_IsException(f)) {
 		uint8_t *o = JS_WriteObject(c, &bn, f, JS_WRITE_OBJ_BYTECODE
 			| JS_WRITE_OBJ_STRIP_SOURCE);
 
@@ -1696,7 +1710,7 @@ static JSValue compiled(struct js_page *p, const char *text, size_t n, const cha
 		else {
 			if ((b = xmalloc(bn + 8)) != NULL) {
 				memcpy(b, o, bn);
-				sums(b, bn, &sum[0], &sum[1]);
+				kept_sum(key, b, bn, sum);
 				memcpy(b + bn, sum, 8);
 				p->h.code_put(p->h.ctx, key, name, b, bn + 8);
 				xfree(b);
@@ -1704,6 +1718,7 @@ static JSValue compiled(struct js_page *p, const char *text, size_t n, const cha
 			js_free(c, o);
 		}
 	}
+	xfree(key);
 	return f;
 }
 
