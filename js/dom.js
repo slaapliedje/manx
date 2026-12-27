@@ -211,7 +211,7 @@ class Node extends EventTarget {
 		M.remove(x._id); changed(this, [], [x]); return x;
 	}
 	replaceChild(x, old) { this.insertBefore(x, old); return this.removeChild(old); }
-	contains(x) { for (; x; x = x.parentNode) if (x === this) return true; return false; }
+	contains(x) { return !!x && M.within(this._id, x._id); }
 	cloneNode(deep) { return node(M.clone(this._id, !!deep)); }
 	isSameNode(x) { return x === this; }
 	isEqualNode(x) { return !!x && M.html(this._id) === M.html(x._id); }
@@ -300,7 +300,7 @@ const mix = (C, ...from) => { for (const f of from) for (const k of Reflect.ownK
 mix(CharacterData, Child);
 
 // --- selectors ----------------------------------------------------------------------
-const compiled = new Map();
+const compiled = new Map(), oddities = [];
 function parse(sel) {				// [ [ {comb, tests: [f...], how, what} ... from the right ] ... ]
 	let c = compiled.get(sel);
 	if (c) return c;
@@ -355,24 +355,25 @@ function parse(sel) {				// [ [ {comb, tests: [f...], how, what} ... from the ri
 		case 'root': return e => e === document.documentElement;
 		case 'scope': return (e, r) => e === (r === document ? document.documentElement : r);
 		case 'checked': return e => !!e.checked || (e.localName === 'option' && e.selected);
-		case 'disabled': return e => e.hasAttribute('disabled');
+		case 'disabled': return e => /^(button|input|select|textarea|option|optgroup|fieldset)$/.test(e.localName) && e.hasAttribute('disabled');
 		case 'enabled': return e => 'disabled' in e && !e.hasAttribute('disabled');
 		case 'link': case 'any-link': return e => e.localName === 'a' && e.hasAttribute('href');
 		case 'focus': case 'focus-visible': return e => document.activeElement === e;
 		case 'focus-within': return e => e.contains(document.activeElement);
-		case 'defined': return () => true;
+		case 'defined': return e => !e.localName.includes('-') || custom.has(e.localName);
 		case 'hover': case 'active': case 'visited': case 'target': case 'indeterminate': case 'autofill': case '-webkit-autofill': return () => false;
 		default: return bad();
 		}
 	};
 	const compound = () => {
-		const x = { tests: [], how: '*', what: '', comb: '' };
+		const x = { tests: [], how: '*', what: '', comb: '', w: [] };	// (w: the same for M.sel)
+		const odd = [], say = (...a) => { x.w.push(...a); };	// (odd: tests only done here, after the others)
 		const a = i;
 		for (;;) {
 			const ch = s[i];
 			if (ch === '*') i++;
-			else if (ch === '.') { i++; const n = name(); x.tests.push(e => M.hasClass(e._id, n)); if (x.how !== 'i') { x.how = 'c'; x.what = n; } }
-			else if (ch === '#') { i++; const n = name(); x.tests.push(e => M.get(e._id, 'id') === n); x.how = 'i'; x.what = n; }
+			else if (ch === '.') { i++; const n = name(); x.tests.push(e => M.hasClass(e._id, n)); say('.', n, ''); if (x.how !== 'i') { x.how = 'c'; x.what = n; } }
+			else if (ch === '#') { i++; const n = name(); x.tests.push(e => M.get(e._id, 'id') === n); say('=', 'id', n); x.how = 'i'; x.what = n; }
 			else if (ch === '[') {
 				i++; space(); const n = low(name()); space();
 				const m = /^([~|^$*]?=)\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s\]]+))\s*([is])?\s*\]/i.exec(s.slice(i));
@@ -383,13 +384,17 @@ function parse(sel) {				// [ [ {comb, tests: [f...], how, what} ... from the ri
 					const ok = { '=': z => z === v, '~=': z => v !== '' && z.split(/\s+/).includes(v), '|=': z => z === v || z.startsWith(v + '-'),
 						'^=': z => v !== '' && z.startsWith(v), '$=': z => v !== '' && z.endsWith(v), '*=': z => v !== '' && z.includes(v) }[m[1]];
 					x.tests.push(e => { const z = M.get(e._id, n); return z !== null && ok(f(z)); });
-				} else if (s[i] === ']') { i++; x.tests.push(e => M.get(e._id, n) !== null); } else bad();
-			} else if (ch === ':') { i++; if (s[i] === ':') bad(); x.tests.push(pseudo(low(name()))); }
+					if (ci) odd.push(x.tests.at(-1)); else say(m[1] === '=' ? '=' : m[1][0], n, v);
+				} else if (s[i] === ']') { i++; x.tests.push(e => M.get(e._id, n) !== null); say('[', n, ''); } else bad();
+			} else if (ch === ':') { i++; if (s[i] === ':') bad(); const n = low(name()), at = i; x.tests.push(pseudo(n));
+				const sub = /^(not|is|where|matches|-webkit-any)$/.test(n) ? handle(s.slice(at + 1, i - 1).trim()) : -1, plain = { 'first-child': 'F', 'last-child': 'L', root: 'R', scope: 'S', disabled: 'D' }[n];
+				if (sub >= 0) say(n === 'not' ? 'N' : 'I', String(sub), ''); else if (plain) say(plain, '', ''); else odd.push(x.tests.at(-1)); }
 			else if (i === a && ch !== undefined && /[\w\\\u0080-\uffff-]/.test(ch)) {
-				const n = low(name()); x.tests.push(e => M.name(e._id) === n); x.how = 't'; x.what = n;
+				const n = low(name()); x.tests.push(e => M.name(e._id) === n); say('t', n, ''); x.how = 't'; x.what = n;
 			} else break;
 		}
 		if (i === a) bad();
+		for (const f of odd) say('J', String(oddities.push(f) - 1), '');
 		return x;
 	};
 	c = [];
@@ -410,6 +415,18 @@ function parse(sel) {				// [ [ {comb, tests: [f...], how, what} ... from the ri
 	compiled.set(sel, c);
 	return c;
 }
+// the same in C, by its number; -1: only here
+const handles = new Map();
+function handle(sel) {
+	let h = handles.get(sel);
+	if (h !== undefined) return h;
+	const c = parse(sel);
+	const w = [];
+	for (const one of c) { for (const x of one) w.push('{', x.comb, '', ...x.w); w.push(',', '', ''); }
+	h = M.sel(w);
+	handles.set(sel, h);
+	return h;
+}
 function matches(e, one, root, k = 0) {
 	for (const t of one[k].tests) if (!t(e, root)) return false;
 	if (k + 1 === one.length) return true;
@@ -421,7 +438,9 @@ function matches(e, one, root, k = 0) {
 	}
 }
 function select(root, sel, first) {
-	const c = parse(str(sel).trim());
+	const h = handle(sel = str(sel).trim());
+	if (h >= 0) return M.query(h, root._id, first).map(node);
+	const c = parse(sel);
 	if (c.length === 1) {
 		const one = c[0], out = [];
 		for (const id of M.find(root._id, one[0].how, one[0].what)) {
@@ -578,9 +597,13 @@ class Element extends Node {
 		default: throw new DOMException('where?', 'SyntaxError');
 		}
 	}
-	matches(s) { return parse(str(s).trim()).some(one => matches(this, one, this)); }
+	matches(s) { const h = handle(s = str(s).trim()); return h >= 0 ? M.is(h, this._id, this._id) : parse(s).some(one => matches(this, one, this)); }
 	webkitMatchesSelector(s) { return this.matches(s); }
-	closest(s) { const c = parse(str(s).trim()); for (let e = this; e; e = e.parentElement) if (c.some(one => matches(e, one, this))) return e; return null; }
+	closest(s) {
+		const h = handle(s = str(s).trim());
+		if (h >= 0) return node(M.closest(h, this._id));
+		const c = parse(s); for (let e = this; e; e = e.parentElement) if (c.some(one => matches(e, one, this))) return e; return null;
+	}
 	getBoundingClientRect() { const b = M.box(this._id); return b ? new DOMRect(...b) : new DOMRect(); }
 	getClientRects() { const r = this.getBoundingClientRect(); return r.width || r.height ? [r] : []; }
 	scrollIntoView() { const b = M.box(this._id); if (b) M.scroll(b[1] + M.window()[2]); }
@@ -783,20 +806,22 @@ function fragment(h, inTag) { const f = new DocumentFragment(); M.parse(f._id, s
 const custom = new Map(), names = new Map(), defined = new Map();
 let upgrading = null;
 function meet(n) {				// an element just put in the page, and those in it
-	if (!(n instanceof Element)) return;
+	if (!custom.size || !(n instanceof Element)) return;
+	alive(n);
+	for (const i of M.find(n._id, 'u')) if (M.connected(i)) alive(node(i));	// (their names have a -: none HTML has)
+}
+function alive(n) {
 	const C = custom.get(n.localName);
-	if (C) {
-		if (!n._up) {
-			hide(n, '_up', true);
-			Object.setPrototypeOf(n, C.prototype);
-			upgrading = n;
-			try { Reflect.construct(C, []); } catch (e) { report(e); }
-			upgrading = null;
-			for (const a of C.observedAttributes ?? []) { const v = n.getAttribute(a); if (v !== null) call(n, 'attributeChangedCallback', a, null, v); }
-		}
-		call(n, 'connectedCallback');
+	if (!C) return;
+	if (!n._up) {
+		hide(n, '_up', true);
+		Object.setPrototypeOf(n, C.prototype);
+		upgrading = n;
+		try { Reflect.construct(C, []); } catch (e) { report(e); }
+		upgrading = null;
+		for (const a of C.observedAttributes ?? []) { const v = n.getAttribute(a); if (v !== null) call(n, 'attributeChangedCallback', a, null, v); }
 	}
-	for (const c of n.children) meet(c);
+	call(n, 'connectedCallback');
 }
 function call(n, f, ...a) { if (typeof n[f] === 'function') try { n[f](...a); } catch (e) { report(e); } }
 const customElements = {
@@ -821,19 +846,25 @@ class MutationObserver {
 	takeRecords() { const r = this._r; this._r = []; return r; }
 }
 function record(t, type, more) {
-	for (const o of observers) for (const [n, w] of o._l) {
-		if (n !== t && !(w.subtree && n.contains(t))) continue;
-		if (type === 'attributes' ? !(w.attributes ?? (w.attributeFilter || w.attributeOldValue)) || (w.attributeFilter && !w.attributeFilter.includes(more.attributeName)) : !w[type]) continue;
-		o._r.push({ type, target: t, addedNodes: [], removedNodes: [], attributeName: null, oldValue: null, previousSibling: null, nextSibling: null, ...more });
-		if (!telling) { telling = true; queueMicrotask(() => { telling = false; for (const x of observers) { const r = x.takeRecords(); if (r.length) try { x._f(r, x); } catch (e) { report(e); } } }); }
-		break;
+	let one = null;
+	const attr = type === 'attributes';
+	for (const o of observers) {
+		const l = o._l;
+		for (let i = 0; i < l.length; i++) {
+			const [n, w] = l[i];
+			if (attr ? !(w.attributes ?? (w.attributeFilter || w.attributeOldValue)) || (w.attributeFilter && !w.attributeFilter.includes(more.attributeName)) : !w[type]) continue;
+			if (n !== t && !(w.subtree && M.within(n._id, t._id))) continue;
+			o._r.push(one ??= { type, target: t, addedNodes: [], removedNodes: [], attributeName: null, oldValue: null, previousSibling: null, nextSibling: null, ...more });
+			break;
+		}
 	}
+	if (one && !telling) { telling = true; queueMicrotask(() => { telling = false; for (const x of observers) { const r = x.takeRecords(); if (r.length) try { x._f(r, x); } catch (e) { report(e); } } }); }
 }
 function changed(t, added, removed, type = 'childList') {
 	if (custom.size && removed) for (const n of removed) gone(n);
 	if (observers.size) record(t, type, type === 'childList' ? { addedNodes: listOf(added), removedNodes: listOf(removed) } : {});
 }
-function gone(n) { if (n instanceof Element) { if (custom.has(n.localName)) call(n, 'disconnectedCallback'); for (const c of n.children) gone(c); } }
+function gone(n) { if (n instanceof Element) for (const x of [n, ...M.find(n._id, 'u').map(node)]) if (custom.has(x.localName)) call(x, 'disconnectedCallback'); }
 function attrChanged(e, n, old, v) {
 	if (custom.size) { const C = custom.get(e.localName); if (C && C.observedAttributes?.includes(n)) call(e, 'attributeChangedCallback', n, old, v); }
 	if (observers.size) record(e, 'attributes', { attributeName: n, oldValue: old });
@@ -1413,6 +1444,7 @@ return {
 	loaded() { document.readyState = 'complete'; fire(document, new Event('readystatechange')); fire(G, new Event('load')); fire(G, new Event('pageshow')); },
 	timers: due,
 	answer,
+	odd: (k, id, root) => oddities[k](node(id), node(root)),
 	// a module script that was started, or an error instead
 	module(id, p, bad) {
 		const done = what => id && this.event(id, what);

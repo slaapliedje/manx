@@ -134,6 +134,12 @@ void css_whole(struct css_sheet *s);
 
 /* All of them are about to be. */
 void css_reread(struct css_sheet *s);
+/* Which names a sheet lacked, and those there were, kept by it (CSS_MISSED bytes):
+ * before it is read (css_only_for's just been called; began 1) and after (0); then: is one of them in the page now? If not, there is
+ * nothing in it to read again. */
+#define CSS_MISSED	4096
+void css_missed(struct css_sheet *s, unsigned char *own, int began);
+int css_wanted(const struct css_sheet *s, const unsigned char *own);
 
 /* The document was changed by a script: what was found out about its elements
  * holds no longer. */

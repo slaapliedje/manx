@@ -3,6 +3,7 @@
  * the page's globals and returns the object whose functions are called here.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "os.h"
 #include "tags.h"
@@ -31,6 +32,24 @@ struct task {
 	int tries;
 };
 
+/* a selector, compiled (dom.js's handle): lists of parts, each with its tests, from
+ * the right */
+struct stest {
+	char op;			/* t . = [ ~ | ^ $ * as CSS has them; N not, I is
+					 * (sub); F L first, last child; R root; S the
+					 * scope; D disabled; J one of dom.js's; { a part starts, how it is
+					 * joined to the one before; , a list's end */
+	char comb;
+	int tag, attr, sub;
+	char *name, *val;
+	size_t n;
+	unsigned long long needs;	/* ({: an element's marks, see marks()) */
+};
+struct ssel {
+	struct stest *t;
+	int n;
+};
+
 struct js_page {
 	JSContext *c;
 	struct doc *d;
@@ -48,6 +67,8 @@ struct js_page {
 	int nmods, mods_cap;
 	struct task *tasks;
 	int ntasks, tasks_cap;
+	struct ssel *sels;
+	int nsels, sels_cap;
 	int svgs;			/* some <svg> has NF_REDRAW */
 	int missed;			/* a module's file wasn't there yet */
 	JSValue imap, prefix;		/* an import map's: all, its names with a / last */
@@ -257,6 +278,16 @@ F(m_shadow)
 	return JS_UNDEFINED;
 }
 
+/* within(a, b): is b in a? */
+F(m_within)
+{
+	nodeid up = arg_id(c, a[0]), k = arg_id(c, a[1]);
+
+	while (k && k != up)
+		k = PAGE(c)->d->nodes[k].parent;
+	return JS_NewBool(c, k != 0);
+}
+
 F(m_connected)
 {
 	nodeid i = arg_id(c, a[0]);
@@ -378,6 +409,7 @@ F(m_find)
 				|| strcmp(doc_name(d, k), s) == 0); break;
 			case 'c': hit = has_class(doc_attr(d, k, ATTR_CLASS), s, len); break;
 			case 'i': hit = (v = doc_attr(d, k, ATTR_ID)) != NULL && strcmp(v, s) == 0; break;
+			case 'u': hit = nd->tag == TAG_UNKNOWN; break;
 			default: hit = 1;
 			}
 			if (hit) {
@@ -396,6 +428,318 @@ F(m_find)
 	}
 	JS_FreeCString(c, how);
 	JS_FreeCString(c, s);
+	return r;
+}
+
+#define MARK(h)	(1ULL << (((h) ^ (h) >> 6 ^ (h) >> 12) & 63))
+
+static unsigned long hash(const char *s, size_t n)
+{
+	unsigned long h = 5381;
+
+	while (n-- > 0)
+		h = (h * 33 ^ (unsigned char)*s++) & 0xFFFFFFFFUL;
+	return h;
+}
+
+/* sel(words): op, name, value of each test: the selector's number, -1 */
+F(m_sel)
+{
+	struct js_page *p = PAGE(c);
+	struct ssel *e;
+	int64_t k = 0, i;
+
+	JS_GetLength(c, a[0], &k);
+	k /= 3;
+	if (k <= 0 || k > 6000 || p->nsels == 8000)
+		return JS_NewInt32(c, -1);
+	if (p->nsels == p->sels_cap) {
+		int cap = p->sels_cap ? 2 * p->sels_cap : 64;
+		struct ssel *q = xrealloc(p->sels, (size_t)cap * sizeof *q);
+
+		if (q == NULL)
+			return JS_NewInt32(c, -1);
+		p->sels = q;
+		p->sels_cap = cap;
+	}
+	e = &p->sels[p->nsels];
+	e->n = 0;
+	if ((e->t = xmalloc((size_t)k * sizeof *e->t)) == NULL)
+		return JS_NewInt32(c, -1);
+	memset(e->t, 0, (size_t)k * sizeof *e->t);
+	p->nsels++;
+	for (i = 0; i < k; i++) {
+		struct stest *t = &e->t[e->n];
+		const char *w[3];
+		int j;
+
+		for (j = 0; j < 3; j++) {
+			JSValue v = JS_GetPropertyInt64(c, a[0], i * 3 + j);
+
+			w[j] = JS_ToCString(c, v);
+			JS_FreeValue(c, v);
+		}
+		if (w[0] && w[1] && w[2]) {
+			t->op = w[0][0];
+			t->comb = w[1][0];
+			t->tag = t->op == 't' ? tag_lookup(w[1]) : 0;
+			t->attr = strchr("=[~|^$*", t->op) ? attr_lookup(w[1]) : 0;
+			t->sub = t->op == 'N' || t->op == 'I' || t->op == 'J' ? atoi(w[1]) : 0;
+			t->name = xstrdup(w[1]);
+			t->val = xstrdup(w[2]);
+			t->n = strlen(t->op == '.' ? w[1] : w[2]);
+			e->n++;
+		}
+		for (j = 0; j < 3; j++)
+			JS_FreeCString(c, w[j]);
+		if (e->n == i || !t->name || !t->val)
+			return JS_NewInt32(c, -1);
+	}
+	{
+		/* what an element must have for each part */
+		struct stest *at = NULL;
+
+		for (i = 0; i < e->n; i++) {
+			struct stest *t = &e->t[i];
+
+			if (t->op == '{')
+				at = t;
+			else if (at == NULL)
+				;
+			else if (t->op == 't')
+				at->needs |= MARK(t->tag == TAG_UNKNOWN ? hash(t->name, strlen(t->name))
+					: (unsigned long)t->tag);
+			else if (t->op == '.')
+				at->needs |= MARK(hash(t->name, t->n) + 1);
+			else if (strchr("=[~|^$*", t->op))
+				at->needs |= MARK(t->attr != ATTR_NONE ? 1000UL + (unsigned)t->attr
+					: hash(t->name, strlen(t->name)) + 2);
+		}
+	}
+	return JS_NewInt32(c, p->nsels - 1);
+}
+
+/* what element id has: a bit each for its name, its classes, its attributes' names
+ * (others may have the same) */
+static unsigned long long marks(const struct doc *d, nodeid id)
+{
+	const struct node *nd = &d->nodes[id];
+	const char *v = nd->tag == TAG_UNKNOWN ? doc_name(d, id) : NULL, *e;
+	unsigned long long m = MARK(v ? hash(v, strlen(v)) : (unsigned long)nd->tag);
+	const unsigned char *p;
+
+	for (p = d->attr + nd->data; *p; p = ATTR_NEXT(p)) {
+		v = (const char *)p + ATTR_HDR;
+		if (*p == ATTR_RAW) {
+			for (; *v && (e = strchr(v, '\001')) != NULL; v = e + 1) {
+				m |= MARK(hash(v, (size_t)(e - v)) + 2);
+				if ((e = strchr(e, '\002')) == NULL)
+					break;
+			}
+			continue;
+		}
+		m |= MARK(1000UL + *p);
+		if (*p == ATTR_CLASS)
+			while (*v) {
+				v += strspn(v, " \t\r\n\f");
+				e = v + strcspn(v, " \t\r\n\f");
+				if (e > v)
+					m |= MARK(hash(v, (size_t)(e - v)) + 1);
+				v = e;
+			}
+	}
+	return m;
+}
+
+static int sel_is(const struct js_page *p, int h, nodeid id, nodeid scope);
+
+static nodeid elem_up(const struct doc *d, nodeid id)
+{
+	id = d->nodes[id].parent;
+	return id && d->nodes[id].type == NODE_ELEM ? id : 0;
+}
+
+static nodeid elem_before(const struct doc *d, nodeid id)
+{
+	nodeid par = d->nodes[id].parent, k, was = 0;
+
+	for (k = par ? d->nodes[par].first : 0; k && k != id; k = d->nodes[k].next)
+		if (d->nodes[k].type == NODE_ELEM)
+			was = k;
+	return was;
+}
+
+static int test_is(const struct js_page *p, const struct stest *t, nodeid id, nodeid scope)
+{
+	const struct doc *d = p->d;
+	const char *v, *q;
+	size_t n;
+	nodeid k;
+
+	switch (t->op) {
+	case 't':
+		return d->nodes[id].tag == t->tag && (t->tag != TAG_UNKNOWN
+			|| strcmp(doc_name(d, id), t->name) == 0);
+	case '.':
+		return has_class(doc_attr(d, id, ATTR_CLASS), t->name, t->n);
+	case 'N': return !sel_is(p, t->sub, id, scope);
+	case 'I': return sel_is(p, t->sub, id, scope);
+	case 'F': return elem_before(d, id) == 0;
+	case 'L':
+		for (k = d->nodes[id].next; k; k = d->nodes[k].next)
+			if (d->nodes[k].type == NODE_ELEM)
+				return 0;
+		return 1;
+	case 'R': return d->nodes[id].tag == TAG_HTML && d->nodes[id].parent == 1;
+	case 'J': {
+		JSContext *c = p->c;
+		JSValue f = JS_GetPropertyStr(c, p->in, "odd"), a[3], r;
+		int is;
+
+		a[0] = JS_NewInt32(c, t->sub);
+		a[1] = JS_NewInt32(c, id);
+		a[2] = JS_NewInt32(c, scope);
+		r = JS_Call(c, f, p->in, 3, a);
+		if (JS_IsException(r))
+			JS_FreeValue(c, JS_GetException(c));
+		is = JS_ToBool(c, r) > 0;
+		JS_FreeValue(c, r);
+		JS_FreeValue(c, f);
+		return is;
+	}
+	case 'S': return id == scope || (scope == 1 && d->nodes[id].tag == TAG_HTML);
+	case 'D':
+		switch (d->nodes[id].tag) {
+		case TAG_BUTTON: case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA:
+		case TAG_OPTION: case TAG_OPTGROUP: case TAG_FIELDSET:
+			return doc_get(d, id, "disabled") != NULL;
+		}
+		return 0;
+	}
+	v = t->attr != ATTR_NONE ? doc_attr(d, id, t->attr) : doc_get(d, id, t->name);
+	if (v == NULL)
+		return 0;
+	switch (t->op) {
+	case '[': return 1;
+	case '=': return strcmp(v, t->val) == 0;
+	case '|': return strncmp(v, t->val, t->n) == 0 && (v[t->n] == '\0' || v[t->n] == '-');
+	}
+	if (t->n == 0)
+		return 0;
+	switch (t->op) {
+	case '^': return strncmp(v, t->val, t->n) == 0;
+	case '$': return (n = strlen(v)) >= t->n && strcmp(v + n - t->n, t->val) == 0;
+	case '*': return strstr(v, t->val) != NULL;
+	case '~':
+		for (q = v; (q = strstr(q, t->val)) != NULL; q++)
+			if ((q == v || strchr(" \t\r\n\f", q[-1]))
+				&& (q[t->n] == '\0' || strchr(" \t\r\n\f", q[t->n])))
+				return 1;
+		return 0;
+	}
+	return 0;
+}
+
+/* the part at t[i] ({) and those left of it: do they match at id? */
+static int part_is(const struct js_page *p, const struct stest *t, int i, nodeid id, nodeid scope)
+{
+	int comb = t[i].comb;
+	nodeid k;
+
+	for (i++; t[i].op != '{' && t[i].op != ','; i++)
+		if (!test_is(p, &t[i], id, scope))
+			return 0;
+	if (t[i].op == ',')
+		return 1;
+	switch (comb) {
+	case '>': return (k = elem_up(p->d, id)) != 0 && part_is(p, t, i, k, scope);
+	case '+': return (k = elem_before(p->d, id)) != 0 && part_is(p, t, i, k, scope);
+	case '~':
+		for (k = elem_before(p->d, id); k; k = elem_before(p->d, k))
+			if (part_is(p, t, i, k, scope))
+				return 1;
+		return 0;
+	}
+	for (k = elem_up(p->d, id); k; k = elem_up(p->d, k))
+		if (part_is(p, t, i, k, scope))
+			return 1;
+	return 0;
+}
+
+static int sel_is(const struct js_page *p, int h, nodeid id, nodeid scope)
+{
+	const struct ssel *e;
+	unsigned long long has;
+	int i;
+
+	if (h < 0 || h >= p->nsels || p->d->nodes[id].type != NODE_ELEM)
+		return 0;
+	e = &p->sels[h];
+	has = marks(p->d, id);
+	for (i = 0; i < e->n; ) {
+		if ((e->t[i].needs & ~has) == 0 && part_is(p, e->t, i, id, scope))
+			return 1;
+		while (e->t[i].op != ',')
+			i++;
+		i++;
+	}
+	return 0;
+}
+
+static int arg_int(JSContext *c, JSValueConst v)
+{
+	int32_t i = -1;
+
+	JS_ToInt32(c, &i, v);
+	return i;
+}
+
+/* is(selector, element, scope), closest(selector, element): it or what is above
+ * it, 0 none; query(selector, root, first): those in root, in order */
+F(m_is)
+{
+	nodeid i = arg_id(c, a[1]);
+
+	return JS_NewBool(c, i && sel_is(PAGE(c), arg_int(c, a[0]), i, arg_id(c, a[2])));
+}
+
+F(m_closest)
+{
+	nodeid i = arg_id(c, a[1]), k;
+	int h = arg_int(c, a[0]);
+
+	for (k = i; k && PAGE(c)->d->nodes[k].type == NODE_ELEM; k = PAGE(c)->d->nodes[k].parent)
+		if (sel_is(PAGE(c), h, k, i))
+			return JS_NewInt32(c, k);
+	return JS_NewInt32(c, 0);
+}
+
+F(m_query)
+{
+	struct js_page *p = PAGE(c);
+	nodeid root = arg_id(c, a[1]), k;
+	int h = arg_int(c, a[0]), one = JS_ToBool(c, a[2]) > 0;
+	JSValue r = JS_NewArray(c);
+	uint32_t m = 0;
+
+	if (root && p->d->nodes[root].tag == TAG_SVG)
+		svg_open(p, root);
+	for (k = root ? p->d->nodes[root].first : 0; k; ) {
+		const struct doc *d = p->d;
+
+		if (d->nodes[k].type == NODE_ELEM && sel_is(p, h, k, root)) {
+			JS_SetPropertyUint32(c, r, m++, JS_NewInt32(c, k));
+			if (one)
+				break;
+		}
+		if (d->nodes[k].first) {
+			k = d->nodes[k].first;
+			continue;
+		}
+		while (k != root && d->nodes[k].next == 0)
+			k = d->nodes[k].parent;
+		k = k == root ? 0 : d->nodes[k].next;
+	}
 	return r;
 }
 
@@ -1541,14 +1885,15 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "last", m_last, 1 }, { "next", m_next, 1 }, { "prev", m_prev, 1 },
 		{ "name", m_name, 1 }, { "text", m_text, 1 }, { "setText", m_set_text, 2 },
 		{ "make", m_make, 0 }, { "insert", m_insert, 3 }, { "remove", m_remove, 1 },
-		{ "connected", m_connected, 1 }, { "get", m_get, 2 }, { "set", m_set, 3 },
+		{ "connected", m_connected, 1 }, { "within", m_within, 2 }, { "get", m_get, 2 }, { "set", m_set, 3 },
 		{ "names", m_names, 1 }, { "hasClass", m_has_class, 2 }, { "find", m_find, 3 },
 		{ "html", m_html, 1 }, { "clone", m_clone, 2 }, { "parse", m_parse, 2 },
 		{ "log", m_log, 1 }, { "now", m_now, 0 }, { "go", m_go, 1 }, { "submit", m_submit, 1 },
 		{ "title", m_title, 1 }, { "ask", m_ask, 2 }, { "cookie", m_cookie, 0 },
 		{ "field", m_field, 2 }, { "window", m_window, 0 }, { "box", m_box, 1 },
 		{ "scroll", m_scroll, 1 }, { "focus", m_focus, 1 }, { "listen", m_listen, 2 },
-		{ "request", m_request, 5 }, { "shadow", m_shadow, 1 }, { "random", m_random, 0 },
+		{ "request", m_request, 5 }, { "shadow", m_shadow, 1 },
+		{ "sel", m_sel, 1 }, { "is", m_is, 3 }, { "closest", m_closest, 2 }, { "query", m_query, 3 }, { "random", m_random, 0 },
 	};
 	struct js_page *p = xmalloc(sizeof *p);
 	JSValue m, f, v[2];
@@ -1616,6 +1961,16 @@ void js_page_close(struct js_page *p)
 		xfree(p->mods[--p->nmods].url);
 		xfree(p->mods[p->nmods].text);
 	}
+	while (p->nsels > 0) {
+		struct ssel *e = &p->sels[--p->nsels];
+
+		while (e->n > 0) {
+			xfree(e->t[--e->n].name);
+			xfree(e->t[e->n].val);
+		}
+		xfree(e->t);
+	}
+	xfree(p->sels);
 	xfree(p->mods);
 	xfree(p->tasks);
 	xfree(p->url);

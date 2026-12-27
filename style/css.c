@@ -42,7 +42,7 @@
 #define MAX_LVARS	BIG(192, 768)		/* ... those that are lengths */
 #define NLSLOT		BIG(256, 1024)		/* their table (a power of 2) */
 #define LVAR_MAX	24			/* one's text */
-#define SEEN_BYTES	2048			/* css_only_for: a bit for each hash */
+#define SEEN_BYTES	(CSS_MISSED / 2)			/* css_only_for: a bit for each hash */
 #define NVSLOT		BIG(1024, 4096)		/* their table (a power of 2) */
 #define PAL_MAX		253		/* distinct colours: index 1..253 */
 #define NPSLOT		512		/* the palette's lookup table */
@@ -3757,6 +3757,43 @@ void css_whole(struct css_sheet *s)
 {
 	if (s)
 		s->whole = 1;
+}
+
+void css_missed(struct css_sheet *s, unsigned char *own, int began)
+{
+	unsigned char *m;
+	int i;
+
+	if (s == NULL || s->seen == NULL)
+		return;
+	m = s->seen + SEEN_BYTES;
+	if (began) {
+		/* (what it was read with before: other sheets have come since) */
+		if (s->again)
+			memcpy(s->seen + 2 * SEEN_BYTES, own + SEEN_BYTES, SEEN_BYTES);
+		memcpy(own + SEEN_BYTES, s->seen, SEEN_BYTES);
+		memcpy(own, m, SEEN_BYTES);	/* (the others', meanwhile) */
+		memset(m, 0, SEEN_BYTES);
+		return;
+	}
+	for (i = 0; i < SEEN_BYTES; i++) {
+		unsigned char t = m[i];
+
+		m[i] |= own[i];
+		own[i] = t;
+	}
+}
+
+int css_wanted(const struct css_sheet *s, const unsigned char *own)
+{
+	int i;
+
+	if (s == NULL || s->seen == NULL)
+		return 1;
+	for (i = 0; i < SEEN_BYTES; i++)
+		if (own[i] & s->seen[i] & ~own[SEEN_BYTES + i])
+			return 1;
+	return 0;
 }
 
 void css_reread(struct css_sheet *s)

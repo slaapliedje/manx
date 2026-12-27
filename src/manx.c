@@ -91,6 +91,8 @@ static char g_js_go[URL_MAX];		/* another page */
 static int g_js_replace;		/* ... in this one's place */
 static nodeid g_js_submit;		/* a form sent */
 static int g_js_turn;			/* whose it is: a picture's, a module's */
+static int g_js_class;			/* new class names: sheets to read again */
+static unsigned long g_js_class_at;	/* since when, or when last */
 static int g_js_hops;			/* pages gone on to so since a key */
 static int g_js_asks;			/* questions the page has asked */
 static FILE *g_js_log;			/* config javascript_log */
@@ -1571,6 +1573,7 @@ static void doc_reset(void)
 	pagejs_end();
 	g_js_go[0] = '\0';
 	g_js_submit = 0;
+	g_js_class = 0;
 	drop_forms();
 	if (g_have_page) {
 		layout_free(&g_page);
@@ -4707,6 +4710,23 @@ static void js_begin(void)
 }
 
 /* a script ran: what it changed taken in, and shown (now, or when there's time) */
+/* The style sheets read again for the class names scripts have brought: that takes a
+ * while, so once for all of them, when the scripts are quiet or it has been long. */
+static int js_classes(int now)
+{
+	int total, done;
+
+	if (!g_js_class || (!now && js_now() && os_msec() - g_js_class_at < 12000))
+		return 0;
+	g_js_class = 0;
+	g_js_class_at = os_msec();
+	pcss_sync(1);
+	pcss_count(&total, &done);
+	if (done < total)
+		g_css_busy = 1;
+	return done < total;
+}
+
 static void js_sync(int now)
 {
 	int what = pagejs_changed(), total, done;
@@ -4725,7 +4745,13 @@ static void js_sync(int now)
 	} else
 		pimg_moved();
 	if (html_stylesheets) {
-		pcss_sync((what & JS_CLASS) != 0);
+		pcss_sync(0);
+		if (what & JS_CLASS) {
+			if (!g_js_class && js_now())
+				g_js_class_at = os_msec();
+			g_js_class = 1;
+		}
+		js_classes(now);
 		pcss_count(&total, &done);
 		if (done < total)
 			g_css_busy = 1;
@@ -4819,6 +4845,10 @@ static void img_work(void)
 			js_sync(0);
 		if (g_js_go[0] || g_js_submit || r == PJS_STOPPED)
 			return;
+		if (js_classes(0)) {
+			g_img_relayout = 1;
+			return;
+		}
 		now = os_msec();
 		if (g_img_relayout && !g_css_busy && (!js_now()
 			|| now - g_img_relaid > (g_relay_ms > 250 ? 8 * g_relay_ms : 2000))) {
@@ -4841,7 +4871,8 @@ static void img_work(void)
 		g_img_busy = 0;
 	/* new sizes: lay out again, but not more often than every 2 s (this
 	 * makes g_img_busy again: what the new layout shows may need work) */
-	if (g_img_relayout && (r == PIMG_IDLE || now - g_img_relaid > 2000)) {
+	if (g_img_relayout && (r == PIMG_IDLE
+		|| now - g_img_relaid > (g_relay_ms > 250 ? 8 * g_relay_ms : 2000))) {
 		g_img_relayout = 0;
 		g_img_relaid = now;
 		relayout_same_text();

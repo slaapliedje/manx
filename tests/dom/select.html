@@ -1,0 +1,19 @@
+<!DOCTYPE html><html class=top><title>Selecting</title><body><div id=a class="x y"><p class=x lang=en-US>1<b class="y z" data-k="one two">2</b><i>3</i></p><p id=b class="y"><b>4</b><b class=x title="Say hi">5</b><u disabled></u></p><ul><li class=x><li class="y z"><li><a href=/a/b.html class=z>6</a></ul></div><section class="z x"><div><div class=y><x-y class=x data-k></x-y><input disabled></div></div></section>
+<script>
+customElements.define('x-y', class extends HTMLElement {});
+const L = (...a) => console.log(...a);
+let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648, Math.floor(seed / 65536) % n), of = a => a[rnd(a.length)];
+const simple = ['.x', '.y', '.z', '#a', '#b', 'p', 'b', 'li', 'div', 'x-y', '*', '[data-k]', '[data-k=""]', '[data-k~=two]', '[lang|=en]', '[class^=y]', '[class$="z"]', '[title*="y h"]', '[href]', ':first-child', ':last-child', ':disabled', ':root', ':scope', ':not(.x)', ':not(p, .z)', ':is(.y .x, li)', ':not([class])', ':where(#b > *)', '[class~=x]'];
+const part = () => { let s = ''; for (let i = 1 + rnd(2); i > 0; i--) { const t = of(simple); s = /^[a-z*]/.test(t) ? (/^[a-z*]/.test(s) ? s : t + s) : s + t; } return s; };
+const id = l => [...l].map(e => [...document.querySelectorAll('*')].indexOf(e)).join();
+let n = 0, bad = 0, hits = 0, sum = 0; const roots = [document, document.getElementById('a'), document.querySelector('section')];
+for (let i = 0; i < 4000; i++) {
+	let s = part(); for (let k = rnd(3); k > 0; k--) s += of([' ', ' > ', ' + ', ' ~ ', ' ']) + part();
+	const r = of(roots), one = id(r.querySelectorAll(s)), two = id(r.querySelectorAll(s + ':defined'));
+	n++; if (one) hits++; for (const c of one) sum = (sum * 31 + c.charCodeAt(0)) % 1000003;
+	if (one !== two) { if (bad++ < 5) L('differ:', s, one, two); }
+	const e = of([...document.querySelectorAll('*')]), c1 = e.closest(s), c2 = e.closest(s + ':defined'); if (c1 !== c2 || e.matches(s) !== e.matches(s + ':defined')) { if (bad++ < 5) L('closest:', s); }
+}
+L(n, 'selectors', hits, 'with something', bad, 'differ', sum);
+L(id(document.querySelectorAll('b, .z, li a')), id(document.querySelectorAll('ul > li:not(.x) ~ li')), document.querySelector('nothing'), id([document.querySelector('.z')]));
+</script>

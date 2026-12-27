@@ -34,6 +34,7 @@ struct psheet {
 	int tries;			/* fetches that got no answer at all */
 	int again;			/* read before: only what was dropped then */
 	int read;
+	unsigned char *missed;		/* names it has rules for, not in the page then */
 };
 
 static struct psheet g_s[PCSS_MAX_SHEETS];
@@ -75,6 +76,10 @@ static int is_sheet(const char *rel)
 
 void pcss_end(void)
 {
+	while (g_n > 0) {
+		xfree(g_s[--g_n].missed);
+		g_s[g_n].missed = NULL;
+	}
 	g_n = 0;
 	g_d = NULL;
 }
@@ -131,12 +136,13 @@ void pcss_sync(int again)
 		return;
 	collect(g_d);
 	if (again) {
-		css_reread(g_d->sheet);
 		for (i = 0; i < g_n; i++)
-			if (g_s[i].state == S_DONE && g_s[i].read) {
+			if (g_s[i].state == S_DONE && g_s[i].read
+				&& (g_s[i].missed == NULL || css_wanted(g_d->sheet, g_s[i].missed))) {
 				g_s[i].state = S_NEW;
 				g_s[i].again = 1;
 			}
+		css_reread(g_d->sheet);
 	}
 }
 
@@ -270,6 +276,10 @@ static void read_into_sheet(struct psheet *p, const unsigned char *b, size_t n,
 	css_only_for(g_d->sheet, g_d, p->again);
 	p->read = 1;
 	p->again = 0;
+	if (g_d->scripts && p->missed == NULL)
+		p->missed = xmalloc(CSS_MISSED);
+	if (p->missed)
+		css_missed(g_d->sheet, p->missed, 1);
 	css_begin(g_d->sheet, p->media, p->node);
 	if (base && *base)
 		css_base(g_d->sheet, base);
@@ -278,6 +288,8 @@ static void read_into_sheet(struct psheet *p, const unsigned char *b, size_t n,
 	else if (b)		/* (NULL: an empty body) */
 		css_feed(g_d->sheet, (const char *)b, n);
 	css_end(g_d->sheet);
+	if (p->missed)
+		css_missed(g_d->sheet, p->missed, 0);
 }
 
 static void keep(const char *key, const char *final_url, struct fetching *f)
