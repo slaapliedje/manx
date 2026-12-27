@@ -102,3 +102,43 @@ const char *os_root_bundle(void)
 	}
 	return path;
 }
+
+int os_chain_root(const unsigned char *const *der, const size_t *len, int n,
+	unsigned char **root, size_t *root_len)
+{
+	static char usage_web[] = szOID_PKIX_KP_SERVER_AUTH;
+	LPSTR usage[1] = { usage_web };
+	CERT_CHAIN_PARA para;
+	PCCERT_CHAIN_CONTEXT ch = NULL;
+	PCCERT_CONTEXT leaf = NULL;
+	HCERTSTORE st;
+	int i, ok = 0;
+
+	if (n < 1 || (st = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL)) == NULL)
+		return 0;
+	for (i = 0; i < n; i++)
+		CertAddEncodedCertificateToStore(st, X509_ASN_ENCODING, der[i], (DWORD)len[i],
+			CERT_STORE_ADD_ALWAYS, i == 0 ? &leaf : NULL);
+	memset(&para, 0, sizeof para);
+	para.cbSize = sizeof para;
+	para.RequestedUsage.dwType = USAGE_MATCH_TYPE_OR;
+	para.RequestedUsage.Usage.cUsageIdentifier = 1;
+	para.RequestedUsage.Usage.rgpszUsageIdentifier = usage;
+	if (leaf && CertGetCertificateChain(NULL, leaf, NULL, st, &para, 0, NULL, &ch)
+		&& ch->TrustStatus.dwErrorStatus == CERT_TRUST_NO_ERROR && ch->cChain == 1
+		&& ch->rgpChain[0]->cElement > 0) {
+		PCCERT_CONTEXT r = ch->rgpChain[0]->rgpElement[ch->rgpChain[0]->cElement - 1]->pCertContext;
+
+		if ((*root = xmalloc(r->cbCertEncoded)) != NULL) {
+			memcpy(*root, r->pbCertEncoded, r->cbCertEncoded);
+			*root_len = r->cbCertEncoded;
+			ok = 1;
+		}
+	}
+	if (ch)
+		CertFreeCertificateChain(ch);
+	if (leaf)
+		CertFreeCertificateContext(leaf);
+	CertCloseStore(st, 0);
+	return ok;
+}

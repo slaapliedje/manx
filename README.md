@@ -236,7 +236,8 @@ anywhere and run `xmanx.exe`. Its settings, cookies, cache and
 certificate store live in `%APPDATA%\Manx` (so `~/.manx/config` below is
 `%APPDATA%\Manx\config` there). The first HTTPS page builds the
 certificate store from Windows' own root certificates, without asking,
-and no seeding is needed. The program isn't signed, so SmartScreen stops
+and no seeding is needed. Windows has only some of them at hand; when a
+site's isn't there, Manx asks Windows, which fetches it if it trusts it. The program isn't signed, so SmartScreen stops
 it once: "More info", then "Run anyway". From a console (cmd or
 PowerShell) `xmanx.exe --version` and `xmanx.exe --update` print there;
 `xmanx.exe C:\path\page.html` opens a file, as does `file:///C:/path/page.html`.
@@ -450,9 +451,7 @@ the Quadra 800, in QEMU. It hasn't been tried on a real Amiga yet.
 On IRIX it is built and run on an SGI Octane (R10000, 195 MHz) with IRIX
 6.5.30, where Hacker News loads over HTTPS in about a second.
 
-The Windows `xmanx.exe` has so far been run under Wine 11 on Linux (pages
-over HTTPS, pictures, forms, the clipboard, resizing, the updater's
-check), not yet on Windows itself.
+The Windows `xmanx.exe` is tested under Wine 11 on Linux and on Windows 11.
 
 ## Licence
 

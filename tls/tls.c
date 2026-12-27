@@ -768,6 +768,41 @@ int tls_connect(struct tls_conn *c, int fd, const char *host, unsigned port,
 	return tls_verify(c);
 }
 
+#ifdef _WIN32
+/* The chain ends at no root there is: Windows may know it (it gets most of its own only
+ * when they are asked for). If it trusts the chain, all is checked again here, with
+ * the root it names. */
+static int ask_windows(struct tls_conn *c, int *anchor_at)
+{
+	const unsigned char *der[XDEFER_CERTS_MAX];
+	unsigned char *root = NULL;
+	struct anchors one;
+	size_t len = 0;
+	int i, err = BR_ERR_X509_NOT_TRUSTED;
+
+	for (i = 0; i < c->xd.ncert; i++)
+		der[i] = c->xd.chain + c->xd.cert_off[i];
+	if (!os_chain_root(der, c->xd.cert_len, c->xd.ncert, &root, &len))
+		return err;
+	anchors_init(&one);
+	if (anchors_add_der(&one, root, len) > 0) {
+		const br_x509_trust_anchor *was = c->xc.trust_anchors;
+		size_t nwas = c->xc.trust_anchors_num;
+
+		c->xc.trust_anchors = one.ta;
+		c->xc.trust_anchors_num = one.n;
+		err = xdefer_verify(&c->xd, &c->sc, &c->xc, 0, anchor_at);
+		c->xc.trust_anchors = was;
+		c->xc.trust_anchors_num = nwas;
+		if (err == 0 && anchors_add_der(&s_roots, root, len) > 0)
+			s_all_dirty = 1;	/* (for the next: Windows keeps it, too) */
+	}
+	anchors_free(&one);
+	xfree(root);
+	return err;
+}
+#endif
+
 int tls_verify(struct tls_conn *c)
 {
 	unsigned char hash[32];
@@ -789,6 +824,10 @@ int tls_verify(struct tls_conn *c)
 		known = leaf_known(hash, host);
 	}
 	err = xdefer_verify(&c->xd, &c->sc, &c->xc, known, &anchor_at);
+#ifdef _WIN32
+	if (err == BR_ERR_X509_NOT_TRUSTED)
+		err = ask_windows(c, &anchor_at);
+#endif
 	c->info.t_verify = ms_since(t0);
 	c->info.t_v_sig = s_t_sig - sig0;
 	c->info.pre_jobs = c->xd.pre_jobs;

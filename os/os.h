@@ -64,6 +64,11 @@ void os_x509_now(unsigned long *days, unsigned long *seconds);
 /* The roots Windows trusts (its ROOT store), as a PEM bundle roots.pem in
  * the browser's directory (os/win32/roots.c): its path, or NULL. */
 const char *os_root_bundle(void);
+/* Windows only: does the system trust this chain (n DER certificates, the server's
+ * first) for web servers? 1, and the root it ends at (xmalloc'd). It has few roots at
+ * hand and fetches others when asked like this. The server's name isn't looked at. */
+int os_chain_root(const unsigned char *const *der, const size_t *len, int n,
+	unsigned char **root, size_t *root_len);
 /* A GUI program started from a console prints to that console
  * (os/win32/console.c); call first thing. */
 void os_console_attach(void);

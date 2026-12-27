@@ -3374,8 +3374,8 @@ static void https_setup(void)
 	if (g_https_asked || (!roots && !seed))
 		return;
 	g_https_asked = 1;
-#ifdef MANX_TOS
-	if (roots && !seed) {		/* TOS/x86: a blink, nothing to ask */
+#if defined MANX_TOS || defined _WIN32
+	if (roots && !seed) {		/* a blink, nothing to ask */
 		g_tls_ok = tls_init(g_cafile, NULL) == 0;
 		return;
 	}
