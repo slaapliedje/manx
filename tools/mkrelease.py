@@ -5,7 +5,7 @@
 
 For each PLATFORM=BUILDDIR (irix-mips=build/irix, sysv4-m68k=build/sysv4,
 linux-x86_64=build/host), each program found there (manx, xmanx, manxmail,
-manxtrust, t425wipe) is gzipped into OUTDIR as
+xmanxmail, manxtrust, t425wipe) is gzipped into OUTDIR as
 manx-VERSION-PLATFORM-PROGRAM.gz, and listed in OUTDIR/manx-update.txt,
 which is then signed into OUTDIR/manx-update.sig with the release key.
 
@@ -26,7 +26,8 @@ import subprocess
 import sys
 import tempfile
 
-PROGRAMS = ("manx", "xmanx", "manxmail", "manxtrust", "t425wipe", "xmanx.exe")
+PROGRAMS = ("manx", "xmanx", "manxmail", "xmanxmail", "manxtrust", "t425wipe",
+            "xmanx.exe")
 REPO = "https://github.com/slaapliedje/manx"
 
 

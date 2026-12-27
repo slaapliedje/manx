@@ -121,14 +121,17 @@ struct button {
 	int on;				/* it can act now */
 };
 
-static struct button buttons[] = {
+#define MAXBUTTONS 8
+static struct button buttons[MAXBUTTONS] = {
 	{ "Back", 'u', 0, 0, 0 },
 	{ "Forward", 'f', 0, 0, 0 },
 	{ "Reload", 'r', 0, 0, 1 },
 	{ "Stop", 'z', 0, 0, 0 },
 	{ "Home", '~', 0, 0, 1 },
 };
-#define NBUTTONS ((int)(sizeof buttons / sizeof buttons[0]))
+static int nbuttons = 4;
+static int has_url = 1;			/* 0: the program's own buttons only */
+#define NBUTTONS nbuttons
 
 static int pressed = -1;		/* the button held down, or -1 */
 static int url_x, url_label_w;		/* the URL field: label at url_x */
@@ -692,10 +695,34 @@ void scr_copy(const char *s, size_t n, int primary)
 		clip_owned = XGetSelectionOwner(dpy, sel) == win;
 }
 
+int scr_buttons(const char *const *labels, const int *keys, int n)
+{
+	int i;
+
+	nbuttons = n < MAXBUTTONS ? n : MAXBUTTONS;
+	for (i = 0; i < nbuttons; i++) {
+		buttons[i].label = labels[i];
+		buttons[i].key = keys[i];
+		buttons[i].on = 1;
+	}
+	has_url = 0;
+	return 1;
+}
+
+void scr_button_on(int i, int on)
+{
+	if (i >= 0 && i < nbuttons && buttons[i].on != (on != 0)) {
+		buttons[i].on = on != 0;
+		controls_dirty = 1;
+	}
+}
+
 void scr_state(int can_back, int can_forward, int loading)
 {
-	int on[NBUTTONS], i;
+	int on[4], i;
 
+	if (!has_url)
+		return;
 	on[0] = can_back;
 	on[1] = can_forward;
 	on[2] = !loading;
@@ -776,6 +803,8 @@ static void draw_controls(void)
 	XDrawLine(dpy, win, gc, 0, ctrl_h - 1, win_w, ctrl_h - 1);
 	for (i = 0; i < NBUTTONS; i++)
 		draw_button(&buttons[i], i == pressed);
+	if (!has_url)
+		return;
 	XSetFont(dpy, gc, font->fid);
 	XSetForeground(dpy, gc, px_fg);
 	XDrawString(dpy, win, gc, url_x, y, "URL:", 4);
@@ -3663,7 +3692,7 @@ static int event(void)
 				draw_button(&buttons[b], 1);
 				return -1;
 			}
-			if (x < url_x)
+			if (x < url_x || !has_url)
 				return -1;
 			/* the field: a click opens it (G); once open, a click
 			 * places the cursor and a double click selects it all */

@@ -5,7 +5,7 @@
 #	manx manxmail manxtrust	-> /usr/bin
 #	ufetch			-> /usr/bin
 #	t425wipe		-> /usr/bin
-#	xmanx			-> /usr/x11r6/bin (Atari System V's X11R6.3),
+#	xmanx xmanxmail		-> /usr/x11r6/bin (Atari System V's X11R6.3),
 #				   else /usr/X/bin (AMIX's X11R5)
 #	S04t425wipe		-> /etc/rc2.d, where there is an ATW800/2's
 #				   T425 (/dev/link1): the boot zeroes its memory
@@ -33,13 +33,15 @@ for p in manx manxmail manxtrust ufetch t425wipe; do
 		put $p $BIN || exit 1
 	fi
 done
-if [ -f xmanx ]; then
-	if [ -z "$X11BIN" ]; then
-		echo "install.sh: no X11 directory here: set X11BIN" >&2
-		exit 1
+for p in xmanx xmanxmail; do
+	if [ -f $p ]; then
+		if [ -z "$X11BIN" ]; then
+			echo "install.sh: no X11 directory here: set X11BIN" >&2
+			exit 1
+		fi
+		put $p $X11BIN || exit 1
 	fi
-	put xmanx $X11BIN || exit 1
-fi
+done
 if [ -f S04t425wipe ] && [ -c /dev/link1 ] && [ -d /etc/rc2.d ]; then
 	rm -f /etc/rc2.d/S04t425wipe
 	cp S04t425wipe /etc/rc2.d/S04t425wipe && chmod 744 /etc/rc2.d/S04t425wipe \

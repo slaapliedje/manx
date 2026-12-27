@@ -208,9 +208,10 @@ public yet.)
 
 ## Running
 
-Copy `manx`, `xmanx`, `manxmail`, `manxtrust` and `ufetch` to the
+Copy `manx`, `xmanx`, `manxmail`, `xmanxmail`, `manxtrust` and `ufetch` to the
 machine with `tools/install.sh`, and run `sh install.sh` there as root:
-`manx`, `manxmail`, `manxtrust` and `ufetch` go to `/usr/bin`, `xmanx` to `/usr/x11r6/bin`
+`manx`, `manxmail`, `manxtrust` and `ufetch` go to `/usr/bin`, `xmanx` and
+`xmanxmail` to `/usr/x11r6/bin`
 on Atari System V (`/usr/X/bin` on AMIX). From the build machine,
 `tools/tt/ttinstall` does all that for the TT. Then run `manx` (or
 `manx https://news.ycombinator.com/`). The first https page asks to set
@@ -380,6 +381,12 @@ passwords), as do Yahoo and Fastmail; Outlook and Microsoft 365 take only
 OAuth2 logins now, which `manxmail` can't do. A `~/.manx/signature` goes
 under each new message.
 
+With no `mail_imap` or `mail_user` set, the first run asks for the
+server, the login and a name for the From line, then the password. Once
+the server has let the account in, the answers are added to
+`~/.manx/config` (nothing is written before that), and the password is
+kept in `~/.manx/mailpass` if you say so.
+
 In the list, Enter reads a message, `c` changes folder and `g` gets new
 mail; in a message, Space and `b` page, Tab moves between links and Enter
 opens one, `n` and `p` go to the next and previous message, `s` saves an
@@ -388,10 +395,25 @@ message, `r` replies, `a` replies to all and `f` forwards. Before it goes
 a message is shown to be sent, edited again, or kept: what isn't sent
 stays in `~/.manx/draft` and is offered next time.
 
+`xmanxmail` is the same program in an X11 window, as `xmanx` is `manx`:
+the same screens in the window's fixed font, with buttons for the list,
+getting mail, writing, replying, forwarding and the folders, a scrollbar
+and the wheel. A click chooses a message and a click on the chosen one
+opens it; a click on a link opens it in `xmanx`. A message is written in
+`$EDITOR` in an `xterm` of its own, the mail window staying live
+meanwhile. Messages are shown in cells, not yet in the proportional fonts
+`xmanx` draws pages with.
+
+| key | |
+|---|---|
+| `mail_geometry` | the window, in characters, `84x30` (and `+X+Y`) |
+| `mail_xterm` | the terminal the editor runs in, `xterm` (it is given `-title` and `-e`) |
+| `mail_xedit` | an editor with a window of its own instead, `nedit` |
+
 #### The mail library
 
-`manxmail` is a terminal in front of a library, so that other front ends
-can be: X11, GEM's AES, MUI, Qt, GTK. The library is C, with one header
+`manxmail` and `xmanxmail` are a screen of cells in front of a library, so
+that other front ends can be: GEM's AES, MUI, Qt, GTK. The library is C, with one header
 to include, `mail/manxmail.h` (it brings `compose.h` and `mime.h`; all
 three need only `<stddef.h>`, and C++ can include them), and one archive
 to link, `build/TARGET/libmanxmail.a`, which has the network, TLS and

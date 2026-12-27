@@ -1,11 +1,15 @@
 /*
- * manxmail.c - mail on a terminal: the mail library (mail/manxmail.h)
- * with a terminfo screen in front of it, each message shown through
- * Manx's HTML engine. A program of its own, so the browser stays as
- * small as it is. What is here is only what a terminal needs: the
- * drawing, the keys, the editor run for a draft.
+ * manxmail.c - mail on a screen of cells: the mail library
+ * (mail/manxmail.h) with a terminfo screen in front of it (manxmail) or
+ * an X11 window (xmanxmail: the same program linked with
+ * frontend/x11, as xmanx is manx), each message shown through Manx's
+ * HTML engine. A program of its own, so the browser stays as small as it
+ * is. What is here is only what a screen needs: the drawing, the keys
+ * and the mouse, the editor run for a draft.
  *
  *   manxmail [FOLDER]
+ *
+ * With no account set, the first run asks for one and writes it.
  *
  * Settings, in ~/.manx/config (or MANX_MAIL_IMAP and so on in the
  * environment):
@@ -17,11 +21,17 @@
  * needs 2-Step Verification on.)
  *
  * Nothing a message links to is fetched: no pictures, no style sheets
- * (they tell the sender it was read). A link opens in manx.
+ * (they tell the sender it was read). A link opens in manx (xmanx).
+ *
+ * xmanxmail's own settings:
+ *   mail_geometry = 84x30	the window, in characters (and +X+Y)
+ *   mail_xterm = xterm		the terminal the editor runs in (-title, -e)
+ *   mail_xedit = nedit		or an editor with a window of its own
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -43,6 +53,16 @@ static int g_sel, g_top;		/* in the list: chosen, first shown */
 static char g_status[512];
 static int g_quit;
 static char g_manx[600];		/* manx, where manxmail was run from */
+static int g_win;			/* in a window of its own (xmanxmail) */
+static int g_scr;			/* the screen is open */
+static int g_pending = -1;		/* a key the message's view left the list */
+
+/* a window's buttons, and what each sends */
+static const char *const g_labels[] = {
+	"List", "Get Mail", "New", "Reply", "Reply All", "Forward", "Folders"
+};
+static const int g_keys[] = { 'u', 'g', 'm', 'r', 'a', 'f', 'c' };
+#define NLABELS	((int)(sizeof g_keys / sizeof g_keys[0]))
 
 /* the message open */
 static struct doc g_doc;
@@ -56,6 +76,24 @@ static long g_vtop, g_link = -1;
 static void say(const char *fmt, const char *arg)
 {
 	snprintf(g_status, sizeof g_status, fmt, arg ? arg : "");
+}
+
+/* the next key, the mouse's click, wheel and scrollbar among them; what
+ * else a window sends (the pointer moving, a drag) is nothing here */
+static int key(void)
+{
+	for (;;) {
+		int k = scr_getkey(-1);
+
+		switch (k) {
+		case K_HOVER: case K_DRAG: case K_DRAGEND: case K_MOUSE2:
+		case K_MENU: case K_PASTE: case K_FIELD:
+			continue;
+		case K_RELOAD:
+			return 'g';
+		}
+		return k;
+	}
 }
 
 /* --- text for the terminal --------------------------------------------- */
@@ -140,7 +178,7 @@ static int prompt(const char *label, char *buf, size_t n, int mask)
 		scr_put(r, lw, shown, (int)strlen(shown), 0);
 		scr_cursor(r, lw + (int)strlen(shown));
 		scr_flush(0);
-		k = scr_getkey(-1);
+		k = key();
 		if (k == '\r') {
 			scr_cursor(-1, -1);
 			return 1;
@@ -182,9 +220,28 @@ static int menu(const char *title, char **items, int n, int cur)
 		}
 		say("", NULL);
 		status("Enter choose  Esc back");
+		scr_scroll(top, rows, n);
+		scr_button_on(0, 1);	/* (List: back) */
 		scr_flush(0);
-		k = scr_getkey(-1);
+		k = key();
 		switch (k) {
+		case K_MOUSE:
+			/* (a click chooses) */
+			if (scr_mouse_row < 1 || top + scr_mouse_row - 1 >= n
+				|| scr_mouse_row > rows)
+				break;
+			return top + scr_mouse_row - 1;
+		case K_WHEELUP:
+			cur = cur > 3 ? cur - 3 : 0;
+			break;
+		case K_WHEELDN:
+			cur = cur + 3 < n ? cur + 3 : n - 1;
+			break;
+		case K_SCROLL:
+			cur = scr_scroll_target < 0 ? 0 : scr_scroll_target >= n ? n - 1
+				: (int)scr_scroll_target;
+			top = cur;
+			break;
 		case K_UP: case 'k':
 			if (cur > 0)
 				cur--;
@@ -201,7 +258,7 @@ static int menu(const char *title, char **items, int n, int cur)
 			break;
 		case '\r': case K_RIGHT:
 			return cur;
-		case 27: case 'q': case K_LEFT: case K_CLOSE:
+		case 27: case 'q': case K_LEFT: case K_CLOSE: case 'u':
 			return -1;
 		}
 	}
@@ -392,11 +449,14 @@ static int is_vim(const char *ed)
 
 /* $VISUAL or $EDITOR on path (vim if it is on $PATH, else vi), the
  * terminal handed over meanwhile. vim is told the file is mail, which it
- * can't tell from the name: lines wrap at 72, quotes are coloured. */
+ * can't tell from the name: lines wrap at 72, quotes are coloured.
+ * In a window: the editor in a terminal of its own (mail_xterm: xterm),
+ * or mail_xedit, one with a window; this one goes on being drawn while
+ * that one is written in. */
 static int edit_file(const char *path)
 {
-	const char *ed = getenv("VISUAL");
-	char line[600];
+	const char *ed = getenv("VISUAL"), *xed = g_win ? config_str("mail_xedit", NULL) : NULL;
+	char line[700], inner[700];
 	pid_t pid;
 	int st = 0;
 
@@ -405,13 +465,41 @@ static int edit_file(const char *path)
 	if (ed == NULL || *ed == '\0')
 		ed = on_path("vim") ? "vim" : "vi";
 	/* (through the shell: an editor with options, "emacs -nw") */
-	snprintf(line, sizeof line, "%s %s\"$1\"", ed, is_vim(ed) ? "'+setf mail' " : "");
+	snprintf(line, sizeof line, "%s %s\"$1\"", xed ? xed : ed,
+		!xed && is_vim(ed) ? "'+setf mail' " : "");
+	inner[0] = '\0';
+	if (g_win && !xed) {
+		/* (the editor's line reaches the terminal's shell as this
+		 * shell's $2: no quotes inside quotes) */
+		strcpy(inner, line);
+		snprintf(line, sizeof line, "%s -title 'Mail: a message' -e /bin/sh -c "
+			"\"$2\" sh \"$1\"", config_str("mail_xterm", "xterm"));
+	}
 	scr_suspend();
 	if ((pid = fork()) == 0) {
-		execl("/bin/sh", "sh", "-c", line, "sh", path, (char *)NULL);
+		execl("/bin/sh", "sh", "-c", line, "sh", path, inner, (char *)NULL);
 		_exit(127);
 	}
-	if (pid > 0)
+	if (pid > 0 && g_win) {
+		say("Write the message in the editor's window; save it and leave the editor to go on.",
+			NULL);
+		status("");
+		scr_flush(0);
+		for (;;) {
+			pid_t r = waitpid(pid, &st, WNOHANG);
+
+			if (r == pid || (r < 0 && errno != EINTR))
+				break;
+			/* (the window's own events meanwhile; closing it waits
+			 * for the editor all the same) */
+			if (scr_getkey(250) == K_CLOSE) {
+				while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+					;
+				break;
+			}
+		}
+		say("", NULL);
+	} else if (pid > 0)
 		while (waitpid(pid, &st, 0) < 0)
 			;
 	scr_resume();
@@ -453,9 +541,10 @@ static int confirm(const struct mail_draft *d, const char *err)
 		put_fit(scr_rows - 2, 0, err, scr_cols, CA_BOLD);
 	say("", NULL);
 	status("y send   e edit again   n not now (it is kept, for next time)");
+	scr_scroll(0, 0, 0);
 	scr_flush(0);
 	for (;;) {
-		int k = scr_getkey(-1);
+		int k = key();
 
 		if (k == 'y' || k == 'Y')
 			return 'y';
@@ -516,7 +605,9 @@ static void compose(int kind)
 		int c, bad;
 
 		if (edit_file(path) < 0) {
-			say("Couldn't run the editor ($EDITOR, else vim or vi).", NULL);
+			say(g_win ? "Couldn't run the editor in an xterm (mail_xterm, mail_xedit in "
+				"~/.manx/config)." : "Couldn't run the editor ($EDITOR, else vim or vi).",
+				NULL);
 			break;
 		}
 		xfree(text);
@@ -628,7 +719,45 @@ static void draw_message(const struct mail_msg *mg)
 			draw_page_line(1 + i, (unsigned long)(v - g_nhdr - 1));
 	}
 	status("Space more  u list  n/p next/prev  r reply  a all  f fwd  m new  Tab link  s save");
+	scr_scroll(g_vtop, rows, view_rows());
+	scr_button_on(0, 1);
 	scr_flush(0);
+}
+
+/* the link drawn at a row and column of the screen, or -1 */
+static long link_at(int row, int col)
+{
+	const struct page *p = &g_page;
+	long v = g_vtop + row - 1 - g_nhdr - 1;
+	const struct lline *l;
+	unsigned long off, end, s;
+	int c;
+
+	if (row < 1 || row > scr_rows - 2 || !g_have_page || v < 0 || v >= (long)p->nlines)
+		return -1;
+	l = &p->lines[v];
+	off = l->off;
+	end = l->off + l->len;
+	c = l->indent;
+	if (col < c)
+		return -1;
+	while (off < end) {
+		const char *u = p->text + off;
+		int w = 1;
+
+		if (scr_cs == TCS_UTF8 && (unsigned char)*u >= 0x80)
+			w = ucs_width(utf8_get(&u));
+		else
+			u++;
+		if (col < c + w)
+			break;
+		c += w;
+		off = (unsigned long)(u - p->text);
+	}
+	if (off >= end)
+		return -1;
+	s = layout_span_at(p, l->span, off);
+	return p->spans[s].link ? (long)p->spans[s].link - 1 : -1;
 }
 
 /* the next (dir 1) or previous link on screen, else scrolling to one */
@@ -655,7 +784,8 @@ static void next_link(int dir)
 	}
 }
 
-/* a link: in manx, the terminal handed over to it meanwhile */
+/* a link: in manx, the terminal handed over to it meanwhile (a window: in
+ * xmanx) */
 static void open_link(void)
 {
 	const char *href;
@@ -668,6 +798,12 @@ static void open_link(void)
 	if (href == NULL || (strncmp(href, "http://", 7) && strncmp(href, "https://", 8)
 		&& strncmp(href, "gopher://", 9))) {
 		say("Only web links open (this one: %s).", href ? href : "none");
+		return;
+	}
+	if (g_win) {
+		/* (a window of its own, not waited for) */
+		say(os_spawn(g_manx[0] ? g_manx : "xmanx", href) < 0 ? "Couldn't start xmanx." : "",
+			NULL);
 		return;
 	}
 	scr_suspend();
@@ -761,9 +897,28 @@ static void read_message(void)
 			continue;
 		}
 		draw_message(mail_at(g_s, g_sel));
-		k = scr_getkey(-1);
+		k = key();
 		say("", NULL);
 		switch (k) {
+		case K_MOUSE:
+			if ((g_link = link_at(scr_mouse_row, scr_mouse_col)) >= 0) {
+				draw_message(mail_at(g_s, g_sel));
+				open_link();
+			}
+			break;
+		case K_WHEELUP:
+			g_vtop -= 3;
+			break;
+		case K_WHEELDN:
+			g_vtop += 3;
+			break;
+		case K_SCROLL:
+			g_vtop = scr_scroll_target;
+			break;
+		case 'g': case 'c':
+			/* (the list's: back to it, and there) */
+			g_pending = k;
+			return;
 		case ' ': case K_PGDN:
 			g_vtop += rows - 2;
 			break;
@@ -866,7 +1021,28 @@ static void draw_list(void)
 	if (mail_count(g_s) == 0)
 		put_fit(2, 2, "(no messages)", scr_cols - 2, 0);
 	status("Enter read  m new  r reply  a all  f forward  c folders  g get mail  q quit");
+	scr_scroll(g_top, rows, mail_count(g_s));
+	scr_button_on(0, 0);
 	scr_flush(0);
+}
+
+/* the list shown from message top on (the wheel, the scrollbar): the one
+ * chosen stays among those shown */
+static void list_from(long top)
+{
+	int rows = scr_rows - 2, n = mail_count(g_s);
+
+	if (top > n - rows)
+		top = n - rows;
+	if (top < 0)
+		top = 0;
+	g_top = (int)top;
+	if (g_sel < g_top)
+		g_sel = g_top;
+	if (g_sel >= g_top + rows)
+		g_sel = g_top + rows - 1;
+	if (g_sel >= n)
+		g_sel = n ? n - 1 : 0;
 }
 
 static void choose_folder(void)
@@ -922,9 +1098,33 @@ static void list_loop(void)
 			reload();
 		scr_check_size();
 		draw_list();
-		k = scr_getkey(-1);
+		if ((k = g_pending) >= 0)
+			g_pending = -1;
+		else
+			k = key();
 		say("", NULL);
 		switch (k) {
+		case K_MOUSE:
+			/* a click chooses; on the one chosen, it opens it */
+			if (scr_mouse_row < 1 || scr_mouse_row > rows
+				|| g_top + scr_mouse_row - 1 >= mail_count(g_s))
+				break;
+			if (g_sel != g_top + scr_mouse_row - 1)
+				g_sel = g_top + scr_mouse_row - 1;
+			else
+				read_message();
+			break;
+		case K_WHEELUP:
+			list_from((long)g_top - 3);
+			break;
+		case K_WHEELDN:
+			if (g_top + rows + 3 > mail_count(g_s))
+				fetch_older();
+			list_from((long)g_top + 3);
+			break;
+		case K_SCROLL:
+			list_from(scr_scroll_target);
+			break;
 		case K_UP: case 'k':
 			if (g_sel > 0)
 				g_sel--;
@@ -991,6 +1191,8 @@ static int read_pass(void)
 	if (os_datapath(path, sizeof path, "mailpass") == NULL || stat(path, &st) < 0)
 		return 0;
 	if (st.st_mode & 077) {
+		if (g_scr)
+			scr_close();
 		fprintf(stderr, "manxmail: others can read %s: chmod 600 it\n", path);
 		return -1;
 	}
@@ -1006,7 +1208,154 @@ static int read_pass(void)
 
 static void note(const char *msg)
 {
-	fprintf(stderr, "manxmail: %s\n", msg);
+	if (g_scr)
+		busy(msg);
+	else
+		fprintf(stderr, "manxmail: %s\n", msg);
+}
+
+static int open_screen(void)
+{
+	if (doc_init(&g_doc, 0) < 0 || scr_open(config_str("charset", NULL)) < 0)
+		return -1;
+	g_scr = 1;
+	scr_title("Mail");
+	return 0;
+}
+
+/* --- the first run -------------------------------------------------------- */
+
+/* what was typed (in the screen's character set), as UTF-8 */
+static void typed_utf8(const char *s, char *out, size_t n)
+{
+	size_t o = 0;
+
+	if (scr_cs == TCS_UTF8) {
+		snprintf(out, n, "%s", s);
+		return;
+	}
+	for (; *s && o + 3 < n; s++)
+		if ((unsigned char)*s < 0x80)
+			out[o++] = *s;
+		else if (scr_cs == TCS_LATIN1)
+			o += (size_t)utf8_put(out + o, (unsigned char)*s);
+	out[o] = '\0';
+}
+
+/* an answer on the status line, without the blanks around it: 0 when
+ * the user left (Esc) */
+static int ask(const char *label, char *buf, size_t n)
+{
+	char t[300] = "", *s = t, *e;
+
+	if (!prompt(label, t, sizeof t, 0))
+		return 0;
+	while (*s == ' ')
+		s++;
+	for (e = s + strlen(s); e > s && e[-1] == ' '; e--)
+		;
+	*e = '\0';
+	typed_utf8(s, buf, n);
+	return 1;
+}
+
+/* what the first run was told: the account, and the lines for the
+ * settings file */
+static char g_new_host[200], g_new_user[200], g_new_from[420], g_new_conf[1000];
+
+/*
+ * No account in the settings: ask for one. It is written (setup_keep)
+ * once the server has let it in. 0, or -1: the user left.
+ */
+static int setup(void)
+{
+	static const char *const text[] = {
+		"No mail account is set up yet. Three questions; once the server has let",
+		"you in, the answers are kept in ~/.manx/config (mail_imap, mail_user,",
+		"mail_from), where they can be changed later. Esc leaves.",
+		"",
+		"The server is your provider's IMAP server, reached over TLS on port 993:",
+		"imap.gmail.com, imap.fastmail.com, ... (another port: host:port).",
+		"",
+		"The login is usually your whole mail address. The password is asked for",
+		"next; Gmail wants an app password, which needs 2-Step Verification."
+	};
+	char *host = g_new_host, *user = g_new_user, *add = g_new_conf, name[200], addr[200];
+	size_t k;
+	int i;
+
+	scr_erase();
+	bar(0, "Mail: setting up");
+	for (i = 0; i < (int)(sizeof text / sizeof text[0]) && 2 + i < scr_rows - 2; i++)
+		put_fit(2 + i, 2, text[i], scr_cols - 2, 0);
+	scr_scroll(0, 0, 0);
+	do
+		if (!ask("IMAP server: ", host, sizeof g_new_host))
+			return -1;
+	while (!host[0] || strchr(host, ' '));
+	do
+		if (!ask("Login: ", user, sizeof g_new_user))
+			return -1;
+	while (!user[0]);
+	snprintf(addr, sizeof addr, "%s", strchr(user, '@') ? user : "");
+	if (!addr[0] && !ask("Your mail address (what mail is sent from): ", addr, sizeof addr))
+		return -1;
+	if (!ask("Your name (for From:; may be left empty): ", name, sizeof name))
+		return -1;
+	snprintf(add, sizeof g_new_conf, "# mail: written by manxmail's first run\nmail_imap = %s\n"
+		"mail_user = %s\n", host, user);
+	k = strlen(add);
+	if (addr[0] && name[0] && !strpbrk(name, "<>\",@"))
+		snprintf(g_new_from, sizeof g_new_from, "%s <%s>", name, addr);
+	else if (addr[0] && strcmp(addr, user) != 0)
+		snprintf(g_new_from, sizeof g_new_from, "%s", addr);
+	if (g_new_from[0])
+		snprintf(add + k, sizeof g_new_conf - k, "mail_from = %s\n", g_new_from);
+	scr_erase();
+	return 0;
+}
+
+/* ... and the server let it in: the account added to ~/.manx/config */
+static void setup_keep(void)
+{
+	char path[600];
+	unsigned char *old;
+	size_t len = 0;
+	struct sbuf b;
+
+	memset(&b, 0, sizeof b);
+	if (os_datapath(path, sizeof path, "config") != NULL) {
+		if ((old = os_read_file(path, &len)) != NULL && len > 0) {
+			sb_put(&b, (const char *)old, len);
+			if (old[len - 1] != '\n')
+				sb_str(&b, "\n");
+		}
+		xfree(old);
+		sb_str(&b, g_new_conf);
+	}
+	if (b.s == NULL || os_write_file(path, b.s, strlen(b.s), 0600) < 0)
+		say("Couldn't write the settings (~/.manx/config): they will be asked for again.",
+			NULL);
+	else
+		say("The account is kept in ~/.manx/config.", NULL);
+	xfree(b.s);
+}
+
+/* the password just typed let the user in: kept in ~/.manx/mailpass if
+ * they say so */
+static void keep_pass(const char *pass)
+{
+	char path[600], yn[4] = "", line[sizeof g_acct.pass + 2];
+
+	if (os_datapath(path, sizeof path, "mailpass") == NULL)
+		return;
+	if (!prompt("Keep the password in ~/.manx/mailpass, not to be asked again (y/n)? ", yn,
+		sizeof yn, 0) || (yn[0] != 'y' && yn[0] != 'Y'))
+		return;
+	snprintf(line, sizeof line, "%s\n", pass);
+	if (os_write_file(path, line, strlen(line), 0600) < 0)
+		say("Couldn't write %.300s.", path);
+	memset(line, 0, sizeof line);
 }
 
 static void usage(void)
@@ -1026,12 +1375,15 @@ static void usage(void)
 int main(int argc, char **argv)
 {
 	char path[600], seed[600], dns[600];
+	static char typed[sizeof g_acct.pass];
 	const char *err = NULL, *box = argc > 1 ? argv[1] : NULL;
+	int first;
 
-	css_boxes = 0;			/* (a terminal: no boxes drawn) */
-	if (strrchr(argv[0], '/') && strlen(argv[0]) + 5 < sizeof g_manx) {
+	css_boxes = 0;			/* (cells: no boxes drawn) */
+	g_win = scr_buttons(g_labels, g_keys, NLABELS);
+	if (strrchr(argv[0], '/') && strlen(argv[0]) + 6 < sizeof g_manx) {
 		strcpy(g_manx, argv[0]);
-		strcpy(strrchr(g_manx, '/') + 1, "manx");
+		strcpy(strrchr(g_manx, '/') + 1, g_win ? "xmanx" : "manx");
 		if (access(g_manx, X_OK) < 0)
 			g_manx[0] = '\0';
 	}
@@ -1039,25 +1391,53 @@ int main(int argc, char **argv)
 		fprintf(stderr, "manxmail: %s\n", err);
 		return 2;
 	}
-	if (config_str("mail_imap", NULL) == NULL || config_str("mail_user", NULL) == NULL
-		|| (argc > 1 && argv[1][0] == '-')) {
+	if (argc > 1 && argv[1][0] == '-') {
 		usage();
 		return 2;
 	}
-	mail_account_set(&g_acct, config_str("mail_imap", NULL), config_str("mail_user", ""),
-		config_str("mail_from", NULL), config_str("mail_smtp", NULL),
-		config_str("mail_sent", ""), config_bool("mail_tls", 1));
+	if (g_win) {
+		scr_proportional = 0;	/* (cells, as on a terminal) */
+		scr_color = config_bool("color", 1);
+		scr_font = config_str("font", NULL);
+		scr_geometry = config_str("mail_geometry", "84x30");
+	}
+	/* no account yet: asked for on the screen. A window is there from
+	 * the start, for what is said while it all begins */
+	first = config_str("mail_imap", NULL) == NULL || config_str("mail_user", NULL) == NULL;
+	if ((first || g_win) && open_screen() < 0) {
+		if (first)
+			usage();
+		fprintf(stderr, "manxmail: needs %s\n", scr_needs);
+		return first ? 2 : 1;
+	}
+	if (first && setup() < 0) {
+		scr_close();
+		return 1;
+	}
+	if (first)
+		mail_account_set(&g_acct, g_new_host, g_new_user, g_new_from[0] ? g_new_from : NULL,
+			config_str("mail_smtp", NULL), config_str("mail_sent", ""),
+			config_bool("mail_tls", 1));
+	else
+		mail_account_set(&g_acct, config_str("mail_imap", NULL),
+			config_str("mail_user", ""), config_str("mail_from", NULL),
+			config_str("mail_smtp", NULL), config_str("mail_sent", ""),
+			config_bool("mail_tls", 1));
 	if (read_pass() < 0)
 		return 2;
 	mail_startup(os_datapath(seed, sizeof seed, "seed"), os_datapath(dns, sizeof dns, "dns"),
 		config_str("cafile", NULL), note);
-	if (doc_init(&g_doc, 0) < 0 || scr_open(config_str("charset", NULL)) < 0) {
+	if (!g_scr && open_screen() < 0) {
 		fprintf(stderr, "manxmail: needs %s\n", scr_needs);
 		return 1;
 	}
-	if (!g_acct.pass[0] && !prompt("Password: ", g_acct.pass, sizeof g_acct.pass, 1)) {
-		scr_close();
-		return 1;
+	if (!g_acct.pass[0]) {
+		if (!prompt("Password: ", g_acct.pass, sizeof g_acct.pass, 1)) {
+			scr_close();
+			return 1;
+		}
+		if (first)
+			strcpy(typed, g_acct.pass);
 	}
 	g_s = mail_new(&g_acct, on_progress, NULL);
 	memset(g_acct.pass, 0, sizeof g_acct.pass);
@@ -1069,17 +1449,28 @@ int main(int argc, char **argv)
 	if (mail_connect(g_s) < 0 || open_box(box) < 0) {
 		char t[400];
 
-		snprintf(t, sizeof t, "%s (a key to leave)", mail_error(g_s));
+		memset(typed, 0, sizeof typed);
+		snprintf(t, sizeof t, "%s (a key to leave%s)", mail_error(g_s),
+			first ? "; nothing was kept" : "");
 		say("%s", t);
 		status("");
 		scr_flush(0);
-		scr_getkey(-1);
+		while (key() < 0)
+			;
 		scr_close();
 		fprintf(stderr, "manxmail: %s\n", mail_error(g_s));
 		mail_free(g_s);
 		return 1;
 	}
 	say("", NULL);
+	if (first) {
+		setup_keep();
+		if (typed[0]) {
+			draw_list();
+			keep_pass(typed);
+			memset(typed, 0, sizeof typed);
+		}
+	}
 	list_loop();
 	scr_close();
 	mail_free(g_s);
