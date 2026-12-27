@@ -429,6 +429,52 @@ static void h_random(void *ctx, unsigned char *b, size_t n)
 	br_hmac_drbg_generate(&rng, b, n);
 }
 
+/* scripts as the engine keeps them: files of the page cache */
+static int code_part(void *ctx, const unsigned char *d, size_t n)
+{
+	struct got *g = ctx;
+
+	if (g->n + n > g->max || grow(&g->b, &g->cap, g->n + n) < 0)
+		return -1;
+	memcpy(g->b + g->n, d, n);
+	g->n += n;
+	return 0;
+}
+
+static unsigned char *h_code_get(void *ctx, const char *key, size_t *n)
+{
+	static struct cache_meta m;
+	struct got g;
+
+	if (!cache_lookup(key, &m))
+		return NULL;
+	memset(&g, 0, sizeof g);
+	g.max = 16UL * 1024 * 1024;
+	if (m.size <= 0 || (size_t)m.size > g.max || grow(&g.b, &g.cap, (size_t)m.size) < 0
+		|| cache_read(key, &m, code_part, &g) < 0 || g.n != (size_t)m.size) {
+		drop(&g);
+		return NULL;
+	}
+	*n = g.n;
+	return (unsigned char *)g.b;
+}
+
+static void h_code_put(void *ctx, const char *key, const char *url, const unsigned char *b,
+	size_t n)
+{
+	static struct cache_meta m;
+
+	/* (one that may not be kept isn't kept so either) */
+	if (strlen(key) >= sizeof m.url || !cache_lookup(url, &m))
+		return;
+	memset(&m, 0, sizeof m);
+	snprintf(m.url, sizeof m.url, "%s", key);
+	strcpy(m.type, "application/x-manx-code");
+	m.stored = (long)time(NULL);
+	m.size = (long)n;
+	cache_put(&m, b, n);
+}
+
 /* while a script runs: is there a key that stops it? */
 static int h_stop(void *ctx)
 {
@@ -461,6 +507,8 @@ void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 	h.cookies = h_cookies;
 	h.cookie = h_cookie;
 	h.random = h_random;
+	h.code_get = h_code_get;
+	h.code_put = h_code_put;
 	h.stop = h_stop;
 	h.run_ms = RUN_MS;
 	g_host.run_ms = RUN_MS;

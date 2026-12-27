@@ -104,6 +104,40 @@ static int h_request(void *c, int id, const char *m, const char *u, const char *
 }
 static void h_random(void *c, unsigned char *b, size_t n) { while (n--) *b++ = (unsigned char)rand(); }
 
+/* one script kept: the last put; a wrong byte in it now and then */
+static struct { char key[2200]; unsigned char *b; size_t n; int puts, gets; } kept[40];
+static int nkept, spoil;
+static unsigned char *code_get(void *c, const char *key, size_t *n)
+{
+	int i;
+
+	for (i = 0; i < nkept; i++)
+		if (strcmp(kept[i].key, key) == 0) {
+			unsigned char *b = xmalloc(kept[i].n);
+
+			memcpy(b, kept[i].b, *n = kept[i].n);
+			if (spoil)
+				b[*n / 2] ^= 4;
+			kept[i].gets++;
+			return b;
+		}
+	return NULL;
+}
+static void code_put(void *c, const char *key, const char *url, const unsigned char *b, size_t n)
+{
+	int i;
+
+	for (i = 0; i < nkept && strcmp(kept[i].key, key) != 0; i++)
+		;
+	if (i == 40)
+		return;
+	nkept += i == nkept;
+	snprintf(kept[i].key, sizeof kept[i].key, "%s", key);
+	kept[i].b = xrealloc(kept[i].b, n);
+	memcpy(kept[i].b, b, kept[i].n = n);
+	kept[i].puts++;
+}
+
 static void sync(void)
 {
 	int what = js_page_changed(pg);
@@ -143,7 +177,7 @@ static int modules(const char *name)
 static int one(const char *name)
 {
 	static const struct js_host h = { NULL, h_log, h_go, h_submit, h_title, h_ask, h_cookies, h_cookie,
-		h_field, h_set, NULL, NULL, NULL, NULL, h_request, h_random, NULL, 3000 };
+		h_field, h_set, NULL, NULL, NULL, NULL, h_request, h_random, code_get, code_put, NULL, 3000 };
 	static struct html_load l;
 	char exp[300], url[400];
 	size_t n, en = 0;
@@ -246,7 +280,20 @@ int main(int argc, char **argv)
 		else {
 			n++;
 			bad += one(argv[i]);
+			/* and with what was kept of its scripts; then that, damaged */
+			if (nkept && !verbose) {
+				bad += one(argv[i]);
+				spoil = 1;
+				bad += one(argv[i]);
+				spoil = 0;
+			}
 		}
+	while (nkept > 0) {
+		nkept--;
+		if (!verbose)
+			printf("%s: kept %d, used %d\n", strrchr(kept[nkept].key, '/') + 1, kept[nkept].puts, kept[nkept].gets);
+		xfree(kept[nkept].b);
+	}
 	xfree(got);
 	printf("dom: %d/%d passed%s\n", n - bad, n, mem_in_use() > 4096 ? ", and memory not freed" : "");
 	return bad != 0;

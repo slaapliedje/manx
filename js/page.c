@@ -1637,6 +1637,76 @@ static char *m_normalize(JSContext *c, const char *base, const char *name, void 
 	return js_strdup(c, url);
 }
 
+/* two sums of b, for telling texts apart (no defence: a key has the URL, too) */
+static void sums(const unsigned char *b, size_t n, unsigned *x, unsigned *y)
+{
+	unsigned p = 2166136261U, q = 5381;
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		p = (p ^ b[i]) * 16777619U;
+		q = (q << 5) + q + b[i];
+	}
+	*x = p;
+	*y = q ^ q >> 15;
+}
+
+#define CODE_LEAST	1500		/* shorter ones are read as fast as looked for */
+
+/* text (n bytes, NUL after them), from the URL name, read by the engine but not
+ * run: kept from last time, or now, and kept for the next */
+static JSValue compiled(struct js_page *p, const char *text, size_t n, const char *name, int type)
+{
+	JSContext *c = p->c;
+	static char key[URL_MAX + 100];
+	unsigned x, y, sum[2];
+	unsigned char *b;
+	size_t bn;
+	JSValue f;
+	int keep = n >= CODE_LEAST && p->h.code_get && p->h.code_put
+		&& (strncmp(name, "https:", 6) == 0 || strncmp(name, "http:", 5) == 0);
+
+	if (keep) {
+		sums((const unsigned char *)text, n, &x, &y);
+		snprintf(key, sizeof key, "manx-code:%s:%d:%d:%08x%08x:%lu:%s", JS_GetVersion(),
+			(int)sizeof(void *), type, x, y, (unsigned long)n, name);
+		if ((b = p->h.code_get(p->h.ctx, key, &bn)) != NULL) {
+			f = JS_UNDEFINED;
+			/* (its last 8 bytes are the sums of the others) */
+			if (bn > 8) {
+				sums(b, bn - 8, &x, &y);
+				memcpy(sum, b + bn - 8, 8);
+				if (sum[0] == x && sum[1] == y)
+					f = JS_ReadObject(c, b, bn - 8, JS_READ_OBJ_BYTECODE);
+			}
+			xfree(b);
+			if (JS_IsException(f))
+				JS_FreeValue(c, JS_GetException(c));
+			else if (!JS_IsUndefined(f))
+				return f;
+		}
+	}
+	f = JS_Eval(c, text, n, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
+	if (keep && !JS_IsException(f)) {
+		uint8_t *o = JS_WriteObject(c, &bn, f, JS_WRITE_OBJ_BYTECODE
+			| JS_WRITE_OBJ_STRIP_SOURCE);
+
+		if (o == NULL)
+			JS_FreeValue(c, JS_GetException(c));
+		else {
+			if ((b = xmalloc(bn + 8)) != NULL) {
+				memcpy(b, o, bn);
+				sums(b, bn, &sum[0], &sum[1]);
+				memcpy(b + bn, sum, 8);
+				p->h.code_put(p->h.ctx, key, name, b, bn + 8);
+				xfree(b);
+			}
+			js_free(c, o);
+		}
+	}
+	return f;
+}
+
 static JSModuleDef *m_load(JSContext *c, const char *name, void *o)
 {
 	struct js_page *p = o;
@@ -1650,7 +1720,7 @@ static JSModuleDef *m_load(JSContext *c, const char *name, void *o)
 		JS_ThrowTypeError(c, "the module %.300s can't be had", name);
 		return NULL;
 	}
-	f = JS_Eval(c, m->text, m->n, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	f = compiled(p, m->text, m->n, name, JS_EVAL_TYPE_MODULE);
 	if (JS_IsException(f))
 		return NULL;
 	def = JS_VALUE_GET_PTR(f);
@@ -2065,7 +2135,10 @@ void js_page_run(struct js_page *p, nodeid script, const char *text, size_t n)
 	v[0] = JS_NewInt32(p->c, script);
 	JS_FreeValue(p->c, call(p, "current", 1, v));
 	if (text) {
-		r = JS_Eval(p->c, text, n, name, JS_EVAL_TYPE_GLOBAL);
+		/* (its own name for a file: an inline one's isn't its alone) */
+		r = compiled(p, text, n, name, JS_EVAL_TYPE_GLOBAL);
+		if (!JS_IsException(r))
+			r = JS_EvalFunction(p->c, r);
 		if (JS_IsException(r))
 			complain(p);
 		JS_FreeValue(p->c, r);

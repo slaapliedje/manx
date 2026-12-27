@@ -91,6 +91,13 @@ static char g_js_go[URL_MAX];		/* another page */
 static int g_js_replace;		/* ... in this one's place */
 static nodeid g_js_submit;		/* a form sent */
 static int g_js_turn;			/* whose it is: a picture's, a module's */
+#ifdef MANX_BIG
+#define CACHE_KB	65536		/* (one page's scripts and styles: 6 MB) */
+#define CACHE_KB_TEXT	"65536"
+#else
+#define CACHE_KB	2048
+#define CACHE_KB_TEXT	"2048"
+#endif
 static int g_js_class;			/* new class names: sheets to read again */
 static unsigned long g_js_class_at;	/* since when, or when last */
 static int g_js_hops;			/* pages gone on to so since a key */
@@ -1503,7 +1510,7 @@ static const char help_html[] =
 	"javascript = on        run pages' scripts (new: many pages, not all)\n"
 	"javascript_max_kb = N  no script larger than N KB (1024)\n"
 	"javascript_log = FILE  what they say and what goes wrong in them\n"
-	"cache_kb = 2048        the disk cache's size (0: none)\n"
+	"cache_kb = " CACHE_KB_TEXT "       the disk cache's size (0: none)\n"
 	"cafile = FILE          the PEM bundle of trusted roots\n"
 	"early_requests = off   send nothing before the certificate is "
 	"checked\n"
@@ -4702,7 +4709,7 @@ static int h_stop(void *ctx)
 static void js_begin(void)
 {
 	static const struct js_host h = { NULL, h_log, h_go, h_submit, NULL, h_ask, NULL, NULL,
-		h_field, h_set_field, h_window, h_box, h_scroll, h_focus, NULL, NULL, h_stop, 0 };
+		h_field, h_set_field, h_window, h_box, h_scroll, h_focus, NULL, NULL, NULL, NULL, h_stop, 0 };
 
 	g_js_asks = 0;
 	if (g_doc.scripts)
@@ -4997,9 +5004,9 @@ int main(int argc, char **argv)
 		cookie_init(os_datapath(path, sizeof path, "cookies"));
 	/* a site's own User-Agent, cookies (a browser's pass through a wall) */
 	sites_load(os_datapath(path, sizeof path, "sites"));
-	if (config_long("cache_kb", 2048) > 0)
+	if (config_long("cache_kb", CACHE_KB) > 0)
 		cache_init(os_datapath(path, sizeof path, "cache"),
-			config_long("cache_kb", 2048) * 1024L);
+			config_long("cache_kb", CACHE_KB) * 1024L);
 	entropy_init(os_datapath(path, sizeof path, "seed"));
 	dns_cache_init(os_datapath(path, sizeof path, "dns"));
 	/* the trusted roots: the cafile setting, else a bundle where the

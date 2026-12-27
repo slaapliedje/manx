@@ -40,6 +40,12 @@ struct js_host {
 	int (*request)(void *ctx, int id, const char *method, const char *url,
 		const char *headers, const char *body, size_t len);
 	void (*random)(void *ctx, unsigned char *b, size_t n);
+	/* A script read before, as the engine keeps it: got (xmalloc'd, its length to
+	 * *n, or NULL) and put by a key of its URL (url) and its text. What is got is
+	 * believed: it must come from nowhere but put. */
+	unsigned char *(*code_get)(void *ctx, const char *key, size_t *n);
+	void (*code_put)(void *ctx, const char *key, const char *url, const unsigned char *b,
+		size_t n);
 	/* asked now and then while a script runs: nonzero to stop it */
 	int (*stop)(void *ctx);
 	unsigned long run_ms;		/* no script runs longer than this at once

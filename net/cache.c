@@ -177,43 +177,63 @@ void cache_abort(void)
 	}
 }
 
-/* The files looked through and, over the limit, the oldest removed. (Each is
- * asked its size and age: with some hundreds, slower than writing one.) */
+struct old {
+	char name[9];
+	long time, size;
+};
+
+static int older(const void *a, const void *b)
+{
+	long x = ((const struct old *)a)->time, y = ((const struct old *)b)->time;
+
+	return x < y ? -1 : x > y;
+}
+
+/* The files looked through and, over the limit, the oldest removed, down to 7/8 of
+ * it: there is room for a while then. (Each is asked its size and age: with some
+ * hundreds, slower than writing one.) */
 static void count_and_trim(void)
 {
 	DIR *d = opendir(s_dir);
 	struct dirent *e;
+	struct old *l = NULL;
+	size_t n = 0, cap = 0, i;
 	long total = 0;
-	char path[600], oldest[600];
-	long otime;
-	int rounds;
+	char path[600];
 
 	if (d == NULL)
 		return;
-	for (rounds = 0; rounds < 1000; rounds++) {
+	while ((e = readdir(d)) != NULL) {
 		struct stat st;
 
-		total = 0;
-		otime = 0;
-		oldest[0] = '\0';
-		rewinddir(d);
-		while ((e = readdir(d)) != NULL) {
-			if (e->d_name[0] == '.' || strlen(e->d_name) != 8)
-				continue;
-			snprintf(path, sizeof path, "%s/%s", s_dir, e->d_name);
-			if (stat(path, &st) < 0)
-				continue;
-			total += (long)st.st_size;
-			if (!oldest[0] || (long)st.st_mtime < otime) {
-				otime = (long)st.st_mtime;
-				strcpy(oldest, path);
-			}
+		if (e->d_name[0] == '.' || strlen(e->d_name) != 8)
+			continue;
+		snprintf(path, sizeof path, "%s/%s", s_dir, e->d_name);
+		if (stat(path, &st) < 0)
+			continue;
+		total += (long)st.st_size;
+		if (n == cap) {
+			struct old *q = xrealloc(l, (cap ? cap * 2 : 128) * sizeof *l);
+
+			if (q == NULL)
+				continue;	/* (it only isn't removed) */
+			l = q;
+			cap = cap ? cap * 2 : 128;
 		}
-		if (total <= s_max || !oldest[0])
-			break;
-		remove(oldest);
+		strcpy(l[n].name, e->d_name);
+		l[n].time = (long)st.st_mtime;
+		l[n++].size = (long)st.st_size;
 	}
 	closedir(d);
+	if (total > s_max && n > 0) {
+		qsort(l, n, sizeof *l, older);
+		for (i = 0; i < n && total > s_max / 8 * 7; i++) {
+			snprintf(path, sizeof path, "%s/%s", s_dir, l[i].name);
+			if (remove(path) == 0)
+				total -= l[i].size;
+		}
+	}
+	xfree(l);
 	s_total = total;
 	s_puts = 0;
 }
