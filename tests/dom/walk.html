@@ -1,0 +1,12 @@
+<title>Walking</title><div id=r><a>1</a><b>2<i>3</i><u class=no>4<s>5</s></u></b><p>6</p></div>
+<script>
+const L = (...a) => console.log(...a), nm = n => n ? n.nodeName.toLowerCase() : null;
+const w = document.createTreeWalker(r, NodeFilter.SHOW_ELEMENT), all = f => { const o = []; let n; while ((n = f())) o.push(nm(n)); return o.join(); };
+L(all(() => w.nextNode()), nm(w.currentNode)); L(all(() => w.previousNode()), nm(w.currentNode));
+w.currentNode = r; L(nm(w.firstChild()), nm(w.nextSibling()), nm(w.firstChild()), nm(w.previousSibling()), nm(w.nextSibling()), nm(w.parentNode()), nm(w.nextSibling()), nm(w.nextSibling()), nm(w.parentNode()), nm(w.parentNode()), nm(w.lastChild()));
+const skip = f => document.createTreeWalker(r, 1, { acceptNode: n => n.className === 'no' || n.localName === 'b' && f === 3 ? f : 1 });
+const a3 = skip(3), a2 = skip(2); L(all(() => a3.nextNode()), '|', all(() => a3.previousNode()), '|', all(() => a2.nextNode()));
+a3.currentNode = r; L(nm(a3.lastChild()), nm(a3.previousSibling()), nm(a3.previousSibling()), nm(a3.previousSibling()));
+const t = document.createTreeWalker(r, NodeFilter.SHOW_TEXT); let x = ''; while (t.nextNode()) x += t.currentNode.data; L(x);
+const it = document.createNodeIterator(r, 1); L(all(() => it.nextNode()), '|', all(() => it.previousNode())); L(it instanceof NodeIterator, w instanceof TreeWalker);
+</script>

@@ -926,6 +926,103 @@ function absolute(s) { try { return new URL(s, document.baseURI).href; } catch (
 // --- the document -----------------------------------------------------------------------------------------
 class DocumentFragment extends Node { constructor() { super(); hide(this, '_id', M.make()); nodes.set(this._id, this); } getElementById(i) { return node(M.find(this._id, 'i', str(i))[0]); } }
 mix(DocumentFragment, Parent);
+// walking the tree, by the DOM standard's own words: 1 taken, 2 not with all in it, 3 not itself
+function sift(w, n) {
+	if (!(w.whatToShow >>> 0 & 1 << n.nodeType - 1)) return 3;
+	return !w.filter ? 1 : +(typeof w.filter === 'function' ? w.filter(n) : w.filter.acceptNode(n));
+}
+class TreeWalker {
+	constructor(root, what, filter) { this.root = this.currentNode = root; this.whatToShow = what ?? -1; this.filter = filter ?? null; }
+	parentNode() {
+		for (let n = this.currentNode; n && n !== this.root; ) { n = n.parentNode; if (n && sift(this, n) === 1) return this.currentNode = n; }
+		return null;
+	}
+	_child(first, next) {
+		let n = this.currentNode[first];
+		while (n) {
+			const r = sift(this, n);
+			if (r === 1) return this.currentNode = n;
+			if (r === 3 && n[first]) { n = n[first]; continue; }
+			while (n) {
+				if (n[next]) { n = n[next]; break; }
+				const p = n.parentNode;
+				if (!p || p === this.root || p === this.currentNode) return null;
+				n = p;
+			}
+		}
+		return null;
+	}
+	firstChild() { return this._child('firstChild', 'nextSibling'); }
+	lastChild() { return this._child('lastChild', 'previousSibling'); }
+	_sibling(first, next) {
+		let n = this.currentNode;
+		if (n === this.root) return null;
+		for (;;) {
+			let s = n[next];
+			while (s) {
+				n = s;
+				const r = sift(this, n);
+				if (r === 1) return this.currentNode = n;
+				s = n[first];
+				if (r === 2 || !s) s = n[next];
+			}
+			n = n.parentNode;
+			if (!n || n === this.root || sift(this, n) === 1) return null;
+		}
+	}
+	nextSibling() { return this._sibling('firstChild', 'nextSibling'); }
+	previousSibling() { return this._sibling('lastChild', 'previousSibling'); }
+	previousNode() {
+		let n = this.currentNode;
+		while (n !== this.root) {
+			let s = n.previousSibling;
+			while (s) {
+				n = s;
+				let r = sift(this, n);
+				while (r !== 2 && n.lastChild) { n = n.lastChild; r = sift(this, n); }
+				if (r === 1) return this.currentNode = n;
+				s = n.previousSibling;
+			}
+			if (n === this.root || !n.parentNode) return null;
+			n = n.parentNode;
+			if (sift(this, n) === 1) return this.currentNode = n;
+		}
+		return null;
+	}
+	nextNode() {
+		let n = this.currentNode, r = 1;
+		for (;;) {
+			while (r !== 2 && n.firstChild) { n = n.firstChild; r = sift(this, n); if (r === 1) return this.currentNode = n; }
+			let t = n, s = null;
+			while (t) { if (t === this.root) return null; if ((s = t.nextSibling)) break; t = t.parentNode; }
+			if (!s) return null;
+			n = s; r = sift(this, n);
+			if (r === 1) return this.currentNode = n;
+		}
+	}
+}
+class NodeIterator {
+	constructor(root, what, filter) { this.root = this.referenceNode = root; this.pointerBeforeReferenceNode = true; this.whatToShow = what ?? -1; this.filter = filter ?? null; }
+	_go(next) {
+		let n = this.referenceNode, before = this.pointerBeforeReferenceNode;
+		for (;;) {
+			if (next ? before : !before) before = !next;
+			else if (next) {
+				let t = n, s = n.firstChild;
+				while (!s && t && t !== this.root) { s = t.nextSibling; t = t.parentNode; }
+				if (!s) return null;
+				n = s;
+			} else {
+				if (n === this.root) return null;
+				let s = n.previousSibling;
+				if (s) { while (s.lastChild) s = s.lastChild; n = s; } else n = n.parentNode;
+				if (!n) return null;
+			}
+			if (sift(this, n) === 1) { this.referenceNode = n; this.pointerBeforeReferenceNode = before; return n; }
+		}
+	}
+	nextNode() { return this._go(true); } previousNode() { return this._go(false); } detach() {}
+}
 class Document extends Node {
 	get documentElement() { return this.firstElementChild; }
 	get head() { return this.documentElement?.children.find(e => e.localName === 'head') ?? null; }
@@ -957,12 +1054,8 @@ class Document extends Node {
 	createAttribute(n) { return { name: low(n), value: '' }; }
 	createEvent() { return new CustomEvent(''); }
 	createRange() { return { selectNodeContents() {}, setStart() {}, setEnd() {}, collapse() {}, getBoundingClientRect: () => new DOMRect(), getClientRects: () => [], createContextualFragment: h => fragment(h), commonAncestorContainer: document.body }; }
-	createTreeWalker(root, what = -1, filter) {
-		const f = typeof filter === 'function' ? filter : filter?.acceptNode?.bind(filter), all = [];
-		(function go(n) { for (const c of n.childNodes) { const ok = (what & 1 << c.nodeType - 1) && (!f || f(c) === 1); if (ok) all.push(c); if (!f || !(what & 1 << c.nodeType - 1) || f(c) !== 2) go(c); } })(root);
-		let i = -1; return { root, currentNode: root, nextNode() { return i + 1 < all.length ? this.currentNode = all[++i] : null; }, previousNode() { return i > 0 ? this.currentNode = all[--i] : null; } };
-	}
-	createNodeIterator(r, w, f) { return this.createTreeWalker(r, w, f); }
+	createTreeWalker(root, what = -1, filter = null) { return new TreeWalker(root, what, filter); }
+	createNodeIterator(root, what = -1, filter = null) { return new NodeIterator(root, what, filter); }
 	importNode(n, deep) { return n.cloneNode(deep); } adoptNode(n) { n.remove?.(); return n; }
 	elementFromPoint() { return this.body; } getSelection() { return G.getSelection(); } execCommand() { return false; } queryCommandSupported() { return false; }
 	// (all scripts run when the page is read: what they write goes in after them)
@@ -1294,7 +1387,7 @@ def(String.prototype, 'localeCompare', { value: function (b, l, o) { return new 
 const globals = { window: G, self: G, frames: G, top: G, parent: G, document, location, history, navigator, console, performance, crypto, customElements, fetch,
 	localStorage: storage(), sessionStorage: storage(), Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, EventTarget, Node, NodeList, HTMLCollection: NodeList, Text, Comment, CharacterData, Element, HTMLElement, SVGElement, Document, HTMLDocument: Document, DocumentFragment, ShadowRoot: class ShadowRoot extends DocumentFragment {}, DOMTokenList, CSSStyleDeclaration, DOMException, DOMRect, Attr, Storage,
 	HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLSelectElement, HTMLOptionElement, HTMLFormElement, HTMLLabelElement, HTMLAnchorElement, HTMLImageElement, HTMLScriptElement, HTMLLinkElement, HTMLStyleElement, HTMLTemplateElement, HTMLDialogElement, HTMLMediaElement, HTMLCanvasElement, HTMLIFrameElement, HTMLTableElement, HTMLTableRowElement, HTMLDetailsElement, HTMLMetaElement, ...Others,
-	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
+	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, TreeWalker, NodeIterator, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
 	setTimeout, setInterval: (f, ms, ...a) => plan(f, ms, true, a), clearTimeout: clear, clearInterval: clear, requestAnimationFrame: f => plan(() => f(M.now()), 50, false, []), cancelAnimationFrame: clear, requestIdleCallback: f => plan(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, false, []), cancelIdleCallback: clear, setImmediate: (f, ...a) => plan(f, 0, false, a),
 	reportError: e => report(e), structuredClone: v => copyOf(v), matchMedia: media, getComputedStyle: computed, getSelection: () => ({ rangeCount: 0, isCollapsed: true, removeAllRanges: quiet, addRange: quiet, toString: () => '', getRangeAt: () => document.createRange(), type: 'None', anchorNode: null }),
 	alert: s => { M.ask('a', str(s ?? '')); }, confirm: s => M.ask('c', str(s ?? '')), prompt: (s, d) => M.ask('p', str(s ?? ''), str(d ?? '')), open: u => { if (u) M.go(absolute(u), false); return null; }, close: quiet, print: quiet, stop: quiet, focus: quiet, blur: quiet, postMessage: d => { const e = new Event('message'); e.data = d; e.origin = here.origin; e.source = G; setTimeout(() => fire(G, e), 0); },

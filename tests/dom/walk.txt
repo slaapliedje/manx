@@ -1,0 +1,8 @@
+a,b,i,u,s,p p
+s,u,i,b,a,div div
+a b i null u b p null div null p
+a,i,s,p | s,i,a,div | a,b,i,p
+p s i a
+123456
+div,a,b,i,u,s,p | p,s,u,i,b,a,div
+true true
