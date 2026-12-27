@@ -628,7 +628,9 @@ static void link_status(long k, char *buf, size_t n)
 	else if (l->kind == LK_FIELD)
 		describe_field(l->node, buf, n);
 	else if (l->kind == LK_CLICK)
-		snprintf(buf, n, "(a script's)");
+		snprintf(buf, n, "%s", !doc_fold_of(&g_doc, l->node) ? "(a script's)"
+			: doc_open(&g_doc, doc_fold_of(&g_doc, l->node))
+			? "Enter closes this" : "Enter opens this");
 	xfree(u);
 }
 
@@ -2940,7 +2942,15 @@ static void follow(void)
 	}
 	k = &g_page.links[g_sel];
 	if (k->kind == LK_CLICK) {
-		js_event(k->node, "click", NULL);
+		nodeid at = k->node, f;
+
+		if (js_event(at, "click", NULL) || (f = doc_fold_of(&g_doc, at)) == 0)
+			return;
+		doc_set(&g_doc, f, "open", doc_open(&g_doc, f) ? NULL : "");
+		if (g_doc.sheet)
+			css_touch(g_doc.sheet);
+		relayout_keep();
+		js_event(f, "toggle", NULL);
 		return;
 	}
 	if (k->kind != LK_HREF) {

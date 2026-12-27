@@ -146,6 +146,13 @@ const char *doc_get(const struct doc *d, nodeid id, const char *name);
 /* its hidden=""; a <dialog> has it until it is open */
 const char *doc_hidden(const struct doc *d, nodeid id);
 int doc_set(struct doc *d, nodeid id, const char *name, const char *value);
+/* Is id folded away: in a <details> that isn't open, and not its <summary>? */
+int doc_folded(const struct doc *d, nodeid id);
+/* The <details> whose <summary> id is, or is in (0: none; a link or a button in
+ * it is itself) */
+nodeid doc_fold_of(const struct doc *d, nodeid id);
+/* is <details> id open? */
+int doc_open(const struct doc *d, nodeid id);
 /* the names of all it has, each NUL-ended, and an empty one, into out */
 void doc_names(const struct doc *d, nodeid id, char *out, size_t n);
 /* An element's name: its tag's, or what an unknown one was called. */

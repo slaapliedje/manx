@@ -2069,23 +2069,33 @@ static int positioned(struct lay *L, nodeid id, const struct css_box *b,
 
 static int el_box(struct lay *L, nodeid id, const struct eattr *ea, struct css_box *b);
 
+/* el_box, for what a flex or grid item's box is even on its own page */
+static int own_box(struct lay *L, nodeid id, const struct eattr *ea, struct css_box *b)
+{
+	nodeid was = L->nobox;
+	int r;
+
+	L->nobox = 0;
+	r = el_box(L, id, ea, b);
+	L->nobox = was;
+	return r;
+}
+
 /* the height of element id's content if its styles say it (-1: they don't): what
  * a height in % in it is of */
 static long said_height(struct lay *L, nodeid id)
 {
 	struct css_box b;
 	struct eattr ea;
-	nodeid was = L->nobox;
 	long h = -1;
 	int i, m[4], bw[4], pd[4];
 
 	if (id == 0 || L->d->nodes[id].type != NODE_ELEM || L->d->nodes[id].tag == TAG_BODY
 		|| L->d->nodes[id].tag == TAG_HTML || L->pct_deep > 8)
 		return -1;
-	L->nobox = 0;
 	L->pct_deep++;
 	scan_attrs(L->d, id, &ea);
-	if (el_box(L, id, &ea, &b) && (b.set & CSS_B_H) && b.h.u != CSS_U_AUTO
+	if (own_box(L, id, &ea, &b) && (b.set & CSS_B_H) && b.h.u != CSS_U_AUTO
 		&& b.h.u != CSS_U_PCT) {
 		h = box_units(L, b.h, 0);
 		if (b.border_box) {
@@ -2097,7 +2107,6 @@ static long said_height(struct lay *L, nodeid id)
 			h = 0;
 	}
 	L->pct_deep--;
-	L->nobox = was;
 	return h;
 }
 
@@ -2935,7 +2944,7 @@ static int button_bare(struct lay *L, nodeid id, const struct css_box *b)
 	if (L->nobox == id) {
 		/* (an item in a row or a grid: drawn there) */
 		scan_attrs(L->d, id, &ea);
-		if (el_box(L, id, &ea, &own))
+		if (own_box(L, id, &ea, &own))
 			b = &own;
 	}
 	if (!b->set || !shows_more(L->d, id, 0, &left))
@@ -2969,6 +2978,33 @@ static int tiny_unseen(const struct lay *L, nodeid id)
 			|| d->nodes[k].tag == TAG_SUMMARY))
 			return k == id || shows_more(d, k, id, &left);
 	return 1;
+}
+
+/* what is in element id from here on is a link, if it makes one: an <a href>, a
+ * <details>'s summary, what a script listens for clicks on */
+static void el_link(struct lay *L, nodeid id, const char *href)
+{
+	const struct node *n = &L->d->nodes[id];
+	int kind = LK_CLICK;
+	struct llink *k;
+
+	if (n->tag == TAG_A && href)
+		kind = LK_HREF;
+	else if (L->link || n->tag == TAG_BUTTON || n->tag == TAG_FORM
+		|| (!(n->flags & NF_CLICK)
+		&& !(n->tag == TAG_SUMMARY && doc_fold_of(L->d, id))))
+		return;
+	if (GROW(L, links, links_cap, L->p->nlinks + 1, 64) != 0)
+		return;
+	k = &L->p->links[L->p->nlinks++];
+	k->node = id;
+	k->kind = (unsigned char)kind;
+	k->pad = 0;
+	k->line = here_line(L);
+	k->col = (unsigned short)L->col;
+	L->link = (unsigned short)L->p->nlinks;
+	if (kind == LK_HREF)
+		L->link_mark = L->p->text_len;
 }
 
 static int enter(struct lay *L, nodeid id, int depth)
@@ -3320,9 +3356,7 @@ static int enter(struct lay *L, nodeid id, int depth)
 		struct css_box own = bx;
 
 		if (L->nobox == id) {		/* (its item has it) */
-			L->nobox = 0;
-			el_box(L, id, &ea, &own);
-			L->nobox = id;
+			own_box(L, id, &ea, &own);
 		}
 		if (own.set & CSS_B_P(3))
 			s.indent = 0;
@@ -3351,31 +3385,13 @@ static int enter(struct lay *L, nodeid id, int depth)
 	}
 	if (s.display != D_INLINE)
 		set_strut(L);
-	if (tag == TAG_A && ea.href
-		&& GROW(L, links, links_cap, L->p->nlinks + 1, 64) == 0) {
-		struct llink *k = &L->p->links[L->p->nlinks++];
-
-		k->node = id;
-		k->kind = LK_HREF;
-		k->pad = 0;
-		k->line = here_line(L);
-		k->col = (unsigned short)L->col;
-		L->link = (unsigned short)L->p->nlinks;
-		L->link_mark = L->p->text_len;
-	}
-	else if ((n->flags & NF_CLICK) && !L->link && tag != TAG_BUTTON && tag != TAG_FORM
-		&& GROW(L, links, links_cap, L->p->nlinks + 1, 64) == 0) {
-		struct llink *k = &L->p->links[L->p->nlinks++];
-
-		k->node = id;
-		k->kind = LK_CLICK;
-		k->pad = 0;
-		k->line = here_line(L);
-		k->col = (unsigned short)L->col;
-		L->link = (unsigned short)L->p->nlinks;
-	}
+	el_link(L, id, ea.href);
 	if (tag == TAG_Q)
 		put_text(L, "\"");
+	/* (its mark: a list item's, so styles may take it away) */
+	if (tag == TAG_SUMMARY && !(cssf & CSS_NO_MARKER) && (!(bx.set & CSS_B_DISP)
+		|| bx.disp == CSS_DI_LIST_ITEM) && doc_fold_of(d, id))
+		put_text(L, doc_open(d, n->parent) ? "- " : "+ ");
 	if (tag == TAG_BUTTON) {
 		if (!L->link)
 			field_begin(L, id);
@@ -3510,7 +3526,9 @@ static void walk(struct lay *L, nodeid root, int depth)
 		const struct node *n = &d->nodes[id];
 		int descend = 0;
 
-		if (n->type == NODE_TEXT)
+		if (d->nodes[n->parent].tag == TAG_DETAILS && doc_folded(d, id))
+			;
+		else if (n->type == NODE_TEXT)
 			put_text(L, doc_text(d, id));
 		else if (n->type == NODE_ELEM && L->m && css_boxes
 			&& (last = float_run(L, id)) != 0)
@@ -4130,6 +4148,14 @@ static int lay_cell(struct lay *L, struct lay *S, struct gcell *gc, int width,
 			&& (cb.disp == CSS_DI_FLEX || cb.disp == CSS_DI_INLINE_FLEX
 			|| cb.disp == CSS_DI_GRID || cb.disp == CSS_DI_INLINE_GRID))
 			S->fg_pending = gc->node;
+	}
+	if (pad && L->d->nodes[gc->node].type == NODE_ELEM) {
+		/* (a layer that is itself a link) */
+		if (L->d->nodes[gc->node].tag == TAG_BUTTON && !S->link)
+			field_begin(S, gc->node);
+		else
+			el_link(S, gc->node, doc_attr(L->d, gc->node, ATTR_HREF));
+		set_span(S);
 	}
 	walk(S, gc->node, 0);
 	end_line(S);
@@ -8178,6 +8204,8 @@ static void layer_colors(struct page *pg, const unsigned long *pal, struct page 
 		layer_colors(&pg->layers[i].pg, pal, p);
 }
 
+#define LAYER_NARROW	80		/* units: narrower, it is looked at closely */
+
 /*
  * Element pe->node on a page of its own, a layer of L's page: absolute
  * (or fixed) in containing block cb, or (rel) relative, moved by its
@@ -8229,6 +8257,26 @@ static void lay_layer(struct lay *L, struct pend *pe, const struct cbox *cb,
 	S = xmalloc(sizeof *S);
 	memset(&gc, 0, sizeof gc);
 	gc.node = pe->node;
+	if (S && shrink && cw < LAYER_NARROW) {
+		/* hardly any room: as wide as its longest word or picture
+		 * even so */
+		int w, word, min = 0;
+
+		gc.measure = 1;
+		if (lay_cell(L, S, &gc, LAYER_NARROW * 4, 0, 0, pd) == 0) {
+			for (ln = 0; ln < gc.pg.nlines; ln++) {
+				line_widths(L, &gc.pg, ln, &w, &word);
+				if (word > min)
+					min = word;
+			}
+			if (gc.pg.min_w > min)
+				min = gc.pg.min_w;
+			if (cw < min)
+				cw = clamp_w(L, &b, cb->w, min);
+		}
+		if (cw < 1)
+			cw = 1;
+	}
 	gc.measure = shrink;
 	/* (measuring: lines aren't centred or put right, see lay_cell) */
 	if (S == NULL || lay_cell(L, S, &gc, cw, 0, !shrink, pd) < 0) {

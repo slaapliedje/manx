@@ -1280,8 +1280,9 @@ function act(e) {
 	if (box) e.checked = e.type === 'radio' ? true : !was;
 	if (fire(e, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true }))) { if (box) e.checked = was; return true; }
 	if (box) { fire(e, new Event('input', { bubbles: true })); fire(e, new Event('change', { bubbles: true })); return true; }
-	const a = e.closest('a[href]');
-	if (a) { if (a.getAttribute('href').startsWith('javascript:')) try { (0, eval)(decodeURIComponent(a.getAttribute('href').slice(11))); } catch (x) { report(x); } else location.href = a.href; }
+	const a = e.closest('a[href]'), sm = !a && e.closest('summary');
+	if (sm && sm.parentNode && sm.parentNode.localName === 'details' && !e.closest('button')) { const d = sm.parentNode; d.toggleAttribute('open'); setTimeout(() => fire(d, new Event('toggle'))); }
+	else if (a) { if (a.getAttribute('href').startsWith('javascript:')) try { (0, eval)(decodeURIComponent(a.getAttribute('href').slice(11))); } catch (x) { report(x); } else location.href = a.href; }
 	else if ((e.localName === 'button' || e.localName === 'input') && e.type === 'submit' && e.form) e.form.requestSubmit();
 	else if (e.type === 'reset' && e.form) e.form.reset();
 	else { const l = e.closest('label'); if (l && l.control && l.control !== e && !l.control.contains(e)) act(l.control); }

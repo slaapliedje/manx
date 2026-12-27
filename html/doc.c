@@ -964,3 +964,62 @@ const char *doc_hidden(const struct doc *d, nodeid id)
 #endif
 	return h;
 }
+
+/* --- <details> --------------------------------------------------------------- */
+
+/* the <summary> of a <details>: its first (0: it has none) */
+static nodeid summary_of(const struct doc *d, nodeid id)
+{
+	nodeid k;
+
+	for (k = d->nodes[id].first; k; k = d->nodes[k].next)
+		if (d->nodes[k].type == NODE_ELEM && d->nodes[k].tag == TAG_SUMMARY)
+			return k;
+	return 0;
+}
+
+int doc_open(const struct doc *d, nodeid id)
+{
+	/* (among the words kept for style sheets: there without scripts too) */
+	const char *v = doc_attr(d, id, ATTR_OTHERS);
+
+	for (; v && *v; v += strcspn(v, " "), v += *v == ' ')
+		if (strncmp(v, "open", 4) == 0 && (v[4] == ' ' || v[4] == '\0'))
+			return 1;
+	return 0;
+}
+
+int doc_folded(const struct doc *d, nodeid id)
+{
+#ifdef MANX_BIG
+	nodeid p = d->nodes[id].parent, s;
+
+	/* (one without a summary couldn't be opened: it is) */
+	return p && d->nodes[p].type == NODE_ELEM && d->nodes[p].tag == TAG_DETAILS
+		&& (s = summary_of(d, p)) != 0 && s != id && !doc_open(d, p);
+#else
+	(void)d;
+	(void)id;
+	return 0;
+#endif
+}
+
+nodeid doc_fold_of(const struct doc *d, nodeid id)
+{
+#ifdef MANX_BIG
+	for (; id && d->nodes[id].type == NODE_ELEM; id = d->nodes[id].parent) {
+		int t = d->nodes[id].tag;
+		nodeid p = d->nodes[id].parent;
+
+		if (t == TAG_SUMMARY)
+			return p && d->nodes[p].type == NODE_ELEM && d->nodes[p].tag == TAG_DETAILS
+				&& summary_of(d, p) == id ? p : 0;
+		if (t == TAG_A || t == TAG_BUTTON)
+			return 0;
+	}
+#else
+	(void)d;
+	(void)id;
+#endif
+	return 0;
+}

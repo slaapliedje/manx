@@ -1,0 +1,10 @@
+<!DOCTYPE html><title>details</title><details id=a><summary id=s>More <b id=b>here</b></summary>hidden</details><details id=o open><summary>x</summary>y</details>
+<script>
+const a = document.getElementById('a'), out = [];
+out.push(a.open, document.getElementById('o').open);
+document.getElementById('b').click(); out.push(a.open, a.hasAttribute('open'));
+a.addEventListener('click', e => e.preventDefault(), { once: true });
+document.getElementById('s').click(); out.push(a.open);
+a.open = false; out.push(a.hasAttribute('open'));
+console.log(out.join(' '));
+</script>
