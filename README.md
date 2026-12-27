@@ -25,8 +25,8 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
 
 ## What it does
 
-- HTTP/1.1 and HTTPS: TLS 1.2 through [BearSSL](https://bearssl.org),
-  ChaCha20-Poly1305 and X25519 first. Keep-alive and session resumption.
+- HTTP/1.1 and HTTPS: TLS 1.3 and 1.2 with [BearSSL](https://bearssl.org)'s
+  cryptography, ChaCha20-Poly1305 and X25519 first. Keep-alive and session resumption.
   Certificate checks and X25519 in 68030 assembly
   ([crypt68k](https://github.com/slaapliedje/crypt68k)), shared with an
   ATW800/2 card's T425 transputer when there is one. What the T425 worked
@@ -93,9 +93,17 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   spans). A container too narrow for its items' narrowest side by side
   wraps them, or lays them out one below the other.
 
-What it doesn't do: JavaScript, some of CSS layout (CSS tables of more
-than one row, overflow other than hidden, background sizes and
-gradients), SVG pictures.
+- JavaScript, in the Windows and TOS/x86 programs, off unless
+  `javascript = on` is in the settings: [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
+  runs a page's scripts and modules, which see and change the page, answer
+  clicks and forms, fetch more, and draw (`<canvas>`, 2D). GitHub's file and
+  issue lists and DuckDuckGo's full page work; many other sites don't yet.
+  The same programs show SVG pictures (drawn by
+  [NanoSVG](https://github.com/memononen/nanosvg)).
+
+What it doesn't do: some of CSS layout (CSS tables of more than one row,
+overflow other than hidden, background sizes and gradients), sound and
+video; and on the 68030 and IRIX, JavaScript and SVG pictures.
 
 ## On the TT030 (68030, 32 MHz)
 
@@ -187,6 +195,17 @@ certificates in place of a PEM bundle. The network is Winsock behind
 `os/sock.h`, the random seed is Windows' own. The text browser `manx`
 and `manxmail` need a terminal and aren't built for Windows yet.
 
+For TOS/x86, Atari's TOS on a PC, with its
+[SDK](https://github.com/slaapliedje/tosx86-sdk):
+
+```sh
+make TARGET=tosx86   # build/tosx86/xmanx.app, ufetch
+```
+
+`xmanx.app` is the browser in a GEM window (`frontend/gem/gscreen.c`), with
+TrueType fonts from a `FONTS` folder beside it. (TOS/x86 itself isn't
+public yet.)
+
 ## Running
 
 Copy `manx`, `xmanx`, `manxmail`, `manxtrust` and `ufetch` to the
@@ -270,7 +289,10 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
 | `hide` | `off`: show the cookie-consent bars and advertising boxes the hide list takes out (see below) |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
-| `cache_kb` | the disk cache's size (2048; 0 for none) |
+| `cache_kb` | the disk cache's size (2048, on Windows and TOS/x86 65536; 0 for none) |
+| `javascript` | `on`: run pages' scripts (Windows and TOS/x86; new, so many pages, not all) |
+| `javascript_max_kb` | no script larger than this (1024) |
+| `javascript_log` | a file for what scripts say and what goes wrong in them |
 | `downloads` | where `d`, `s` and followed files go (`~/Downloads` where there is one, else `~/.manx/downloads`; `%USERPROFILE%\Downloads` on Windows) |
 | `cafile` | a PEM bundle to build the roots from |
 | `early_requests` | `off`: send nothing before the certificate is checked |
@@ -436,4 +458,6 @@ check), not yet on Windows itself.
 
 GPL-2.0 (see [LICENSE](LICENSE)). BearSSL, in `third_party/bearssl`, is MIT
 licensed; `third_party/patches` has the changes made to it. crypt68k,
-in `third_party/crypt68k`, is MIT licensed.
+in `third_party/crypt68k`, and QuickJS-ng, in `third_party/quickjs-ng`, are
+MIT licensed; NanoSVG, in `third_party/nanosvg`, has the zlib licence, and
+stb_truetype, in `third_party/stb`, is in the public domain.
