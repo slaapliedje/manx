@@ -3480,8 +3480,13 @@ static void walk(struct lay *L, nodeid root, int depth)
 #define FRAME_SIDE_EM	12
 #define FRAME_WORD_EM	30		/* a longer word (a URL) is broken there */
 #define FRAME_MEASURE	40		/* lines a framing cell is measured by */
-#define GRID_DEPTH	3		/* grids in grids' cells, so deep */
-#define FLOAT_DEPTH	6		/* floats in layers' or floats' pages */
+#ifdef MANX_BIG
+#define GRID_DEPTH	10		/* grids in grids' cells, so deep */
+#define FLOAT_DEPTH	16		/* floats in layers' or floats' pages */
+#else
+#define GRID_DEPTH	3
+#define FLOAT_DEPTH	6
+#endif
 
 struct gcell {
 	nodeid node;
@@ -4935,6 +4940,24 @@ static int grid_table(struct lay *L, nodeid id)
 			L->pct_wide = 1;
 		else if (wv)
 			want = (int)dim(L, wv, avail) - 2 * dc.margin;
+#ifdef MANX_BIG
+		else {
+			/* (or its style's) */
+			struct eattr ea;
+			struct css_box tb;
+
+			scan_attrs(L->d, id, &ea);
+			if (el_box(L, id, &ea, &tb) && (tb.set & CSS_B_W)
+				&& tb.w.u != CSS_U_AUTO) {
+				if (tb.w.u == CSS_U_PCT && L->sizing)
+					L->pct_wide = 1;
+				else if ((want = box_units(L, tb.w, avail)) > avail)
+					want = avail;
+				if (want > 0)
+					want -= 2 * dc.margin;
+			}
+		}
+#endif
 	}
 	if (grid_widths(L, S, &g, avail - 2 * dc.margin, gap, want) < 0) {
 		xfree(S);
@@ -6258,15 +6281,43 @@ static void fg_order(struct fgitem *it, struct fitem *fi, int n)
 	xfree(tf);
 }
 
+#ifdef MANX_BIG
+/* What was measured in this layout: an item in items in items is asked for
+ * again by each of them. */
+#define MEAS	1024
+static struct meas {
+	unsigned long run;
+	nodeid node;
+	int w, attr, face, fsz, cfsz, align, nowrap;	/* (its look comes from outside) */
+	int minw, maxw, aligned, pct_wide;
+} g_meas[MEAS];
+unsigned long g_meas_run;		/* the layout's number */
+#endif
+
 /* item it measured: laid out on its page as wide as the room, its widest
  * line and its longest word noted; the page is let go */
 static int fg_measure(struct lay *L, struct lay *S, struct fgitem *it, struct fitem *f, int avail)
 {
 	int w = avail - it->ex_w, lw, word;
 	unsigned long ln;
+#ifdef MANX_BIG
+	struct meas *m;
+#endif
 
 	if (w < 1)
 		w = 1;
+#ifdef MANX_BIG
+	m = &g_meas[((unsigned)f->gc.node * 31U + (unsigned)w) % MEAS];
+	if (m->run == g_meas_run && m->node == f->gc.node && m->w == w && m->attr == L->attr
+		&& m->face == L->face && m->fsz == L->fsz && m->cfsz == L->cfsz
+		&& m->align == L->align && m->nowrap == L->nowrap) {
+		it->minw = m->minw;
+		it->maxw = m->maxw;
+		f->gc.aligned = m->aligned;
+		f->gc.pct_wide = m->pct_wide;
+		return 0;
+	}
+#endif
 	f->gc.measure = 1;
 	f->gc.sizing = 1;
 	if (lay_cell(L, S, &f->gc, w, FG_MEASURE, 0, NULL) < 0)
@@ -6285,6 +6336,21 @@ static int fg_measure(struct lay *L, struct lay *S, struct fgitem *it, struct fi
 	if (it->minw > it->maxw)
 		it->maxw = it->minw;
 	layout_free(&f->gc.pg);
+#ifdef MANX_BIG
+	m->run = g_meas_run;
+	m->node = f->gc.node;
+	m->w = w;
+	m->attr = L->attr;
+	m->face = L->face;
+	m->fsz = L->fsz;
+	m->cfsz = L->cfsz;
+	m->align = L->align;
+	m->nowrap = L->nowrap;
+	m->minw = it->minw;
+	m->maxw = it->maxw;
+	m->aligned = f->gc.aligned;
+	m->pct_wide = f->gc.pct_wide;
+#endif
 	return 0;
 }
 
@@ -6565,6 +6631,9 @@ static int flex_rows(struct lay *L, struct lay *S, struct fgitem *it, struct fit
 			if (it[i].h + it[i].ex_h > LH)
 				LH = it[i].h + it[i].ex_h;
 		}
+		/* (one line of them: as tall as the box is said to be) */
+		if (start == 0 && end == n && box_min_h(L, b) > LH)
+			LH = box_min_h(L, b);
 		/* across: stretched to the line, or at its top, middle or bottom */
 		for (i = start; i < end; i++) {
 			int a = it[i].align ? it[i].align : ai;
@@ -8421,6 +8490,9 @@ int layout_run_m(struct page *p, const struct doc *d, int width,
 {
 	struct lay *L;
 
+#ifdef MANX_BIG
+	g_meas_run++;
+#endif
 	memset(p, 0, sizeof *p);
 	p->d = d;
 	p->width = width < 10 ? 10 : width;

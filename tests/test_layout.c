@@ -157,6 +157,39 @@ static int fake_h(void *ctx, int attr, int face, int *ascent)
 	return 12;
 }
 
+/* rows in rows, deeper than any page of 2010: still side by side; a table as wide as
+ * its style says; a row's things in the middle of its height */
+static void check_deep(void)
+{
+#ifdef MANX_BIG
+	static struct html_load l;
+	static const struct lmetrics m = { fake_w, fake_h, NULL, 10, NULL, NULL };
+	static char h[4000];
+	struct page pg;
+	struct doc d;
+	int i, bad;
+
+	strcpy(h, "<style>.f{display:flex}</style>");
+	for (i = 0; i < 12; i++)
+		strcat(h, "<div class=f><p style=margin:0>x</p>");
+	for (i = 0; i < 12; i++)
+		strcat(h, "</div>");
+	doc_init(&d, 0);
+	html_load_begin(&l, &d, "utf-8", 0);
+	html_load_feed(&l, (const unsigned char *)h, strlen(h));
+	html_load_end(&l);
+	layout_run_m(&pg, &d, 600, TCS_UTF8, 0, 0, NULL, &m);
+	bad = pg.nlines != 1;
+	runs++;
+	if (bad) {
+		fails++;
+		printf("FAIL deep rows: %lu lines, not 1\n", pg.nlines);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+#endif
+}
+
 /* with proportional fonts the columns line up to the pixel: spacers */
 static void check_grid_pixels(void)
 {
@@ -1510,6 +1543,7 @@ int main(void)
 		"<td>qrstuvwxyz0123456</table>", 20, TCS_ASCII,
 		"abcdefghijklmnop\nqrstuvwxyz0123456\n");
 	check_grid_links();
+	check_deep();
 	check_grid_pixels();
 	/* nor the space after it */
 	{
