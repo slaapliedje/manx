@@ -162,6 +162,43 @@ class NodeList extends Array {
 const list = ids => { const l = new NodeList(); for (const i of ids) l.push(node(i)); return l; };
 const listOf = a => { const l = new NodeList(); for (const x of a) l.push(x); return l; };
 
+// Elements no script can reach any more give their numbers back (there are 65 000).
+// Those in the page are kept by nodes; those in no page are let go by it for a
+// moment, each tree's objects holding on to each other: what the engine's collector
+// then takes away, nobody had.
+let enough = 16000;
+function roomy() { if (M.used() >= enough) { sweep(); enough = Math.min(60000, Math.max(16000, M.used() * 1.5 | 0)); } }
+function sweep() {
+	const l = loosened();
+	M.gc();
+	const dead = [];
+	for (const [id, r] of l) if (!r || !regain(r)) dead.push(id);
+	M.forget(dead);
+}
+function loosened() {
+	const trees = new Map();
+	for (const id of M.loose()) trees.set(id, null);
+	for (const [id, w] of nodes) {
+		const top = M.top(id);
+		if (!trees.has(top)) continue;
+		let t = trees.get(top);
+		if (!t) trees.set(top, t = []);
+		t.push(w); hide(w, '_all', t);
+	}
+	const l = [];
+	for (const [id, t] of trees) {
+		if (t) for (const w of t) nodes.delete(w._id);
+		l.push([id, t ? new WeakRef(t) : null]);
+	}
+	return l;
+}
+function regain(r) {
+	const t = r.deref();
+	if (!t) return false;
+	for (const w of t) { nodes.set(w._id, w); delete w._all; }
+	return true;
+}
+
 function node(id) {
 	if (!id) return null;
 	let n = nodes.get(id);
@@ -212,7 +249,7 @@ class Node extends EventTarget {
 	}
 	replaceChild(x, old) { this.insertBefore(x, old); return this.removeChild(old); }
 	contains(x) { return !!x && M.within(this._id, x._id); }
-	cloneNode(deep) { return node(M.clone(this._id, !!deep)); }
+	cloneNode(deep) { roomy(); return node(M.clone(this._id, !!deep)); }
 	isSameNode(x) { return x === this; }
 	isEqualNode(x) { return !!x && M.html(this._id) === M.html(x._id); }
 	compareDocumentPosition(x) {
@@ -238,7 +275,7 @@ class Node extends EventTarget {
 		const was = observers.size ? [...this.childNodes] : [];
 		for (let i; (i = M.first(this._id));) M.remove(i);
 		v = v == null ? '' : str(v);
-		if (v) M.insert(this._id, M.make(null, v));
+		if (v) { roomy(); M.insert(this._id, M.make(null, v)); }
 		changed(this, observers.size ? [...this.childNodes] : [], was);
 	}
 }
@@ -259,7 +296,7 @@ class CharacterData extends Node {
 	deleteData(a, n) { this.replaceData(a, n, ''); }
 }
 class Text extends CharacterData {
-	constructor(s = '') { super(); hide(this, '_id', M.make(null, str(s))); nodes.set(this._id, this); }
+	constructor(s = '') { super(); roomy(); hide(this, '_id', M.make(null, str(s))); nodes.set(this._id, this); }
 	splitText(a) {
 		const d = this.data, t = new Text(d.slice(a));
 		this.data = d.slice(0, a);
@@ -521,7 +558,7 @@ class Element extends Node {
 		const n = names.get(new.target);
 		if (!n) throw new TypeError('Illegal constructor');
 		if (upgrading) { const e = upgrading; upgrading = null; return e; }	// (the constructor's `this' is the element there is)
-		hide(this, '_id', M.make(n)); nodes.set(this._id, this);
+		roomy(); hide(this, '_id', M.make(n)); nodes.set(this._id, this);
 	}
 	get localName() { return M.name(this._id); }
 	get tagName() { return M.name(this._id).toUpperCase(); }
@@ -578,6 +615,7 @@ class Element extends Node {
 	set innerHTML(h) {
 		const was = observers.size ? [...this.childNodes] : [], to = this.localName === 'template' ? this.content : this;
 		for (let i; (i = M.first(to._id));) M.remove(i);
+		roomy();
 		M.parse(to._id, h == null ? '' : str(h), this.localName);
 		markRun(to._id);
 		changed(this, observers.size ? [...this.childNodes] : [], was);
@@ -955,7 +993,7 @@ let here = new URL(pageURL);
 function absolute(s) { try { return new URL(s, document.baseURI).href; } catch (e) { return str(s); } }
 
 // --- the document -----------------------------------------------------------------------------------------
-class DocumentFragment extends Node { constructor() { super(); hide(this, '_id', M.make()); nodes.set(this._id, this); } getElementById(i) { return node(M.find(this._id, 'i', str(i))[0]); } }
+class DocumentFragment extends Node { constructor() { super(); roomy(); hide(this, '_id', M.make()); nodes.set(this._id, this); } getElementById(i) { return node(M.find(this._id, 'i', str(i))[0]); } }
 mix(DocumentFragment, Parent);
 // walking the tree, by the DOM standard's own words: 1 taken, 2 not with all in it, 3 not itself
 function sift(w, n) {

@@ -1,0 +1,25 @@
+<title>Elements used again</title><div id=keep><p id=k1>one</p></div><input id=i value=old>
+<script>
+const L = (...a) => console.log(...a);
+// held in every way a script can: a variable, by a child, by its parent, a listener's closure, a map's value
+const a = document.createElement('div'); a.innerHTML = '<b class=x>A</b><i>a</i>'; a.mine = 'A';
+const child = (() => { const p = document.createElement('p'); p.tag = 'up'; p.append(document.createElement('u')); return p.firstChild; })();
+const m = new Map([['k', (() => { const d = document.createElement('section'); const s = document.createElement('span'); s.secret = 42; s.addEventListener('zap', () => { s.hit = true; }); d.append(s, 'text'); return d; })()]]);
+const w = new WeakRef(document.createElement('em'));
+const gone = k1; gone.remove(); gone.back = 1;
+let made = 0;
+for (let r = 0; r < 60; r++) {
+	const f = document.createElement('div');
+	f.innerHTML = '<ul>' + '<li class="c' + r + '" title="t">item <b>' + r + '</b></li>'.repeat(300) + '</ul>'; made += 1201;
+	if (r % 20 === 0) { keep.append(f.firstChild.firstChild); }
+	const loop = {}; loop.f = f; f.loop = loop;		// (a circle, for the collector)
+}
+L('made', made, 'kept', keep.children.length, keep.textContent);
+L(a.innerHTML, a.mine, a.firstChild.className);
+L(child.parentNode.tag, child.parentNode.firstChild === child, child.localName);
+const s = m.get('k').firstChild; s.dispatchEvent(new Event('zap')); L(s.secret, s.hit, m.get('k').textContent);
+L(w.deref() === undefined, gone.back, gone.textContent); keep.prepend(gone); L(document.getElementById('k1') === gone, keep.firstChild.back);
+const q = document.createElement('input'); q.value = 'new'; document.body.append(q); L(q.value, i.value, document.querySelectorAll('input').length);
+const all = document.querySelectorAll('*'); L(all.length, new Set(all).size);
+</script>
+<script>const z = document.createElement('p'); z.innerHTML = 'x<b>y</b>'; document.body.append(z); L(z.outerHTML, document.querySelectorAll('li').length);</script>

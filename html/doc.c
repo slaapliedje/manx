@@ -2,6 +2,7 @@
  * doc.c - see doc.h.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "os.h"
 #include "tags.h"
@@ -202,11 +203,127 @@ static int is_ws(char c)
 
 /* --- changes by a script ------------------------------------------------------ */
 
+void doc_forget(struct doc *d, nodeid id)
+{
+	nodeid k, next;
+
+	for (k = d->nodes[id].first; k; k = next) {
+		next = d->nodes[k].next;
+		doc_forget(d, k);
+	}
+	memset(&d->nodes[id], 0, sizeof d->nodes[id]);	/* (NODE_FREE) */
+	if (d->free_last)
+		d->nodes[d->free_last].next = id;
+	else
+		d->free = id;
+	d->free_last = id;
+	d->nfree++;
+	d->last_text = 0;
+}
+
+static const struct doc *tidied;
+
+static int by_data(const void *a, const void *b)
+{
+	unsigned long x = tidied->nodes[*(const nodeid *)a].data;
+	unsigned long y = tidied->nodes[*(const nodeid *)b].data;
+
+	return x < y ? -1 : x > y;
+}
+
+static unsigned long list_len(const unsigned char *p)
+{
+	const unsigned char *a = p;
+
+	while (*p)
+		p = ATTR_NEXT(p);
+	return (unsigned long)(p - a) + 1;
+}
+
+int doc_tidy(struct doc *d)
+{
+	nodeid *l;
+	unsigned long i, n = 0, text = 1, attr = 1, was, at;
+	char *t = NULL;
+	unsigned char *a = NULL;
+	int pass;
+
+	if (d->text_len + d->attr_len < 512UL * 1024
+		|| (l = xmalloc(d->nnodes * sizeof *l)) == NULL)
+		return 0;
+	for (i = 1; i < d->nnodes; i++)
+		if ((d->nodes[i].type == NODE_ELEM || d->nodes[i].type == NODE_TEXT)
+			&& d->nodes[i].data)
+			l[n++] = (nodeid)i;
+	/* (copies of an element share its list: together, once sorted) */
+	tidied = d;
+	qsort(l, n, sizeof *l, by_data);
+	for (pass = 0; pass < 2; pass++) {
+		unsigned long last[2] = { 0, 0 }, to[2] = { 0, 0 };
+
+		text = attr = 1;
+		for (i = 0; i < n; i++) {
+			struct node *nd = &d->nodes[l[i]];
+			int k = nd->type == NODE_TEXT;
+
+			was = nd->data;
+			if (was != last[k]) {
+				last[k] = was;
+				at = k ? strlen(d->text + was) + 1 : list_len(d->attr + was);
+				if (pass)
+					memcpy(k ? (void *)(t + text) : (void *)(a + attr),
+						k ? (void *)(d->text + was) : (void *)(d->attr + was), at);
+				to[k] = k ? text : attr;
+				if (k)
+					text += at;
+				else
+					attr += at;
+			}
+			if (pass)
+				nd->data = to[k];
+		}
+		if (pass == 0) {
+			/* (worth it from a third) */
+			if ((text + attr) / 2 * 3 > d->text_len + d->attr_len
+				|| (t = xmalloc(text + text / 4 + 64)) == NULL
+				|| (a = xmalloc(attr + attr / 4 + 64)) == NULL) {
+				xfree(t);
+				xfree(l);
+				return 0;
+			}
+			t[0] = '\0';
+			a[0] = 0;
+		}
+	}
+	xfree(l);
+	xfree(d->text);
+	xfree(d->attr);
+	d->text = t;
+	d->attr = a;
+	d->text_len = text;
+	d->attr_len = attr;
+	d->text_cap = text + text / 4 + 64;
+	d->attr_cap = attr + attr / 4 + 64;
+	d->last_text = 0;
+	return 1;
+}
+
 nodeid doc_new(struct doc *d, int type, int tag)
 {
 	struct node *n;
 	nodeid id;
 
+	if ((id = d->free) != 0) {
+		n = &d->nodes[id];
+		if ((d->free = n->next) == 0)
+			d->free_last = 0;
+		d->nfree--;
+		memset(n, 0, sizeof *n);
+		n->type = (unsigned char)type;
+		n->tag = (unsigned char)tag;
+		n->flags = NF_AGAIN;
+		return id;
+	}
 	if (d->nnodes > DOC_MAX_NODES - 1 || grow(d, (void **)&d->nodes, &d->cap_nodes,
 		d->nnodes + 1, sizeof *d->nodes) < 0) {
 		d->truncated = 0;	/* (the page is still whole) */

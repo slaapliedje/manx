@@ -10,7 +10,7 @@
 
 typedef unsigned short nodeid;		/* 0 = none */
 
-enum { NODE_ELEM = 1, NODE_TEXT = 2, NODE_ROOT = 3 };
+enum { NODE_FREE = 0, NODE_ELEM = 1, NODE_TEXT = 2, NODE_ROOT = 3 };
 
 struct node {
 	unsigned char type;
@@ -26,6 +26,7 @@ struct node {
 #define NF_CLICK	2	/* a script listens for clicks on it */
 #define NF_OPENED	8	/* an <svg>'s insides are nodes, too */
 #define NF_REDRAW	16	/* ... and changed: its picture is made again */
+#define NF_AGAIN	32	/* its number was another's before (forms_sync) */
 #define NF_SHADOW	4	/* styles in it are for it alone (not read) */
 
 #define DOC_MAX_NODES	65535U
@@ -47,6 +48,8 @@ struct doc {
 	nodeid res_parent;		/* doc_text_reserve's parent */
 	int res_extend;			/* ... extending last_text */
 	struct css_sheet *sheet;	/* its <style> rules (style/css.h), or NULL */
+	nodeid free, free_last;		/* numbers to be had again, by next */
+	unsigned long nfree;
 	int img_w;			/* pictures are shown up to this wide:
 					 * a srcset's choice is made for it as
 					 * the page is read (only that one is
@@ -91,6 +94,13 @@ const char *doc_srcset_pick(const char *ss, int target, size_t *len);
 /* The picture an <object> id shows (its data=: a PNG, GIF or JPEG, by its
  * type= or its name), or NULL: it shows what's in it instead. */
 const char *doc_object_image(const struct doc *d, nodeid id);
+
+/* Node id and all in it aren't wanted any more (it is in no parent): their
+ * numbers are given out again, the longest free first. */
+void doc_forget(struct doc *d, nodeid id);
+/* The pools without what no node has any more, if that is much. (Strings move, as
+ * when they grow.) 1 if it was done. */
+int doc_tidy(struct doc *d);
 
 /* Take a node (and what's inside) out of its parent's children; its
  * space stays used until the document is freed. */

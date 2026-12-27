@@ -221,6 +221,11 @@ int forms_sync(struct forms *fs)
 	for (i = 0; i < now.n; i++) {
 		struct field *f = &now.f[i], *was = forms_field(fs, f->node);
 
+		if (fs->d->nodes[f->node].flags & NF_AGAIN) {
+			/* (another's number: not the field there was) */
+			((struct doc *)fs->d)->nodes[f->node].flags &= (unsigned short)~NF_AGAIN;
+			continue;
+		}
 		if (was == NULL || was->type != f->type)
 			continue;
 		f->checked = was->checked;

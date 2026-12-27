@@ -58,7 +58,7 @@ struct js_page {
 	int changed;
 	unsigned long until;		/* os_msec() a script may run to, 0: none */
 	int depth;
-	nodeid ran_to;			/* scripts up to here have been seen */
+	nodeid now;			/* the script to run next: js_page_next gave it */
 	unsigned char *done;		/* a bit for each node: seen */
 	unsigned long done_n;
 	char *url;
@@ -894,6 +894,93 @@ static nodeid copy(struct doc *d, nodeid par, const struct doc *s, nodeid k, int
 	for (j = deep ? s->nodes[k].first : 0; j; j = s->nodes[j].next)
 		copy(d, id, s, j, 1);
 	return id;
+}
+
+/* used(): elements and texts there are */
+F(m_used)
+{
+	const struct doc *d = PAGE(c)->d;
+
+	return JS_NewInt32(c, (int)(d->nnodes - 2 - d->nfree));
+}
+
+/* loose(): the tops of all that is in no page; top(id): the top of what id is in */
+F(m_loose)
+{
+	const struct doc *d = PAGE(c)->d;
+	JSValue r = JS_NewArray(c);
+	unsigned long i;
+	uint32_t k = 0;
+
+	for (i = 2; i < d->nnodes; i++)
+		if (d->nodes[i].type != NODE_FREE && d->nodes[i].parent == 0)
+			JS_SetPropertyUint32(c, r, k++, JS_NewInt32(c, (int)i));
+	return r;
+}
+
+F(m_top)
+{
+	nodeid i = arg_id(c, a[0]);
+
+	while (i && PAGE(c)->d->nodes[i].parent)
+		i = PAGE(c)->d->nodes[i].parent;
+	return JS_NewInt32(c, i);
+}
+
+F(m_gc)
+{
+	JS_RunGC(JS_GetRuntime(c));
+	return JS_UNDEFINED;
+}
+
+/* is a script that is still to run under id? */
+static int awaited(const struct js_page *p, nodeid id)
+{
+	nodeid k;
+	int i;
+
+	for (i = -1; i < p->ntasks; i++)
+		for (k = i < 0 ? p->now : p->tasks[i].script; k; k = p->d->nodes[k].parent)
+			if (k == id)
+				return 1;
+	return 0;
+}
+
+static void forget(struct js_page *p, nodeid id)
+{
+	nodeid k;
+
+	if (id / 8U < p->done_n / 8)
+		p->done[id / 8] &= (unsigned char)~(1 << id % 8);
+	for (k = p->d->nodes[id].first; k; k = p->d->nodes[k].next)
+		forget(p, k);
+}
+
+/* forget(ids): nothing can reach these any more: their numbers are free */
+F(m_forget)
+{
+	struct js_page *p = PAGE(c);
+	int64_t len = 0, i;
+	int any = 0;
+
+	JS_GetLength(c, a[0], &len);
+	for (i = 0; i < len; i++) {
+		JSValue v = JS_GetPropertyInt64(c, a[0], i);
+		nodeid id = arg_id(c, v);
+
+		JS_FreeValue(c, v);
+		if (id < 2 || p->d->nodes[id].type == NODE_FREE || p->d->nodes[id].parent
+			|| awaited(p, id))
+			continue;
+		forget(p, id);
+		doc_forget(p->d, id);
+		any = 1;
+	}
+	if (doc_tidy(p->d) || any) {
+		p->changed |= JS_TEXT | JS_NODES;	/* (all that is known by number) */
+		css_touch(p->d->sheet);
+	}
+	return JS_UNDEFINED;
 }
 
 F(m_clone)
@@ -1978,6 +2065,8 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "field", m_field, 2 }, { "window", m_window, 0 }, { "box", m_box, 1 },
 		{ "scroll", m_scroll, 1 }, { "focus", m_focus, 1 }, { "listen", m_listen, 2 },
 		{ "request", m_request, 5 }, { "shadow", m_shadow, 1 },
+		{ "used", m_used, 0 }, { "loose", m_loose, 0 }, { "top", m_top, 1 }, { "gc", m_gc, 0 },
+		{ "forget", m_forget, 1 },
 		{ "sel", m_sel, 1 }, { "is", m_is, 3 }, { "closest", m_closest, 2 }, { "query", m_query, 3 }, { "random", m_random, 0 },
 	};
 	struct js_page *p = xmalloc(sizeof *p);
@@ -2112,7 +2201,7 @@ nodeid js_page_next(struct js_page *p, const char **src)
 				*src = doc_attr(d, k, ATTR_SRC);
 				if (*src && !**src)
 					*src = NULL;
-				return k;
+				return p->now = k;
 			}
 		}
 		if (d->nodes[k].first) {
@@ -2161,6 +2250,7 @@ void js_page_run(struct js_page *p, nodeid script, const char *text, size_t n)
 	xfree(own);
 	v[0] = JS_NewInt32(p->c, 0);
 	JS_FreeValue(p->c, call(p, "current", 1, v));
+	p->now = 0;
 	if (src) {
 		v[0] = JS_NewInt32(p->c, script);
 		v[1] = JS_NewString(p->c, text ? "load" : "error");
