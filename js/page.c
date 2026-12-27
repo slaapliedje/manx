@@ -56,6 +56,8 @@ struct js_page {
 	struct js_host h;
 	JSValue in;			/* what dom.js returned */
 	int changed;
+	int root;			/* <html>'s style was set... */
+	unsigned long root_sum;		/* ... css_root_style's */
 	unsigned long until;		/* os_msec() a script may run to, 0: none */
 	int depth;
 	nodeid now;			/* the script to run next: js_page_next gave it */
@@ -213,6 +215,7 @@ static void read_style(struct js_page *p, nodeid id)
 	for (k = d->nodes[id].first; k; k = d->nodes[k].next)
 		css_feed(d->sheet, doc_text(d, k), strlen(doc_text(d, k)));
 	css_end(d->sheet);
+	p->changed |= JS_CLASS;		/* (it may give others what they asked for) */
 }
 
 /* what is put in: its classes made known, its styles read */
@@ -330,6 +333,8 @@ F(m_set)
 		/* (a script's marks of its own, data-this and that, show only by
 		 * style sheets: so they do count) */
 		p->changed |= JS_TEXT;
+		if (tag == TAG_HTML && strcmp(s, "style") == 0)
+			p->root = 1;
 		if (strcmp(s, "src") == 0 || strcmp(s, "srcset") == 0 || strcmp(s, "type") == 0
 			|| tag == TAG_INPUT || tag == TAG_OPTION)
 			p->changed |= JS_NODES;
@@ -2328,6 +2333,20 @@ int js_page_changed(struct js_page *p)
 
 	if (p->svgs)
 		svg_pictures(p);
+	if (p->root) {
+		struct doc *d = p->d;
+		nodeid k = d->nodes[1].first;
+		unsigned long was = p->root_sum;
+
+		p->root = 0;
+		while (k && d->nodes[k].tag != TAG_HTML)
+			k = d->nodes[k].next;
+		if (k && html_stylesheets && (d->sheet || (d->sheet = css_new()) != NULL)) {
+			p->root_sum = css_root_style(d->sheet, doc_attr(d, k, ATTR_STYLE), was);
+			if (p->root_sum && p->root_sum != was)
+				p->changed |= JS_CLASS;
+		}
+	}
 	r = p->changed;
 	p->changed = 0;
 	return r;

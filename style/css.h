@@ -44,6 +44,10 @@ void css_free(struct css_sheet *s);
 void css_begin(struct css_sheet *s, const char *media, nodeid pos);
 void css_feed(struct css_sheet *s, const char *text, size_t n);
 void css_end(struct css_sheet *s);
+/* The custom properties (--x: ...) in the root element's own style="", as if a
+ * sheet had set them on html (not while another is being read). Returns a sum of
+ * them, 0 if there are none; when it is was, nothing is read. */
+unsigned long css_root_style(struct css_sheet *s, const char *style, unsigned long was);
 
 /*
  * What the sheet does to element node of d (its tag, id and class
@@ -54,7 +58,7 @@ int css_display(struct css_sheet *s, const struct doc *d, nodeid node,
 	const char *id, const char *cls, int vw);
 
 /* how text looks: what the sheet (or a style="") says, 0 where nothing */
-enum { CSS_FW_BOLD = 1, CSS_FW_NORMAL };	/* font-weight */
+enum { CSS_FW_BOLD = 1, CSS_FW_NORMAL, CSS_FW_AS_IS };	/* font-weight (as is: inherit) */
 enum { CSS_FS_ITALIC = 1, CSS_FS_NORMAL };	/* font-style */
 enum { CSS_TD_UNDER = 1, CSS_TD_NONE };		/* text-decoration */
 enum { CSS_TA_LEFT = 1, CSS_TA_CENTER, CSS_TA_RIGHT };	/* text-align */
@@ -137,9 +141,11 @@ void css_reread(struct css_sheet *s);
 /* Which names a sheet lacked, and those there were, kept by it (CSS_MISSED bytes):
  * before it is read (css_only_for's just been called; began 1) and after (0); then: is one of them in the page now? If not, there is
  * nothing in it to read again. */
-#define CSS_MISSED	4096
+#define CSS_MISSED	6144
 void css_missed(struct css_sheet *s, unsigned char *own, int began);
 int css_wanted(const struct css_sheet *s, const unsigned char *own);
+/* ... or a custom property (--x) it asked for, which only a later one gave? */
+int css_late(const struct css_sheet *s, const unsigned char *own);
 
 /* The document was changed by a script: what was found out about its elements
  * holds no longer. */

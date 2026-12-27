@@ -42,7 +42,7 @@
 #define MAX_LVARS	BIG(192, 768)		/* ... those that are lengths */
 #define NLSLOT		BIG(256, 1024)		/* their table (a power of 2) */
 #define LVAR_MAX	24			/* one's text */
-#define SEEN_BYTES	(CSS_MISSED / 2)			/* css_only_for: a bit for each hash */
+#define SEEN_BYTES	(CSS_MISSED / 3)			/* css_only_for: a bit for each hash */
 #define NVSLOT		BIG(1024, 4096)		/* their table (a power of 2) */
 #define PAL_MAX		253		/* distinct colours: index 1..253 */
 #define NPSLOT		512		/* the palette's lookup table */
@@ -190,6 +190,9 @@ struct css_sheet {
 					 * as it was when the sheets were last read */
 	int again;			/* reading them for the second time */
 	int whole;			/* this one with all its rules (css_whole) */
+	unsigned char *vbits;		/* custom properties, in three maps: those
+					 * known; asked for in vain in this sheet;
+					 * when it was last read, and known now */
 	unsigned char was_read[SEEN_BYTES];	/* the first when last read */
 	const struct doc *only;		/* ... its document, while they are read */
 	struct lvar *lvars;		/* NLSLOT of them, once there is one */
@@ -328,6 +331,9 @@ static int has(const char *s, size_t n, const char *w)
 
 int css_boxes = 1;
 
+#define VBYTE(h)	((((h) ^ (h) >> 13) % (SEEN_BYTES * 8UL)) / 8)
+#define SEEN_BIT(h)	(1 << (((h) ^ (h) >> 13) % (SEEN_BYTES * 8UL) & 7))
+
 struct css_sheet *css_new(void)
 {
 	struct css_sheet *s = xmalloc(sizeof *s);
@@ -338,6 +344,10 @@ struct css_sheet *css_new(void)
 	memset(s, 0, sizeof *s);
 	for (i = 0; i < NBUCKET; i++)
 		s->bucket[i] = -1;
+#ifdef MANX_BIG
+	if ((s->vbits = xmalloc(3 * SEEN_BYTES)) != NULL)
+		memset(s->vbits, 0, 3 * SEEN_BYTES);
+#endif
 	return s;
 }
 
@@ -354,6 +364,7 @@ void css_free(struct css_sheet *s)
 	xfree(s->vars);
 	xfree(s->lvars);
 	xfree(s->seen);
+	xfree(s->vbits);
 	xfree(s->memo);
 	xfree(s->bmemo);
 	xfree(s->bx);
@@ -1160,6 +1171,8 @@ static void set_var(struct css_sheet *s, unsigned long name, const struct tdecl 
 		memset(s->vars, 0, NVSLOT * sizeof *s->vars);
 	}
 	v = var_slot(s, name);
+	if (s->vbits)
+		s->vbits[VBYTE(name)] |= SEEN_BIT(name);
 	if (v->name == 0) {
 		if (s->nvars == MAX_VARS)
 			return;
@@ -1248,6 +1261,8 @@ static void set_lvar(struct css_sheet *s, unsigned long name, const char *v, siz
 		memset(s->lvars, 0, NLSLOT * sizeof *s->lvars);
 	}
 	x = lvar_slot(s, name);
+	if (s->vbits)
+		s->vbits[VBYTE(name)] |= SEEN_BIT(name);
 	if (x->name == 0) {
 		if (s->nlvars == MAX_LVARS)
 			return;
@@ -1314,6 +1329,8 @@ static size_t put_vars(const struct css_sheet *s, const char *v, size_t vn, char
 			if (t)
 				tn = strlen(t);
 			else {
+				if (s->vbits && !(s->vbits[VBYTE(h)] & SEEN_BIT(h)))
+					s->vbits[SEEN_BYTES + VBYTE(h)] |= SEEN_BIT(h);
 				while (k < j - 1 && v[k] != ',')
 					k++;
 				for (k++; k < j - 1 && is_space((unsigned char)v[k]); k++)
@@ -1752,12 +1769,14 @@ static int has_word(const char *v, size_t vn, const char *w)
 	return 0;
 }
 
-/* a font-weight: CSS_FW_*, 0 for nothing (inherit...) */
+/* a font-weight: CSS_FW_*, 0 for nothing */
 static int weight(const char *v, size_t vn)
 {
 	long n = 0;
 	size_t i;
 
+	if (is_kw(v, vn, "inherit") || is_kw(v, vn, "unset"))
+		return CSS_FW_AS_IS;
 	if (starts(v, vn, "bold"))		/* (bolder too) */
 		return CSS_FW_BOLD;
 	if (starts(v, vn, "normal") || starts(v, vn, "lighter") || starts(v, vn, "initial"))
@@ -1791,6 +1810,11 @@ static int font_size(const char *v, size_t vn, struct css_len *l)
 		}
 	if (vn == 7 && starts(v, vn, "smaller")) {
 		l->v = 8;		/* 0.8em */
+		l->u = CSS_U_EM;
+		return 1;
+	}
+	if (is_kw(v, vn, "inherit") || is_kw(v, vn, "unset")) {
+		l->v = 10;
 		l->u = CSS_U_EM;
 		return 1;
 	}
@@ -2063,6 +2087,16 @@ static int parse_len(const char *v, size_t vn, struct css_len *l);
 /* calc()'s sums and products at *pp: into *l (a number: CSS_U_NONE, in
  * thousandths); 0 when it can't be known here (100% - 20px). An em beside
  * pixels is 16. */
+/* is the unit of the number p to q this one? */
+static int unit_is(const char *p, const char *q, const char *u)
+{
+	const char *a = q;
+
+	while (a > p && ((a[-1] | 32) >= 'a' && (a[-1] | 32) <= 'z'))
+		a--;
+	return is_kw(a, (size_t)(q - a), u);
+}
+
 static int calc_sum(const char **pp, const char *e, struct css_len *l, long *t, int depth);
 
 static int calc_one(const char **pp, const char *e, struct css_len *l, long *t, int depth)
@@ -2090,7 +2124,16 @@ static int calc_one(const char **pp, const char *e, struct css_len *l, long *t, 
 	}
 	if (!parse_len(p, (size_t)(q - p), l))
 		return 0;
-	*t = l->v;
+	/* (in thousandths, as numbers are: 1rem/16 is something) */
+	if (!pct && unit_is(p, q, "px"))
+		l->u = CSS_U_PX;
+	else if (!pct && unit_is(p, q, "rem")) {
+		l->u = CSS_U_PX;
+		*t *= 16;
+	} else if (!pct && unit_is(p, q, "em"))
+		l->u = CSS_U_EM;
+	else if (!pct)
+		*t = l->v * 100L;
 	return 1;
 }
 
@@ -2116,11 +2159,11 @@ static int calc_sum(const char **pp, const char *e, struct css_len *l, long *t, 
 			if (*p == '/') {
 				if (bl.u != CSS_U_NONE || bt == 0)
 					return 0;
-				at = clamp(at, -2000000, 2000000) * 1000 / bt;
+				at = (long)((long long)at * 1000 / bt);
 			} else if (bl.u == CSS_U_NONE || al.u == CSS_U_NONE) {
 				if (al.u == CSS_U_NONE)
 					al = bl;
-				at = clamp(at, -40000, 40000) * (clamp(bt, -40000, 40000)) / 1000;
+				at = (long)((long long)at * bt / 1000);
 			} else
 				return 0;
 		}
@@ -2140,6 +2183,7 @@ static int calc_sum(const char **pp, const char *e, struct css_len *l, long *t, 
 				return 0;
 		}
 		first = 0;
+		at = clamp(at, -4000000, 4000000);
 		st = clamp(op == '+' ? st + at : st - at, -4000000, 4000000);
 		*pp = p;
 		if (p == e || *p == ')')
@@ -2176,7 +2220,11 @@ static int parse_len(const char *v, size_t vn, struct css_len *l)
 			return 0;
 		if (l->u == CSS_U_NONE)
 			l->u = CSS_U_PX;
-		l->v = (short)clamp(t, -32000, 32000);
+		if (l->u == CSS_U_EM && t / 100 == 0 && t != 0) {
+			l->u = CSS_U_PX;
+			t *= 16;
+		}
+		l->v = (short)clamp(t / 100, -32000, 32000);
 		return 1;
 	}
 	/* (one number and its unit, nothing more: "200", "2em x" aren't) */
@@ -3708,7 +3756,6 @@ static unsigned long cpool_add(struct css_sheet *s, int url, const char *v, size
 
 #define SEEN(s, h)	((s)->seen[((h) ^ (h) >> 13) % (SEEN_BYTES * 8UL) / 8])
 #define MISSED(s, h)	(*(&SEEN(s, h) + SEEN_BYTES))
-#define SEEN_BIT(h)	(1 << (((h) ^ (h) >> 13) % (SEEN_BYTES * 8UL) & 7))
 
 /* the ids and classes given, into the first map: 1 if one was missed */
 static int note(struct css_sheet *s, const char *id, const char *cls)
@@ -3767,6 +3814,19 @@ void css_missed(struct css_sheet *s, unsigned char *own, int began)
 	if (s == NULL || s->seen == NULL)
 		return;
 	m = s->seen + SEEN_BYTES;
+	if (s->vbits) {
+		unsigned char *v = s->vbits + SEEN_BYTES, *l = v + SEEN_BYTES;
+
+		if (began) {
+			for (i = 0; i < SEEN_BYTES; i++)
+				l[i] = s->again ? own[2 * SEEN_BYTES + i] & s->vbits[i] : 0;
+			memset(v, 0, SEEN_BYTES);
+		} else {
+			memcpy(own + 2 * SEEN_BYTES, v, SEEN_BYTES);
+			memset(l, 0, SEEN_BYTES);
+		}
+	} else if (!began)
+		memset(own + 2 * SEEN_BYTES, 0, SEEN_BYTES);
 	if (began) {
 		/* (what it was read with before: other sheets have come since) */
 		if (s->again)
@@ -3793,6 +3853,44 @@ int css_wanted(const struct css_sheet *s, const unsigned char *own)
 	for (i = 0; i < SEEN_BYTES; i++)
 		if (own[i] & s->seen[i] & ~own[SEEN_BYTES + i])
 			return 1;
+	return 0;
+}
+
+int css_late(const struct css_sheet *s, const unsigned char *own)
+{
+	int i;
+
+	if (s == NULL || s->vbits == NULL)
+		return 0;
+	for (i = 0; i < SEEN_BYTES; i++)
+		if (own[2 * SEEN_BYTES + i] & s->vbits[i])
+			return 1;
+	return 0;
+}
+
+/* does the rule read now (its declarations: d, n bytes) ask for a property that
+ * wasn't known when its sheet was read before, and is? */
+static int asks_late(const struct css_sheet *s, const char *d, size_t n)
+{
+	const unsigned char *l = s->vbits + 2 * SEEN_BYTES;
+	size_t i, k;
+
+	if (!s->again || s->vbits == NULL)
+		return 0;
+	for (i = 0; i + 6 < n; i++) {
+		unsigned long h;
+
+		if (d[i] != 'v' || !starts(d + i, n - i, "var("))
+			continue;
+		for (i += 4; i < n && is_space((unsigned char)d[i]); i++)
+			;
+		for (k = i; k < n && d[k] != ',' && d[k] != ')' && !is_space((unsigned char)d[k]); k++)
+			;
+		h = hash_bytes(d + i, k - i);
+		if (l[VBYTE(h)] & SEEN_BIT(h))
+			return 1;
+		i = k - 1;
+	}
 	return 0;
 }
 
@@ -4064,7 +4162,7 @@ static void end_rule(struct css_sheet *s)
 	size_t cvn = 0;
 	unsigned long cont = 0;
 	char vbuf[512];
-	int vars;
+	int vars, late;
 
 	/* (counted all, the dropped too: read again, each has its place) */
 	if ((s->order & 0xFFFF) != 0xFFFF)
@@ -4074,7 +4172,9 @@ static void end_rule(struct css_sheet *s)
 	boxes = css_boxes && box_mentions(d, s->dlen);
 	if (!boxes && !mentions(d, s->dlen))
 		return;
-	if (!may_match(s, s->pre, s->pre + s->plen))
+	late = asks_late(s, d, (size_t)s->dlen);
+	if (late ? !may_match_by(s, 0, s->pre, s->pre + s->plen)
+		: !may_match(s, s->pre, s->pre + s->plen))
 		return;
 	memset(&t, 0, sizeof t);
 	memset(&bd, 0, sizeof bd);
@@ -4278,7 +4378,7 @@ static void end_rule(struct css_sheet *s)
 			else if (*e == ',' && paren <= 0)
 				break;
 		}
-		if (!may_match(s, p, e) || (n = compile(p, e, sel, &spec)) == 0)
+		if ((late ? !may_match_by(s, 0, p, e) : !may_match(s, p, e)) || (n = compile(p, e, sel, &spec)) == 0)
 			continue;
 		if (s->nrules == MAX_RULES || s->ncmps + n > MAX_CMPS)
 			return;
@@ -4610,6 +4710,41 @@ void css_end(struct css_sheet *s)
 		end_rule(s);
 	s->on = 0;
 	s->again = s->whole = 0;
+}
+
+unsigned long css_root_style(struct css_sheet *s, const char *style, unsigned long was)
+{
+	const char *p, *e, *end;
+	unsigned long sum = 0;
+	int pass;
+
+	if (s == NULL || style == NULL || strstr(style, "--") == NULL)
+		return 0;
+	end = style + strlen(style);
+	for (pass = 0; pass < 2; pass++) {
+		for (p = style; p < end; p = e + 1) {
+			e = decl_end(p, end);
+			while (p < e && is_space((unsigned char)*p))
+				p++;
+			if (e - p < 4 || p[0] != '-' || p[1] != '-')
+				continue;
+			if (pass == 0) {
+				sum = sum * 31 + hash_bytes(p, (size_t)(e - p));
+				continue;
+			}
+			css_whole(s);
+			css_begin(s, NULL, 0);
+			css_feed(s, "html{", 5);
+			css_feed(s, p, (size_t)(e - p));
+			css_feed(s, "}", 1);
+			css_end(s);
+		}
+		if (sum == 0)
+			sum = 1;
+		if (sum == was)
+			break;
+	}
+	return sum;
 }
 
 /* --- matching ---------------------------------------------------------------- */

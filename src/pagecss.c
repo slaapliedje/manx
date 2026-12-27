@@ -33,7 +33,7 @@ struct psheet {
 	int state;
 	int tries;			/* fetches that got no answer at all */
 	int again;			/* read before: only what was dropped then */
-	int read;
+	int read, late;			/* (late: times read again for css_late) */
 	unsigned char *missed;		/* names it has rules for, not in the page then */
 };
 
@@ -138,7 +138,8 @@ void pcss_sync(int again)
 	if (again) {
 		for (i = 0; i < g_n; i++)
 			if (g_s[i].state == S_DONE && g_s[i].read
-				&& (g_s[i].missed == NULL || css_wanted(g_d->sheet, g_s[i].missed))) {
+				&& (g_s[i].missed == NULL || css_wanted(g_d->sheet, g_s[i].missed)
+				|| css_late(g_d->sheet, g_s[i].missed))) {
 				g_s[i].state = S_NEW;
 				g_s[i].again = 1;
 			}
@@ -276,8 +277,10 @@ static void read_into_sheet(struct psheet *p, const unsigned char *b, size_t n,
 	css_only_for(g_d->sheet, g_d, p->again);
 	p->read = 1;
 	p->again = 0;
-	if (g_d->scripts && p->missed == NULL)
+#ifdef MANX_BIG
+	if (p->missed == NULL)
 		p->missed = xmalloc(CSS_MISSED);
+#endif
 	if (p->missed)
 		css_missed(g_d->sheet, p->missed, 1);
 	css_begin(g_d->sheet, p->media, p->node);
@@ -402,6 +405,15 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 	for (i = 0; i < g_n && !p; i++)
 		if (g_s[i].state == S_NEW)
 			p = &g_s[i];
+	/* all read: one that asked for what a later one gave (--x), again */
+	for (i = 0; i < g_n && !p; i++)
+		if (g_s[i].state == S_DONE && g_s[i].read && g_s[i].missed && g_s[i].late < 3
+			&& css_late(g_d->sheet, g_s[i].missed)) {
+			p = &g_s[i];
+			p->state = S_NEW;
+			p->again = 1;
+			p->late++;
+		}
 	if (p == NULL)
 		return PCSS_IDLE;
 	if (same(p->href, 5, "data:")) {

@@ -357,6 +357,13 @@ static void check_said(void)
 		{ "<style>:root{--a:.5em;--b:var(--a)}.b{margin-left:12px;width:calc(4px*5 + 10px);"
 			RED "}</style><div class=b></div>", 12, 30 },
 		{ "<div style='width:calc((100px - 20px)/2);" RED "'></div>", 0, 40 },
+		{ "<style>:root{--p:calc(1rem/16)}.b{width:calc(var(--p)*30);" RED "}</style><div class=b></div>", 0, 30 },
+		{ "<ul style='display:flex;padding:0;list-style:none'><li style='width:9px;" RED "'></ul>", 0, 9 },
+		{ "<div style='display:flex'><ul style='display:flex;padding:0;list-style:none'>"
+			"<li style='width:9px;" RED "'></ul></div>", 0, 9 },
+		{ "<div style='height:80px'><div style='height:50%'><div style='width:9px;height:50%;background:#f00'>"
+			"</div></div></div>", 0, 9 },
+		{ "<html style='--w:23px'><style>.b{width:var(--w);" RED "}</style><div class=b></div>", 0, 23 },
 		{ "<div style='width:calc(100% * .5);" RED "'></div>", 0, 200 },
 		{ "<div style='margin-inline:20px 30px;" RED "'></div>", 20, 350 },
 		{ "<div style='margin-inline-start:7px;width:9px;" RED "'></div>", 7, 9 },

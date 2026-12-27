@@ -6,6 +6,7 @@
 #include "tags.h"
 #include "css.h"
 #include "tree.h"
+#include "load.h"
 
 static int breaks_line(int tag);
 static int shows_content(int tag);
@@ -603,7 +604,12 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 			int i;
 
 			for (i = h.nattr = 0; i < t->nattr; i++)
-				if (t->attr[i] != ATTR_STYLE && t->attr[i] != ATTR_HIDDEN) {
+				if (t->attr[i] == ATTR_STYLE) {
+					/* (but measures and colours it names) */
+					if (html_stylesheets && strstr(t->value[i], "--")
+						&& (b->d->sheet || (b->d->sheet = css_new()) != NULL))
+						css_root_style(b->d->sheet, t->value[i], 0);
+				} else if (t->attr[i] != ATTR_HIDDEN) {
 					h.attr[h.nattr] = t->attr[i];
 					h.value[h.nattr++] = t->value[i];
 				}

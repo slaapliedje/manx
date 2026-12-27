@@ -149,6 +149,7 @@ struct lay {
 	 * contents of the cell, so that a row stays one line */
 	int cell;
 	unsigned long cell_mark;	/* text_len when the cell began */
+	int pct_deep;			/* said_height's, in itself */
 	nodeid nobox;			/* a flex or grid item laid out on a page
 					 * of its own: its box is drawn around
 					 * the page, not here */
@@ -2066,6 +2067,63 @@ static void emit_pend(struct lay *L, int cb, const struct cbox *c);
 static int positioned(struct lay *L, nodeid id, const struct css_box *b,
 	int block);
 
+static int el_box(struct lay *L, nodeid id, const struct eattr *ea, struct css_box *b);
+
+/* the height of element id's content if its styles say it (-1: they don't): what
+ * a height in % in it is of */
+static long said_height(struct lay *L, nodeid id)
+{
+	struct css_box b;
+	struct eattr ea;
+	nodeid was = L->nobox;
+	long h = -1;
+	int i, m[4], bw[4], pd[4];
+
+	if (id == 0 || L->d->nodes[id].type != NODE_ELEM || L->d->nodes[id].tag == TAG_BODY
+		|| L->d->nodes[id].tag == TAG_HTML || L->pct_deep > 8)
+		return -1;
+	L->nobox = 0;
+	L->pct_deep++;
+	scan_attrs(L->d, id, &ea);
+	if (el_box(L, id, &ea, &b) && (b.set & CSS_B_H) && b.h.u != CSS_U_AUTO
+		&& b.h.u != CSS_U_PCT) {
+		h = box_units(L, b.h, 0);
+		if (b.border_box) {
+			box_sides(L, &b, L->width, m, bw, pd);
+			for (i = 0; i < 4; i += 2)
+				h -= bw[i] + pd[i];
+		}
+		if (h < 0)
+			h = 0;
+	}
+	L->pct_deep--;
+	L->nobox = was;
+	return h;
+}
+
+/* b's heights in %, in pixels where that is known */
+static void pct_heights(struct lay *L, nodeid id, struct css_box *b)
+{
+	struct css_len *l[3];
+	long h;
+	int i, n = 0;
+
+	if ((b->set & CSS_B_H) && b->h.u == CSS_U_PCT)
+		l[n++] = &b->h;
+	if ((b->set & CSS_B_MAXH) && b->maxh.u == CSS_U_PCT)
+		l[n++] = &b->maxh;
+	if ((b->set & CSS_B_MINH) && b->minh.u == CSS_U_PCT)
+		l[n++] = &b->minh;
+	if (n == 0 || (h = said_height(L, L->d->nodes[id].parent)) < 0)
+		return;
+	for (i = 0; i < n; i++) {
+		long v = h * l[i]->v / 100;	/* (tenths of a % of h, in tenths) */
+
+		l[i]->v = (short)(v > 32000 ? 32000 : v < 0 ? 0 : v);
+		l[i]->u = CSS_U_PX;
+	}
+}
+
 /* what the sheet and style="" say of element id's box (only where boxes
  * are drawn): 1 if anything */
 static int el_box(struct lay *L, nodeid id, const struct eattr *ea,
@@ -2096,11 +2154,21 @@ static int el_box(struct lay *L, nodeid id, const struct eattr *ea,
 		css_inline_box(ea->style, b);
 	if ((b->set2 & CSS_B2_MASK) && has_pic(b))
 		b->set &= ~CSS_B_BG;	/* (its colour only in the picture's shape) */
+	if ((b->set & (CSS_B_H | CSS_B_MAXH | CSS_B_MINH)) && L->d->nodes[id].tag != TAG_BODY)
+		pct_heights(L, id, b);
 	if (id == L->nobox) {
 		/* (a flex or grid item on its own page: its box is the item's,
 		 * drawn around the page; what it is stays) */
-		b->set &= CSS_B_DISP | CSS_B_LH;
-		b->set2 &= CSS_B2_WS;
+		if (L->d->nodes[id].tag == TAG_IMG && (b->set & CSS_B_H) && b->h.u != CSS_U_PCT
+			&& (b->set & CSS_B_W) && b->w.u == CSS_U_PCT) {
+			/* (a picture as high as said, as wide as its item) */
+			b->w.v = 1000;
+			b->set &= CSS_B_DISP | CSS_B_LH | CSS_B_W | CSS_B_H;
+			b->set2 &= CSS_B2_WS | CSS_B2_OFIT;
+		} else {
+			b->set &= CSS_B_DISP | CSS_B_LH;
+			b->set2 &= CSS_B2_WS;
+		}
 	}
 	return b->set != 0 || b->set2 != 0 || b->set3 != 0;
 }
@@ -3246,6 +3314,19 @@ static int enter(struct lay *L, nodeid id, int depth)
 		sv->para_mark = L->p->text_len;
 		sv->para_line = here_line(L);
 	}
+	if (s.indent && L->m && L->nomarker && (tag == TAG_UL || tag == TAG_OL)) {
+		/* (a list's indentation is its padding: one it is given is in its
+		 * box; while it has markers, there is room for them) */
+		struct css_box own = bx;
+
+		if (L->nobox == id) {		/* (its item has it) */
+			L->nobox = 0;
+			el_box(L, id, &ea, &own);
+			L->nobox = id;
+		}
+		if (own.set & CSS_B_P(3))
+			s.indent = 0;
+	}
 	L->indent += s.indent * L->em;
 	if (s.pre)
 		L->pre = 1;
@@ -3254,7 +3335,7 @@ static int enter(struct lay *L, nodeid id, int depth)
 		list_begin(L, id, tag);
 		sv->list = 1;
 	}
-	L->attr |= s.attr;
+	L->attr |= ct.weight == CSS_FW_AS_IS ? s.attr & ~SA_BOLD : s.attr;
 	/* <font color=> (a sheet's colour, in text_look, beats it) */
 	if (tag == TAG_FONT) {
 		unsigned long rgb;
