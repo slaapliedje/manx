@@ -2523,6 +2523,8 @@ int scr_zoom(void)
 	wind_get_grect(win, WF_CURRXYWH, &now);
 	wind_get_grect(win, WF_FULLXYWH, &full);
 	wind_get_grect(win, WF_PREVXYWH, &prev);
+	if (prev.g_w < 320 || prev.g_h < 160)	/* the size of its icon, perhaps */
+		prev = full;
 	wind_set_grect((short)win, WF_CURRXYWH,
 		memcmp(&now, &full, sizeof now) == 0 ? &prev : &full);
 	work_area();
@@ -3032,18 +3034,29 @@ static void events(long ms)
 int scr_getkey(int timeout_ms)
 {
 	unsigned long t0 = os_msec();
+	static int told_c, told_r;	/* the size the caller has heard of */
 
 	for (;;) {
 		long left = -1;
 
 		if (closing)
 			return K_CLOSE;
-		if (kq_n)
+		if (kq_n) {
+			told_c = 0;
 			return pop_key();
-		/* a size change: let the caller look */
-		if (sized && (cols_fit() != scr_cols || rows_fit() != scr_rows))
-			return -1;
-		sized = 0;
+		}
+		/* a size change: let the caller look, but once: a prompt
+		   can't do anything about it, and asked again at once, for ever */
+		if (sized && (cols_fit() != scr_cols || rows_fit() != scr_rows)) {
+			if (told_c != cols_fit() || told_r != rows_fit()) {
+				told_c = cols_fit();
+				told_r = rows_fit();
+				return -1;
+			}
+		} else {
+			sized = 0;
+			told_c = 0;
+		}
 		if (timeout_ms >= 0) {
 			left = (long)timeout_ms - (long)(os_msec() - t0);
 			if (left <= 0) {
