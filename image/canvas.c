@@ -338,6 +338,11 @@ void canvas_path(struct canvas *c, const float *p, size_t n, const struct cv_pai
 	xfree(px);
 }
 
+static int is_whole(double v)		/* (as a double: TOS's library has no float ones) */
+{
+	return floor(v) == v;
+}
+
 int canvas_rect(struct canvas *c, float x, float y, float w, float h, unsigned long rgba,
 	float alpha, int op)
 {
@@ -356,7 +361,7 @@ int canvas_rect(struct canvas *c, float x, float y, float w, float h, unsigned l
 	y = tame(y);
 	w = tame(x + w);		/* (where it ends) */
 	h = tame(y + h);
-	if (all_over(op) || x != (float)floor(x) || y != (float)floor(y) || w != (float)floor(w) || h != (float)floor(h))
+	if (all_over(op) || !is_whole(x) || !is_whole(y) || !is_whole(w) || !is_whole(h))
 		return 0;
 	x0 = x < 0 ? 0 : (int)x;
 	y0 = y < 0 ? 0 : (int)y;
