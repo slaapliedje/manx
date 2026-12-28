@@ -409,7 +409,7 @@ build/test/test_snprintf: tests/test_snprintf.c os/sysv4/snprintf.c
 # stored/empty streams) when the corpus is there
 INFLATE_PAGES = $(wordlist 1,6,$(wildcard build/corpus/*.html))
 
-test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch $(B)/jsrun
+test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch $(B)/jsrun $(B)/manxmail
 	@for t in $(filter-out build/test/test_inflate build/test/test_image build/test/test_pss build/test/test_dom,$(TESTS)) build/test/test_snprintf; do $$t || exit 1; done
 	build/test/test_inflate $$(python3 tests/gen_deflate.py build/test/deflate $(INFLATE_PAGES))
 	@mkdir -p build/test/img
