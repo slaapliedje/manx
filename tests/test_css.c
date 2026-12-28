@@ -569,6 +569,35 @@ int main(void)
 		check("layer nested", "@layer a{@layer b{.x{display:none}}}", B, "a||c|");
 		check("layer nameless", "@layer {.x{display:none}}", B, "a||c|");
 		check("layer in media", "@media (min-width:1px){@layer a{.x{display:none}}} .x{display:block}", B, "a||b||c|");
+
+		/* the place among siblings */
+		{
+			const char *P = "<div><p>a</p><p class=x>b</p><p>c</p><p>d</p></div>";
+
+			check("first-child", "p:first-child{display:none}", P, "b||c||d|");
+			check("last-child", "p:last-child{display:none}", P, "a||b||c|");
+			check("nth-child(2)", "p:nth-child(2){display:none}", P, "a||c||d|");
+			check("nth-child(odd)", "p:nth-child(odd){display:none}", P, "b||d|");
+			check("nth-child(2n)", "p:nth-child(2n){display:none}", P, "a||c|");
+			check("nth-child(n+3)", "p:nth-child(n+3){display:none}", P, "a||b|");
+			check("nth-child(-n+2)", "p:nth-child(-n+2){display:none}", P, "c||d|");
+			check("nth-child spaced", "p:nth-child( 2n + 1 ){display:none}", P, "b||d|");
+			check("nth-last-child(1)", "p:nth-last-child(1){display:none}", P, "a||b||c|");
+			check("nth-last-child(2)", "p:nth-last-child(2){display:none}", P, "a||b||d|");
+			check("nth-child of S: not followed", "p:nth-child(1 of .x){display:none}", P, "a||b||c||d|");
+			check("class and first-child", ".x:first-child{display:none}", P, "a||b||c||d|");
+			check("child combinator and last-child", "div > p:last-child{display:none}", P, "a||b||c|");
+			check("only-child", "p:only-child{display:none}",
+				"<div><p>a</p></div><div><p>b</p><p>c</p></div>", "b||c|");
+			check("first-of-type", "p:first-of-type{display:none}",
+				"<div><div>x</div><p>a</p><p>b</p></div>", "x||b|");
+			check("last-of-type", "p:last-of-type{display:none}",
+				"<div><p>a</p><p>b</p><div>x</div></div>", "a||x|");
+			check("nth-of-type(2)", "p:nth-of-type(2){display:none}",
+				"<div><div>x</div><p>a</p><p>b</p></div>", "x||a|");
+			check("first-child past text", "p:first-child{display:none}",
+				"<div> <p>a</p><p>b</p></div>", "b|");
+		}
 	}
 	check("media not print", "@media not print{.p{display:none}}", "<p class=p>a</p><p>b</p>", "b|");
 	check("media unknown", "@media (prefers-color-scheme: dark){.p{display:none}}",

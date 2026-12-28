@@ -65,6 +65,12 @@
 #define CPOOL_MAX	BIG(131072, 1048576)		/* content: values, and url()s, all rules */
 #define MAX_URLS	BIG(32, 64)		/* sheets' URLs (url()s are relative to) */
 
+#define NTH_FIRST	1		/* :first-child */
+#define NTH_LAST	2		/* :last-child */
+#define NTH_N		4		/* :nth-child(an+b) */
+#define NTH_END		8		/* ... counted from the end */
+#define NTH_TYPE	16		/* ... among those of its tag (-of-type) */
+
 struct cmp {
 	unsigned long id;		/* #id's hash; 0: none */
 	unsigned long cls[3];		/* .class hashes */
@@ -76,6 +82,8 @@ struct cmp {
 	unsigned char comb;		/* to the compound on its left: ' ', '>',
 					 * '+' or '~' */
 	unsigned char pseudo;		/* (the subject's) ::before 1, ::after 2 */
+	unsigned char nth;		/* NTH_*: its place among its siblings */
+	short na, nb;			/* :nth-child(an+b) */
 #ifdef MANX_BIG
 	/* :not(.a), :not([b]) */
 	unsigned char nnot, notattr, notop;	/* (as attr[], aop[]; 0: none) */
@@ -1674,6 +1682,68 @@ static int read_name(const char **pp, const char *e, char *out, int cap)
  * One selector, p to e, compiled into out[], the subject first: the
  * count, or 0 when it can't be used (anything Manx doesn't follow).
  */
+/* :nth-child's "an+b", "odd", "even", "3", "-n+2", " 2n + 1 " up to the
+ * ')': *a, *b, and *pp past it. "of S" isn't followed */
+static int nth_parse(const char **pp, const char *e, short *a, short *b)
+{
+	const char *p = *pp;
+	long va = 0, vb = 0;
+	int sign = 1, digits = 0;
+
+	while (p < e && is_space((unsigned char)*p))
+		p++;
+	if (e - p >= 3 && strncmp(p, "odd", 3) == 0) {
+		va = 2;
+		vb = 1;
+		p += 3;
+	} else if (e - p >= 4 && strncmp(p, "even", 4) == 0) {
+		va = 2;
+		p += 4;
+	} else {
+		if (p < e && (*p == '+' || *p == '-'))
+			sign = *p++ == '-' ? -1 : 1;
+		while (p < e && *p >= '0' && *p <= '9') {
+			va = va * 10 + (*p++ - '0');
+			digits = 1;
+			if (va > 30000)
+				return 0;
+		}
+		if (p < e && lower((unsigned char)*p) == 'n') {
+			p++;
+			va = (digits ? va : 1) * sign;
+			while (p < e && is_space((unsigned char)*p))
+				p++;
+			if (p < e && (*p == '+' || *p == '-')) {
+				int s2 = *p++ == '-' ? -1 : 1;
+
+				while (p < e && is_space((unsigned char)*p))
+					p++;
+				if (!(p < e && *p >= '0' && *p <= '9'))
+					return 0;
+				while (p < e && *p >= '0' && *p <= '9') {
+					vb = vb * 10 + (*p++ - '0');
+					if (vb > 30000)
+						return 0;
+				}
+				vb *= s2;
+			}
+		} else {
+			if (!digits)
+				return 0;
+			vb = va * sign;
+			va = 0;
+		}
+	}
+	while (p < e && is_space((unsigned char)*p))
+		p++;
+	if (p == e || *p != ')')
+		return 0;
+	*a = (short)va;
+	*b = (short)vb;
+	*pp = p + 1;
+	return 1;
+}
+
 static int compile(const char *p, const char *e, struct cmp *out, unsigned long *spec)
 {
 	struct cmp left[SEL_CMPS];
@@ -1792,6 +1862,31 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 				if (p == e || *p != ')')
 					return 0;
 				p++;
+			} else if (strcmp(name, "first-child") == 0) {
+				cur.nth |= NTH_FIRST;
+			} else if (strcmp(name, "last-child") == 0) {
+				cur.nth |= NTH_LAST;
+			} else if (strcmp(name, "only-child") == 0) {
+				cur.nth |= NTH_FIRST | NTH_LAST;
+			} else if (strcmp(name, "first-of-type") == 0) {
+				cur.nth |= NTH_FIRST | NTH_TYPE;
+			} else if (strcmp(name, "last-of-type") == 0) {
+				cur.nth |= NTH_LAST | NTH_TYPE;
+			} else if (strcmp(name, "only-of-type") == 0) {
+				cur.nth |= NTH_FIRST | NTH_LAST | NTH_TYPE;
+			} else if ((strcmp(name, "nth-child") == 0 || strcmp(name, "nth-last-child") == 0
+				|| strcmp(name, "nth-of-type") == 0 || strcmp(name, "nth-last-of-type") == 0)
+				&& p < e && *p == '(') {
+				const char *q = p + 1;
+
+				if ((cur.nth & NTH_N) || !nth_parse(&q, e, &cur.na, &cur.nb))
+					return 0;
+				cur.nth |= NTH_N;
+				if (strncmp(name, "nth-last", 8) == 0)
+					cur.nth |= NTH_END;
+				if (strstr(name, "of-type"))
+					cur.nth |= NTH_TYPE;
+				p = q;
 			} else if (strcmp(name, "root") == 0) {
 				if (cur.tag && cur.tag != TAG_HTML)
 					return 0;
@@ -5265,6 +5360,33 @@ static int cmp_match(const struct cmp *c, const struct doc *d, const struct elin
 			return 0;
 	}
 #endif
+	if (c->nth) {			/* its place among its parent's elements */
+		nodeid b;
+		int idx = 0, cnt = 0;
+
+		for (b = DOC_NODE(d, DOC_NODE(d, e->node)->parent)->first; b; b = DOC_NODE(d, b)->next) {
+			if (DOC_NODE(d, b)->type != NODE_ELEM)
+				continue;
+			if ((c->nth & NTH_TYPE) && DOC_NODE(d, b)->tag != DOC_NODE(d, e->node)->tag)
+				continue;
+			cnt++;
+			if (b == e->node)
+				idx = cnt;
+		}
+		if (idx == 0)
+			return 0;
+		if ((c->nth & NTH_FIRST) && idx != 1)
+			return 0;
+		if ((c->nth & NTH_LAST) && idx != cnt)
+			return 0;
+		if (c->nth & NTH_N) {
+			long i = (c->nth & NTH_END) ? cnt - idx + 1 : idx;
+
+			if (c->na == 0 ? i != c->nb
+				: (i - c->nb) % c->na != 0 || (i - c->nb) / c->na < 0)
+				return 0;
+		}
+	}
 	return 1;
 }
 

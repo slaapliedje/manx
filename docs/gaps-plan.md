@@ -41,11 +41,12 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   (Done 2026-12-28, all three in one commit: layers rank by first
   mention, nested and dotted names agree, unlayered wins, reversed
   for !important; 24 checks in test_css.)
-- [ ] **1.4 Structural pseudo-classes.** `:first-child`, `:last-child`,
+- [x] **1.4 Structural pseudo-classes.** `:first-child`, `:last-child`,
   `:only-child`, `:nth-child(an+b)`, `:nth-of-type`, `:nth-last-child`
   in style/css.c's compiler; the tree has sibling order. S. `:has()` is
   not planned until a wanted site needs it (it walks subtrees per
-  match).
+  match). (Done 2026-12-28: the six -child/-of-type ones and the four
+  nth- forms with an+b; 18 checks.)
 - [ ] **1.5 :checked and :hover.** `:checked` from the field state the
   forms layer holds, with a relayout when a box is toggled: the hidden
   checkbox hamburger menu then opens and closes. `:hover` is real on the
