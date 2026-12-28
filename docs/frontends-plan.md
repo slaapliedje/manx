@@ -638,3 +638,89 @@ and gemlib programs as they are. Settle the transport with the TOS/x86
 session before any front-end work; the off-load path makes the K6 the
 same case as the TT over serial.
 
+## 11. Gaps against a modern browser (the user, 2026-12-28)
+
+Surveyed on main at bff2fd3 (0.10.0 plus two commits), by reading the
+tree, not by running sites. What is there: HTTP/1.1 with pooled
+connections, gzip and deflate, TLS 1.2 and 1.3, Basic authentication,
+cookies (RFC 6265), a disk cache, same-origin Referer; a streaming HTML
+parser into a 1.2 MB document; CSS with 435 property names, floats,
+flex, grid, positioned boxes including sticky and fixed, z-index,
+@media and @supports, var(), calc(), clamp(), object-fit, :where, :is,
+:not, :focus, :target, ::before and ::after; GIF, PNG, JPEG, WebP, and
+on the fast targets SVG and canvas; forms with multipart uploads;
+QuickJS-ng with a DOM of some 4,600 lines (selectors, events, timers,
+fetch and XMLHttpRequest, storage, history, the three observers, custom
+elements, a simplified open shadow DOM, Intl, canvas 2D) on the host,
+Windows and TOS/x86 builds; the block and hide lists; bookmarks,
+history, find, save, downloads, feeds, text zoom.
+
+**What keeps sites from working.**
+
+- *Scripts.* A script larger than `javascript_max_kb` (1 MB) is not
+  run, and a modern bundle is 1-5 MB. No WebSocket, Worker,
+  WebAssembly, IndexedDB or service worker. The shadow DOM is a stand-in
+  (an element is its own shadow), so component libraries (Lit,
+  Shoelace, Polymer sites such as YouTube) misrender. The DOM's
+  maturity is the standing item of §9: two sites known to work, many
+  not; measure on a dozen more.
+- *Frames.* `<iframe>` is skipped whole: embedded players, comment
+  systems, payment and consent frames are invisible. The cheap step is
+  the frame's URL as a link; loading the frame as a document inside the
+  page is the real one, for the fast targets.
+- *At-rules the sheet parser drops.* Unknown at-rule blocks are skipped
+  with their contents (@font-face, @keyframes, @page); if `@layer {}`
+  and `@container {}` go the same way, a Tailwind v4 or modern-framework
+  site loses its whole sheet. Check first; @layer is a few lines (the
+  block's rules in order, layered before unlayered).
+- *Character sets.* UTF-8, Latin-1 and windows-1252 only. The other
+  8-bit sets (ISO-8859-x, KOI8-R) are 128-entry tables; Shift_JIS,
+  EUC-KR and GBK are large and for the fast targets.
+- *Media.* `<video>` and `<audio>` show nothing; a link to the file
+  would let the user save or hand it to a player.
+- *Network.* No proxy setting (§10 (4)), no IPv6, no Brotli, no
+  Digest authentication, no HTTP/2 or 3, no Range requests, no HSTS or
+  OCSP. Of these only the proxy and, for the JavaScript WebSocket, a
+  socket upgrade change what works; the rest change speed or margins.
+
+**What makes pages look wrong.**
+
+- *CSS.* No `:hover`, `:checked`, `:nth-child`, `:has`: CSS-only menus
+  (the hamburger as a hidden checkbox) stay stuck. No `@font-face`:
+  icon fonts (Font Awesome, Material Icons) are blank where a TrueType
+  front end could draw them (TOS/x86, Windows). No transforms,
+  transitions, animations, border-radius, box-shadow, opacity,
+  gradients (the colour is approximated), background-size,
+  text-overflow, multi-column; overflow other than hidden; CSS tables
+  of more than one row; no `direction`, `writing-mode` or bidi, so
+  Arabic and Hebrew pages are wrong.
+- *Text on X11.* Core bitmap fonts: no TrueType, no anti-aliasing, no
+  emoji, Unicode as far as the installed fonts go. Windows (GDI) and
+  TOS/x86 (stb_truetype) draw TrueType. Xft or FreeType on Linux and
+  IRIX is part of the Motif and GTK chrome work (§7).
+- *Pictures.* Animated GIF and WebP show their first frame; no AVIF
+  (not advertised, so servers send JPEG or WebP; fine). SVG and canvas
+  only on the fast targets, by design.
+- *Size.* The 1.2 MB document cap truncates very long pages; the
+  reader route (§9, FrogFind) is the answer on the small machines.
+
+**What the chrome lacks.** One page at a time: no tabs or second
+window. No print, no password manager or form autofill, no reader
+mode, no session restore, no settings dialog (the config file), no
+certificate viewer, no inspector (there is `javascript_log` and the
+source view). Accessibility is the terminal program.
+
+**Platforms.** No native Mac front end (XQuartz runs xmanx); Motif and
+GTK chrome per §7 and §3. Not worth doing on any target: WebGL, WebRTC,
+DRM, extensions, sync, push notifications, HTTP/3.
+
+**Order suggested.** (1) @layer and @container, after checking what the
+parser does with them; (2) the script size cap off on the fast targets
+and the DOM measured on a dozen sites (§9's item 2); (3) iframes as
+links, then as documents; (4) `:checked`, `:hover` (as "never" or as
+the focused element), `:nth-child`, `text-overflow`, and `@font-face`
+on the TrueType front ends; (5) the 8-bit character sets; (6) Xft on
+X11 with the chrome work; (7) tabs or windows in xmanx, the proxy
+setting and the parameter stripping of §10; (8) bidi and WebSocket when
+a wanted site needs them.
+
