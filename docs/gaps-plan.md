@@ -26,18 +26,21 @@ Checked 2026-12-28 with a throwaway test on main: rules inside
 harmless; `@container {}` and `@scope {}` blocks are dropped whole;
 `@font-face` and `@keyframes` are skipped without harm to what follows.
 
-- [ ] **1.1 @container.** style/css.c: parse it like `@media`. First
+- [x] **1.1 @container.** style/css.c: parse it like `@media`. First
   version evaluates the size query against the viewport, as if the
   container were the page: right for page-level containers, wrong for
   narrow sidebars, and better than dropping the rules. A later version
   evaluates against the nearest `container-type` ancestor's width at
   layout time. S for the first. Done when test_css has checks for both
   branches and a container-query demo page renders.
-- [ ] **1.2 @scope.** Rewrite `@scope (root) { sel {...} }` as
+- [x] **1.2 @scope.** Rewrite `@scope (root) { sel {...} }` as
   `root sel {...}` on the way in (the upper limit ignored). S.
-- [ ] **1.3 @layer precedence.** Verify that unlayered rules beat
+- [x] **1.3 @layer precedence.** Verify that unlayered rules beat
   layered ones and that layers rank by first appearance; if not, give a
   rule a layer index that sorts before position. S.
+  (Done 2026-12-28, all three in one commit: layers rank by first
+  mention, nested and dotted names agree, unlayered wins, reversed
+  for !important; 24 checks in test_css.)
 - [ ] **1.4 Structural pseudo-classes.** `:first-child`, `:last-child`,
   `:only-child`, `:nth-child(an+b)`, `:nth-of-type`, `:nth-last-child`
   in style/css.c's compiler; the tree has sibling order. S. `:has()` is

@@ -49,7 +49,8 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   `list-style:none`), and how they want text to look: colours (names,
   `#hex`, `rgb()`, `hsl()`, `var()` from `:root`), bold, italics,
   underline, centred and right-aligned text. From `<style>`, linked
-  sheets and `style=""`, with `@media` widths and the cascade; never page
+  sheets and `style=""`, with `@media` widths, `@container` (met by the
+  page's width), `@scope`, `@layer` and the cascade; never page
   layout. `xmanx` shows the colours (darkened if too pale to read on
   white); a terminal shows the clear ones in its own eight and keeps its
   own colour for greys, so text reads on any background.

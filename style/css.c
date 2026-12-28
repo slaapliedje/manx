@@ -54,6 +54,10 @@
 #define PRELUDE_MAX	1024		/* a longer selector list is dropped */
 #define DECLS_MAX	BIG(2048, 65536)	/* declaration bytes looked at */
 #define MAX_GROUPS	16		/* @media/@supports nesting */
+#define MAX_LAYERS	BIG(32, 128)	/* @layer names, in order of first mention */
+#define NO_LAYER	0xFFFF		/* a rule outside every layer */
+#define SCOPE_MAX	256		/* the @scope prefixes, comma-separated */
+#define SCOPE_RULE_MAX	BIG(2048, 8192)	/* a scoped rule's selectors, rewritten */
 #define SEL_CMPS	6		/* compounds in one selector */
 #define NBUCKET		BIG(1024, 4096)
 #define MEDIA_ALTS	4
@@ -103,6 +107,7 @@ struct rule {
 	unsigned long order;
 	unsigned short cmp, ncmp;	/* s->cmps[cmp...], the subject first */
 	unsigned short media;		/* 0: all; else s->media[media - 1] */
+	unsigned short layer;		/* its @layer's rank; NO_LAYER outside one */
 	unsigned char disp, vis, ls;	/* CSS_SHOW / CSS_HIDE / CSS_UNSET */
 	unsigned char disp_imp, vis_imp, ls_imp;	/* !important */
 	struct tdecl t;			/* the look of text */
@@ -245,6 +250,12 @@ struct css_sheet {
 	int dlen;
 	unsigned short group[MAX_GROUPS];	/* media of each open group */
 	int ngroups, base;		/* base: the <style media>'s */
+	unsigned short glayer[MAX_GROUPS];	/* each open group's layer */
+	int slen[MAX_GROUPS];		/* sbuf_n before each group opened */
+	char sbuf[SCOPE_MAX];		/* the @scope prefixes, comma-separated */
+	int sbuf_n;
+	unsigned long layers[MAX_LAYERS];	/* name hashes, in order of first mention */
+	int nlayers;
 	/* the last element matched and its ancestors, root first: the layout
 	 * goes through the tree in order, so the next one's are mostly here */
 	struct elinfo path[PATH_DEPTH];
@@ -681,6 +692,217 @@ static int media_ok(const struct css_sheet *s, unsigned short id, int vw)
 static unsigned short cur_media(const struct css_sheet *s)
 {
 	return s->ngroups ? s->group[s->ngroups - 1] : 0;
+}
+
+/* the end of the piece of a comma-separated list starting at p */
+static const char *alt_end(const char *p, const char *end)
+{
+	int paren = 0;
+
+	for (; p < end; p++) {
+		if (*p == '(')
+			paren++;
+		else if (*p == ')')
+			paren--;
+		else if (*p == ',' && paren <= 0)
+			break;
+	}
+	return p;
+}
+
+/* "@container card (inline-size > 30em) or (...)": as a media query of
+ * the page's width. The container's own width isn't known when the
+ * sheet is read; the page's is right for page-level containers and
+ * better than dropping the rules. Style queries never hold */
+static unsigned short parse_container(struct css_sheet *s, const char *q, size_t n)
+{
+	char b[PRELUDE_MAX];
+	size_t i = 0, o = 0;
+
+	while (i < n && is_space((unsigned char)q[i]))
+		i++;
+	if (i < n && q[i] != '(') {		/* the container's name, unless a keyword */
+		size_t j = i;
+
+		while (j < n && is_name((unsigned char)q[j]))
+			j++;
+		if (!starts(q + i, j - i, "not") && !starts(q + i, j - i, "and")
+			&& !starts(q + i, j - i, "or"))
+			i = j;
+	}
+	for (; i < n && o < sizeof b - 8; i++) {
+		if (n - i >= 11 && strncmp(q + i, "inline-size", 11) == 0) {
+			memcpy(b + o, "width", 5);
+			o += 5;
+			i += 10;
+		} else if (q[i] == 'o' && i > 0 && i + 2 < n && q[i + 1] == 'r'
+			&& is_space((unsigned char)q[i - 1]) && is_space((unsigned char)q[i + 2])) {
+			b[o++] = ',';		/* "a or b": alternatives */
+			i++;
+		} else
+			b[o++] = q[i];
+	}
+	return parse_media(s, b, o);
+}
+
+/* --- @layer, @scope ------------------------------------------------------- */
+
+static unsigned short cur_layer(const struct css_sheet *s)
+{
+	return s->ngroups ? s->glayer[s->ngroups - 1] : NO_LAYER;
+}
+
+/* the rank of layer name[0..n) (added if new; "a.b" is b inside a);
+ * parent: the enclosing layer's, NO_LAYER at the top. Nameless: new
+ * each time. Layers rank in order of first mention; a later one wins */
+static unsigned short layer_rank(struct css_sheet *s, const char *name, size_t n,
+	unsigned short parent)
+{
+	unsigned long h;
+	size_t k;
+	int i;
+
+	while (n && is_space((unsigned char)*name)) {
+		name++;
+		n--;
+	}
+	while (n && is_space((unsigned char)name[n - 1]))
+		n--;
+	for (k = 0; k < n && name[k] != '.'; k++)
+		;
+	if (k < n) {
+		parent = layer_rank(s, name, k, parent);
+		return layer_rank(s, name + k + 1, n - k - 1, parent);
+	}
+	if (n == 0)
+		h = ((unsigned long)s->nlayers << 1) | 0x80000000UL;	/* (even) */
+	else
+		h = (hash_bytes(name, n) ^ ((unsigned long)(parent + 1) * 0x9E3779B1UL)) | 1;
+	h &= 0xFFFFFFFFUL;
+	for (i = 0; i < s->nlayers; i++)
+		if (s->layers[i] == h)
+			return (unsigned short)i;
+	if (s->nlayers == MAX_LAYERS)
+		return (unsigned short)(MAX_LAYERS - 1);
+	s->layers[s->nlayers] = h;
+	return (unsigned short)s->nlayers++;
+}
+
+/* "@layer a, b.c;": the names, in that order */
+static void layer_statement(struct css_sheet *s, const char *p, size_t n)
+{
+	unsigned short parent = cur_layer(s);
+	const char *a, *e, *end = p + n;
+
+	for (a = p; a < end; a = e + 1) {
+		e = alt_end(a, end);
+		layer_rank(s, a, (size_t)(e - a), parent);
+	}
+}
+
+/* "@scope (.a, .b) to (.c) {": the roots become prefixes of the group's
+ * selectors, joined to the prefixes already open (the limit is not
+ * kept). 0 when they don't fit, and the block is skipped */
+static int push_scope(struct css_sheet *s, const char *q, size_t n)
+{
+	char nb[SCOPE_MAX];
+	const char *r, *re, *rend, *x, *xe;
+	size_t i = 0;
+	int depth, nn = 0;
+
+	while (i < n && q[i] != '(')
+		i++;
+	if (i == n)
+		return 1;			/* "@scope {": the sheet's root, as is */
+	r = q + i + 1;
+	for (rend = r, depth = 1; rend < q + n && depth; rend++) {
+		if (*rend == '(')
+			depth++;
+		else if (*rend == ')')
+			depth--;
+	}
+	if (depth)
+		return 0;
+	rend--;
+	for (; r < rend; r = re + 1) {
+		const char *a, *z;
+
+		re = alt_end(r, rend);
+		for (a = r; a < re && is_space((unsigned char)*a); a++)
+			;
+		for (z = re; z > a && is_space((unsigned char)z[-1]); z--)
+			;
+		if (a == z)
+			continue;
+		if (s->sbuf_n == 0) {
+			if (nn + (z - a) + 1 > SCOPE_MAX)
+				return 0;
+			if (nn)
+				nb[nn++] = ',';
+			memcpy(nb + nn, a, (size_t)(z - a));
+			nn += (int)(z - a);
+		} else for (x = s->sbuf; x < s->sbuf + s->sbuf_n; x = xe + 1) {
+			xe = alt_end(x, s->sbuf + s->sbuf_n);
+			if (nn + (xe - x) + 1 + (z - a) + 1 > SCOPE_MAX)
+				return 0;
+			if (nn)
+				nb[nn++] = ',';
+			memcpy(nb + nn, x, (size_t)(xe - x));
+			nn += (int)(xe - x);
+			nb[nn++] = ' ';
+			memcpy(nb + nn, a, (size_t)(z - a));
+			nn += (int)(z - a);
+		}
+	}
+	if (nn == 0)
+		return 1;
+	memcpy(s->sbuf, nb, (size_t)nn);
+	s->sbuf_n = nn;
+	return 1;
+}
+
+/* a rule's selectors inside @scope: each prefixed by each root (":scope"
+ * is the root itself). What fits in out; its length */
+static int scope_rewrite(const struct css_sheet *s, const char *pre, int plen,
+	char *out, int cap)
+{
+	const char *p, *e, *x, *xe, *end = pre + plen;
+	int n = 0;
+
+	for (p = pre; p < end; p = e + 1) {
+		const char *a, *z;
+		int scoped;
+
+		e = alt_end(p, end);
+		for (a = p; a < e && is_space((unsigned char)*a); a++)
+			;
+		for (z = e; z > a && is_space((unsigned char)z[-1]); z--)
+			;
+		if (a == z)
+			continue;
+		scoped = z - a >= 6 && strncmp(a, ":scope", 6) == 0;
+		for (x = s->sbuf; x < s->sbuf + s->sbuf_n; x = xe + 1) {
+			int need;
+
+			xe = alt_end(x, s->sbuf + s->sbuf_n);
+			need = (int)(xe - x) + (int)(z - a) + 2;
+			if (n + need >= cap)
+				return n;
+			if (n)
+				out[n++] = ',';
+			memcpy(out + n, x, (size_t)(xe - x));
+			n += (int)(xe - x);
+			if (scoped) {
+				memcpy(out + n, a + 6, (size_t)(z - a - 6));
+				n += (int)(z - a - 6);
+			} else {
+				out[n++] = ' ';
+				memcpy(out + n, a, (size_t)(z - a));
+				n += (int)(z - a);
+			}
+		}
+	}
+	return n;
 }
 
 /* --- colours ---------------------------------------------------------------- */
@@ -4295,6 +4517,7 @@ static void file_scopes(struct css_sheet *s, unsigned short media, int late, int
 		q->r.cmp = (unsigned short)s->ncmps;
 		q->r.ncmp = (unsigned short)n;
 		q->r.media = media;
+		q->r.layer = cur_layer(s);
 		q->var = from;
 		q->nvar = s->nsvars - from;
 		s->ncmps += n;
@@ -4316,7 +4539,7 @@ static void end_rule(struct css_sheet *s)
 	const char *d = s->decl, *p, *e;
 	int disp = 0, vis = 0, ls = 0, disp_imp = 0, vis_imp = 0, ls_imp = 0;
 	int global = -1;		/* a :root/html/body rule: not known yet */
-	unsigned short media = cur_media(s);
+	unsigned short media = cur_media(s), layer = cur_layer(s);
 	struct tdecl t;
 	struct bdecl bd;
 	int boxes, box = -1, cont_imp = 0;
@@ -4535,6 +4758,12 @@ static void end_rule(struct css_sheet *s)
 	/* the selectors */
 	pre = s->pre;
 	plen = s->plen;
+	if (s->sbuf_n) {		/* inside @scope: the roots before each */
+		static char scb[SCOPE_RULE_MAX];
+
+		plen = scope_rewrite(s, pre, plen, scb, (int)sizeof scb);
+		pre = scb;
+	}
 #ifdef MANX_BIG
 	if (has_is(pre, plen)) {
 		static char xb[16384];
@@ -4599,6 +4828,7 @@ static void end_rule(struct css_sheet *s)
 		r->cmp = (unsigned short)s->ncmps;
 		r->ncmp = (unsigned short)n;
 		r->media = media;
+		r->layer = layer;
 		r->disp = (unsigned char)disp;
 		r->vis = (unsigned char)vis;
 		r->disp_imp = (unsigned char)disp_imp;
@@ -4653,21 +4883,30 @@ static void open_block(struct css_sheet *s)
 	n = s->plen;
 	s->depth = 0;
 	if (n && *p == '@') {
-		unsigned short m = cur_media(s);
-		int keep = 1;
+		unsigned short m = cur_media(s), lay = cur_layer(s);
+		int keep = 1, sl = s->sbuf_n;
 
 		if (starts(p + 1, (size_t)(n - 1), "media"))
 			m = both_media(s, m, parse_media(s, p + 6, (size_t)(n - 6)));
+		else if (starts(p + 1, (size_t)(n - 1), "container"))
+			m = both_media(s, m, parse_container(s, p + 10, (size_t)(n - 10)));
+		else if (starts(p + 1, (size_t)(n - 1), "layer"))
+			lay = layer_rank(s, p + 6, (size_t)(n - 6), lay);
+		else if (starts(p + 1, (size_t)(n - 1), "scope"))
+			keep = push_scope(s, p + 6, (size_t)(n - 6));
 		else if (!starts(p + 1, (size_t)(n - 1), "supports")
-			&& !starts(p + 1, (size_t)(n - 1), "layer")
 			&& !starts(p + 1, (size_t)(n - 1), "document")
 			&& !starts(p + 1, (size_t)(n - 1), "-moz-document"))
 			keep = 0;	/* @font-face, @keyframes, @page... */
 		if (keep && s->ngroups < MAX_GROUPS) {
+			s->slen[s->ngroups] = sl;
+			s->glayer[s->ngroups] = lay;
 			s->group[s->ngroups++] = m;
 			s->state = P_PRELUDE;
-		} else
+		} else {
+			s->sbuf_n = sl;
 			s->state = P_SKIP;	/* (its } ends the skip) */
+		}
 		s->plen = 0;
 		s->plong = 0;
 		return;
@@ -4722,14 +4961,18 @@ static void put(struct css_sheet *s, int c)
 			int k = cdo_skip(s->pre, s->plen);
 
 			if (k < s->plen && s->pre[k] == '@') {
+				if (starts(s->pre + k + 1, (size_t)(s->plen - k - 1), "layer"))
+					layer_statement(s, s->pre + k + 6, (size_t)(s->plen - k - 6));
 				s->plen = 0;
 				s->plong = 0;
 				return;
 			}
 		}
 		if (c == '}') {			/* a group ends */
-			if (s->ngroups > s->base)
+			if (s->ngroups > s->base) {
 				s->ngroups--;
+				s->sbuf_n = s->slen[s->ngroups];
+			}
 			s->plen = 0;
 			s->plong = 0;
 			return;
@@ -4794,6 +5037,7 @@ void css_begin(struct css_sheet *s, const char *media, nodeid pos)
 	s->depth = s->quote = s->esc = s->slash = s->star = s->comment = 0;
 	s->plen = s->plong = s->dlen = 0;
 	s->ngroups = s->base = 0;
+	s->sbuf_n = 0;
 	if (media) {
 		m = parse_media(s, media, strlen(media));
 		if (m == 0xFFFF || (m && s->media[m - 1].n == 0)) {
@@ -4802,6 +5046,8 @@ void css_begin(struct css_sheet *s, const char *media, nodeid pos)
 		}
 	}
 	if (m) {
+		s->glayer[0] = NO_LAYER;
+		s->slen[0] = 0;
 		s->group[s->ngroups++] = m;
 		s->base = 1;
 	}
@@ -5117,6 +5363,8 @@ static int beats(int imp_a, const struct rule *a, int imp_b, const struct rule *
 		return 1;
 	if (imp_a != imp_b)
 		return imp_a > imp_b;
+	if (a->layer != b->layer)	/* layers before specificity; reversed when !important */
+		return imp_a ? a->layer < b->layer : a->layer > b->layer;
 	if (a->spec != b->spec)
 		return a->spec > b->spec;
 	return a->order > b->order;

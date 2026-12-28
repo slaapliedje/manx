@@ -538,6 +538,38 @@ int main(void)
 	check("media rem and screen", "@media only screen and (max-width: 37.5rem){.m{display:none}}",
 		"<p class=m>a</p><p>b</p>", "b|");
 	check("media print", "@media print{.p{display:none}}", "<p class=p>a</p>", "a|");
+
+	/* @container, met by the page's width; @scope; @layer */
+	{
+		const char *B = "<p>a</p><p class=x>b</p><p>c</p>";
+		const char *S = "<p>a</p><div class=card><p>b</p></div><p>c</p>";
+
+		check("container met", "@container (min-width: 1px){.x{display:none}}", B, "a||c|");
+		check("container not met", "@container (min-width: 9000px){.x{display:none}}", B, "a||b||c|");
+		check("container named, inline-size", "@container card (inline-size > 10px){.x{display:none}}", B, "a||c|");
+		check("container min-inline-size", "@container (min-inline-size: 10px){.x{display:none}}", B, "a||c|");
+		check("container or", "@container (width > 9000px) or (width < 9000px){.x{display:none}}", B, "a||c|");
+		check("container style query: never", "@container style(--x: 1){.x{display:none}}", B, "a||b||c|");
+		check("container in media", "@media (min-width:1px){@container (min-width:1px){.x{display:none}}}", B, "a||c|");
+		check("container not met, then a rule", "@container (min-width: 9000px){.x{display:none}} .y{display:none}",
+			"<p class=x>a</p><p class=y>b</p>", "a|");
+		check("scope", "@scope (.card){p{display:none}}", S, "a||c|");
+		check("scope :scope", "@scope (.card){:scope{display:none}}", S, "a||c|");
+		check("scope list", "@scope (.box, .card){p{display:none}}", S, "a||c|");
+		check("scope limit (not kept)", "@scope (.card) to (.inner){p{display:none}}", S, "a||c|");
+		check("scope nested", "@scope (body){@scope (.card){p{display:none}}}", S, "a||c|");
+		check("scope ends at its }", "@scope (.card){p{color:red}} p.x{display:none}", "<p class=x>a</p><p>b</p>", "b|");
+		check("layer: unlayered wins", "@layer a{.x{display:none}} .x{display:block}", B, "a||b||c|");
+		check("layer: unlayered wins over specificity", "@layer a{p.x{display:none}} .x{display:block}", B, "a||b||c|");
+		check("layer: later layer wins", "@layer a{.x{display:none}} @layer b{.x{display:block}}", B, "a||b||c|");
+		check("layer: earlier layer loses", "@layer b{.x{display:block}} @layer a{.x{display:none}}", B, "a||c|");
+		check("layer statement orders", "@layer a, b; @layer b{.x{display:block}} @layer a{.x{display:none}}", B, "a||b||c|");
+		check("layer: important reversed", "@layer a{.x{display:none !important}} .x{display:block !important}", B, "a||c|");
+		check("layer: important beats unlayered normal", "@layer a{.x{display:none !important}} .x{display:block}", B, "a||c|");
+		check("layer nested", "@layer a{@layer b{.x{display:none}}}", B, "a||c|");
+		check("layer nameless", "@layer {.x{display:none}}", B, "a||c|");
+		check("layer in media", "@media (min-width:1px){@layer a{.x{display:none}}} .x{display:block}", B, "a||b||c|");
+	}
 	check("media not print", "@media not print{.p{display:none}}", "<p class=p>a</p><p>b</p>", "b|");
 	check("media unknown", "@media (prefers-color-scheme: dark){.p{display:none}}",
 		"<p class=p>a</p>", "a|");
