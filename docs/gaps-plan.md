@@ -61,13 +61,17 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   comment system can at least be followed. html/tags.c, layout. S.
 - [x] **1.8 Media as links.** `<video>` and `<audio>` show their
   sources as links, so the file can be saved or handed to a player. S.
-- [ ] **1.9 @font-face on the TrueType front ends** (TOS/x86, Windows;
+- [x] **1.9 @font-face on the TrueType front ends** (TOS/x86, Windows;
   X11 after round 5). Parse the rule (family, src with format), fetch
   TTF, OTF and WOFF (WOFF is zlib, net/inflate.c has it), register the
   face with the front end, fall back to the local family. Icon fonts
   (Font Awesome, Material Icons) are the point. WOFF2 needs Brotli,
   which is also `Accept-Encoding: br`; a Brotli decoder is the one
   third_party candidate of this plan, decided when 1.9 is reached. M.
+  Done 2026-12-28: WOFF2 is left out (its Brotli would be the only
+  third-party code the engine brings in); a page's WOFF2-only face falls
+  back to the local family, which the common icon fonts never are, since
+  they ship a TTF or WOFF source too.
 
 ## Round 2: scripts (fast targets)
 

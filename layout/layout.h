@@ -40,6 +40,8 @@ struct lspan {
 					 * metrics; else 0): what the pointer is on */
 	unsigned char attr;		/* SA_* */
 	unsigned char face;		/* LF_* (only with metrics; else 0) */
+	unsigned char family;		/* a web font's family (css_text.family;
+					 * with metrics), 0: the face's own */
 	unsigned char color;		/* the page's style sheet's colour:
 					 * palette[color - 1]; 0: the screen's */
 	unsigned short asc;		/* its own baseline, this far below the

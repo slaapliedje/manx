@@ -74,6 +74,7 @@ struct saved {
 	unsigned char after;		/* it has an ::after (CSS) */
 	unsigned char nowrap;		/* L->nowrap before it */
 	unsigned char ellip;		/* L->ellip before it */
+	unsigned char family;		/* L->family before it */
 	unsigned char bare;		/* a <button> seen as one without [ ] */
 	struct strut strut;		/* L->strut before it */
 };
@@ -89,6 +90,7 @@ struct pend {
 	int x;
 	unsigned char fixed;
 	unsigned char attr, face, fg, nomarker;
+	unsigned char family;		/* L->family */
 	short fsz, cfsz;
 	struct css_len lh;
 };
@@ -121,6 +123,7 @@ struct lay {
 					 * pixel: the em of lengths (fonts are
 					 * drawn 3/4 of it, lengths as they are) */
 	int face;			/* LF_* */
+	int family;			/* a web font's family (css_text.family), 0: none */
 	nodeid cur;			/* the element whose text is put (its spans'),
 					 * noted when hov: the sheet shows or hides
 					 * by :hover, with metrics */
@@ -314,7 +317,7 @@ static int grow(struct lay *L, void **arr, unsigned long *cap,
 /* how wide n bytes of text are in the current look: cols on a terminal */
 static int text_w(const struct lay *L, const char *s, int n, int cols)
 {
-	return L->m ? L->m->width(L->m->ctx, L->attr, L->face, s, n) : cols;
+	return L->m ? L->m->width(L->m->ctx, L->attr, L->face | L->family << 8, s, n) : cols;
 }
 
 static int space_w(const struct lay *L)
@@ -354,7 +357,7 @@ static void note_height(struct lay *L)
 
 	if (L->m == NULL)
 		return;
-	h = look_height(L, L->attr, L->face, L->lh, L->fsz, L->cfsz, &a);
+	h = look_height(L, L->attr, L->face | L->family << 8, L->lh, L->fsz, L->cfsz, &a);
 	if (a > L->line_a)
 		L->line_a = a;
 	if (h - a > L->line_d)
@@ -425,11 +428,13 @@ static void set_span(struct lay *L)
 	unsigned char face = (unsigned char)(L->m ? L->face : 0);
 	unsigned short asc = L->m ? L->asc : 0;
 	nodeid node = L->cur;
+	unsigned char fam = (unsigned char)(L->m ? L->family : 0);
 
 	if (p->nspans) {
 		s = &p->spans[p->nspans - 1];
 		if (s->attr == L->attr && s->link == L->link && s->face == face
-			&& s->color == L->fg && s->asc == asc && s->node == node)
+			&& s->color == L->fg && s->asc == asc && s->node == node
+			&& s->family == fam)
 			return;
 		if (s->off == p->text_len) {
 			/* nothing shown with the last one: replace it */
@@ -439,10 +444,11 @@ static void set_span(struct lay *L)
 			s->color = (unsigned char)L->fg;
 			s->asc = asc;
 			s->node = node;
+			s->family = fam;
 			if (p->nspans >= 2 && s[-1].attr == s->attr
 				&& s[-1].link == s->link && s[-1].face == s->face
 				&& s[-1].color == s->color && s[-1].asc == s->asc
-				&& s[-1].node == s->node) {
+				&& s[-1].node == s->node && s[-1].family == s->family) {
 				unsigned long last = --p->nspans - 1, k;
 
 				/* what was taken as the gone one's number is the
@@ -469,6 +475,7 @@ static void set_span(struct lay *L)
 	s->color = (unsigned char)L->fg;
 	s->asc = asc;
 	s->node = node;
+	s->family = fam;
 }
 
 /* the page's palette index of colour rgb (added if new); 0 when there is
@@ -1778,7 +1785,7 @@ static int image_up(const struct lay *L, nodeid id, const struct css_box *cb, in
 	}
 	if (va == CSS_VA_BASELINE)
 		return 0;
-	d = L->m->height(L->m->ctx, L->attr, L->face, &a);
+	d = L->m->height(L->m->ctx, L->attr, L->face | L->family << 8, &a);
 	d -= a;
 	switch (va) {
 	case CSS_VA_MIDDLE:		/* (half an x above the baseline) */
@@ -2111,6 +2118,11 @@ static void text_look(struct lay *L, int tag, const struct style *s,
 		L->attr |= SA_UNDER;
 	else if (ct->deco == CSS_TD_NONE)
 		L->attr &= ~SA_UNDER;
+	/* (a web font's family; a generic one alone: the face's own) */
+	if (ct->family == CSS_FAM_GENERIC)
+		L->family = 0;
+	else if (ct->family)
+		L->family = ct->family;
 	if (ct->fg & CSS_RGB_SET)
 		L->fg = page_color(L->p, ct->fg & 0xFFFFFFUL);
 	else if (ct->fg & CSS_RGB_DEFAULT)
@@ -3484,6 +3496,7 @@ static int enter(struct lay *L, nodeid id, int depth)
 	sv->display = s.display;
 	sv->margin = s.margin;
 	sv->face = (unsigned char)L->face;
+	sv->family = (unsigned char)L->family;
 	sv->nomarker = (unsigned char)L->nomarker;
 	sv->fg = (unsigned char)L->fg;
 	sv->align = (unsigned char)L->align;
@@ -3700,6 +3713,7 @@ static void leave(struct lay *L, nodeid id, int depth)
 	L->attr = sv->attr;
 	L->pre = sv->pre;
 	L->face = sv->face;
+	L->family = sv->family;
 	L->fsz = sv->fsz;
 	L->cfsz = sv->cfsz;
 	L->lh = sv->lh;
@@ -4207,7 +4221,7 @@ static void line_widths(const struct lay *L, const struct page *tp, unsigned lon
 			off = next;
 			continue;
 		}
-		*w += seg_w(L, tp, sp->attr, sp->face, tp->text + off, (int)(next - off));
+		*w += seg_w(L, tp, sp->attr, sp->face | sp->family << 8, tp->text + off, (int)(next - off));
 		/* (where content ends: not a spacer to where text would go) */
 		if (*w > reach && !((sp->face & LF_IMAGE)
 			&& only_spacers(tp, tp->text + off, (int)(next - off))))
@@ -4221,7 +4235,7 @@ static void line_widths(const struct lay *L, const struct page *tp, unsigned lon
 		} else if (sp->face & LF_IMAGE)
 			run += images_min_w(tp, tp->text + off, (int)(next - off));
 		else if (sp->attr & SA_FIELD)
-			run += seg_w(L, tp, sp->attr, sp->face, tp->text + off,
+			run += seg_w(L, tp, sp->attr, sp->face | sp->family << 8, tp->text + off,
 				(int)(next - off));
 		else
 			for (a = off; a < next; ) {
@@ -4229,7 +4243,7 @@ static void line_widths(const struct lay *L, const struct page *tp, unsigned lon
 
 				while (b < next && tp->text[b] != ' ')
 					b++;
-				run += seg_w(L, tp, sp->attr, sp->face, tp->text + a, (int)(b - a));
+				run += seg_w(L, tp, sp->attr, sp->face | sp->family << 8, tp->text + a, (int)(b - a));
 				if (b < next) {	/* a space: the word ends */
 					if (l->indent + run > *word)
 						*word = l->indent + run;
@@ -4305,6 +4319,7 @@ static int lay_cell(struct lay *L, struct lay *S, struct gcell *gc, int width,
 	S->base_w = width;
 	S->vw = L->vw;
 	S->face = L->face;
+	S->family = L->family;
 	S->nomarker = L->nomarker;
 	S->heading_line = -1;
 	style_of(L->d, gc->node, &s);	/* (a <th>: bold) */
@@ -4763,9 +4778,10 @@ static void put_cell_line(struct lay *L, struct gcell *gc, unsigned long ln,
 		sp = &tp->spans[s];
 		if (s + 1 < tp->nspans && tp->spans[s + 1].off < end)
 			next = tp->spans[s + 1].off;
-		w = seg_w(L, tp, sp->attr, sp->face, tp->text + off, (int)(next - off));
+		w = seg_w(L, tp, sp->attr, sp->face | sp->family << 8, tp->text + off, (int)(next - off));
 		L->attr = sp->attr | (ondark ? SA_ONDARK : 0);
 		L->face = sp->face;
+		L->family = sp->family;
 		L->asc = 0;
 		if (dy >= 0 && L->m && tp->heights) {
 			long a = dy + (sp->asc ? sp->asc : tp->heights[ln].ascent);
@@ -6653,7 +6669,7 @@ static void fg_order(struct fgitem *it, struct fitem *fi, int n)
 static struct meas {
 	unsigned long run;
 	nodeid node;
-	int w, attr, face, fsz, cfsz, align, nowrap;	/* (its look comes from outside) */
+	int w, attr, face, family, fsz, cfsz, align, nowrap;	/* (its look comes from outside) */
 	int minw, maxw, aligned, pct_wide;
 } g_meas[MEAS];
 unsigned long g_meas_run;		/* the layout's number */
@@ -6674,7 +6690,7 @@ static int fg_measure(struct lay *L, struct lay *S, struct fgitem *it, struct fi
 #ifdef MANX_BIG
 	m = &g_meas[((unsigned)f->gc.node * 31U + (unsigned)w) % MEAS];
 	if (m->run == g_meas_run && m->node == f->gc.node && m->w == w && m->attr == L->attr
-		&& m->face == L->face && m->fsz == L->fsz && m->cfsz == L->cfsz
+		&& m->face == L->face && m->family == L->family && m->fsz == L->fsz && m->cfsz == L->cfsz
 		&& m->align == L->align && m->nowrap == L->nowrap) {
 		it->minw = m->minw;
 		it->maxw = m->maxw;
@@ -6707,6 +6723,7 @@ static int fg_measure(struct lay *L, struct lay *S, struct fgitem *it, struct fi
 	m->w = w;
 	m->attr = L->attr;
 	m->face = L->face;
+	m->family = L->family;
 	m->fsz = L->fsz;
 	m->cfsz = L->cfsz;
 	m->align = L->align;
@@ -8347,6 +8364,7 @@ static void look_save(const struct lay *L, struct pend *pe)
 {
 	pe->attr = (unsigned char)L->attr;
 	pe->face = (unsigned char)L->face;
+	pe->family = (unsigned char)L->family;
 	pe->fg = (unsigned char)L->fg;
 	pe->nomarker = (unsigned char)L->nomarker;
 	pe->fsz = (short)L->fsz;
@@ -8361,6 +8379,7 @@ static void look_swap(struct lay *L, struct pend *pe)
 	look_save(L, &t);
 	L->attr = pe->attr;
 	L->face = pe->face;
+	L->family = pe->family;
 	L->fg = pe->fg;
 	L->nomarker = pe->nomarker;
 	L->fsz = pe->fsz;

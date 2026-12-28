@@ -688,6 +688,76 @@ int main(void)
 				"<div> <p>a</p><p>b</p></div>", "b|");
 		}
 
+		/* @font-face and font-family */
+		{
+			static struct html_load l;
+			struct doc d;
+			struct css_face f;
+			struct css_text t;
+			nodeid n;
+			int fi = 0, fg = 0, fs = 0, fn = 0, ok;
+			const char *H = "<html><head><style>"
+				"@font-face{font-family:\"Icons\";src:url(a.woff2) format(\"woff2\"),"
+				"url(a.woff) format(\"woff\"),url(\"a.ttf\") format(\"truetype\");font-weight:700}"
+				"@font-face{font-family:Plain;src:local(Plain),url(p.woff)}"
+				"@font-face{font-family:NoGood;src:url(x.woff2) format(\"woff2\")}"
+				".i{font-family:\"Icons\", sans-serif}.g{font-family:sans-serif}"
+				".s{font:italic bold 12px/1.4 Plain, serif}"
+				"</style></head><body><p class=i id=i>a</p><p class=g id=g>b</p>"
+				"<p class=s id=s>c</p><p id=n>d</p></body></html>";
+
+			doc_init(&d, 0);
+			html_load_begin(&l, &d, "utf-8", 0);
+			html_load_feed(&l, (const unsigned char *)H, strlen(H));
+			html_load_end(&l);
+			ok = d.sheet && css_face(d.sheet, 0, &f) && strcmp(f.family, "Icons") == 0
+				&& strcmp(f.url, "a.ttf") == 0 && f.bold == 1 && f.italic == 0 && f.index == 1;
+			runs++;
+			if (!ok) {
+				fails++;
+				printf("FAIL @font-face: the best source\n");
+			}
+			ok = d.sheet && css_face(d.sheet, 1, &f) && strcmp(f.family, "Plain") == 0
+				&& strcmp(f.url, "p.woff") == 0 && f.bold == 0 && f.base == NULL;
+			runs++;
+			if (!ok) {
+				fails++;
+				printf("FAIL @font-face: a woff\n");
+			}
+			runs++;
+			if (d.sheet == NULL || css_face(d.sheet, 2, &f)) {
+				fails++;
+				printf("FAIL @font-face: no usable source, dropped\n");
+			}
+			/* (as the layout asks: each element in turn) */
+			for (n = 1; d.sheet && n < d.nnodes; n++) {
+				const char *id;
+
+				if (DOC_NODE(&d, n)->type != NODE_ELEM)
+					continue;
+				id = doc_attr(&d, n, ATTR_ID);
+				css_style(d.sheet, &d, n, id, doc_attr(&d, n, ATTR_CLASS), 320, &t);
+				if (id && strcmp(id, "i") == 0)
+					fi = t.family;
+				else if (id && strcmp(id, "g") == 0)
+					fg = t.family;
+				else if (id && strcmp(id, "s") == 0)
+					fs = t.family;
+				else if (id && strcmp(id, "n") == 0)
+					fn = t.family;
+			}
+			runs++;
+			if (fi != 1 || fg != CSS_FAM_GENERIC || fs != 2 || fn != 0) {
+				fails++;
+				printf("FAIL font-family: %d %d %d %d (want 1 255 2 0)\n", fi, fg, fs, fn);
+			}
+			runs++;
+			if (!d.sheet || !css_family(d.sheet, 2) || strcmp(css_family(d.sheet, 2), "Plain") != 0) {
+				fails++;
+				printf("FAIL css_family\n");
+			}
+			doc_free(&d);
+		}
 		/* frames and media: their sources as links */
 		check("iframe by title", "", "<p>see <iframe src='https://example.com/embed/v1?x=1' title='Player'></iframe> here</p>", "see [frame: Player] here|");
 		check("iframe by host and path", "", "<p><iframe src='https://example.com/embed/v1?x=1'></iframe></p>", "[frame: example.com/embed/v1]|");

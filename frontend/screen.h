@@ -203,6 +203,19 @@ void scr_text(int x, int y, int ascent, const char *s, int n, int attr,
 	int face);
 
 /*
+ * Web fonts (@font-face), on the screens that draw TrueType (Windows,
+ * TOS/x86): scr_webfonts() says whether this one does. scr_webfont():
+ * the font of family k (css_text.family, 1-based; it comes in face's
+ * bits 8-15 to scr_text and the metrics), bold and italic as said, from
+ * data (a TrueType or OpenType file, n bytes, xmalloc'd: the screen's
+ * from now on, freed by it): 1 when it is in use, 0 when it can't be.
+ * scr_webfonts_clear(): the page's fonts go.
+ */
+int scr_webfonts(void);
+int scr_webfont(int family, int bold, int italic, unsigned char *data, size_t n);
+void scr_webfonts_clear(void);
+
+/*
  * Images (X11; a terminal shows none). scr_pixels(): the format an
  * image's rows are to come in (image/pixels.h), or NULL when the screen
  * shows no images. scr_image_new(): an image w x h, with a mask if

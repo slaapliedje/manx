@@ -81,7 +81,28 @@ struct css_text {
 					 * CSS_RGB_SET | 0xRRGGBB */
 	struct css_len fsize;		/* font-size (u CSS_U_NONE: not said);
 					 * keywords as px, rem as 16px */
+	unsigned char family;		/* font-family: the first family named that
+					 * isn't a generic one, 1-based (css_family);
+					 * CSS_FAM_GENERIC: generic ones only; 0: not
+					 * said */
 };
+
+#define CSS_FAM_GENERIC	255
+#define CSS_MAX_FAMILIES 32		/* families named, a sheet's */
+
+/* A web font the sheets ask for (@font-face): the i-th (0 <= i), into *f:
+ * 1; 0 past the last. */
+struct css_face {
+	const char *family;		/* its name */
+	int index;			/* css_text.family's value for it */
+	const char *url, *base;		/* its file (the best of src's: TrueType,
+					 * OpenType or WOFF), relative to base
+					 * (NULL: the page) */
+	int bold, italic;
+};
+int css_face(const struct css_sheet *s, int i, struct css_face *f);
+/* the name of family k (css_text.family), or NULL */
+const char *css_family(const struct css_sheet *s, int k);
 
 /* Does a media query list (<source media="">) hold on a screen vw units
  * wide? */

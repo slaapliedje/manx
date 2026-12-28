@@ -46,6 +46,7 @@
 #include "cache.h"
 #include "pageimg.h"
 #include "pagecss.h"
+#include "pagefont.h"
 #include "pagejs.h"
 #include "frames.h"
 #include "css.h"
@@ -88,6 +89,7 @@ static const char *g_home = "about:start";	/* ~, the Home button */
 static int g_images = 1;		/* config images: show them (X11) */
 static int g_img_busy;			/* the page's images aren't all in */
 static int g_css_busy;			/* nor its linked style sheets */
+static int g_font_busy;		/* web fonts to fetch (after the sheets) */
 /* what a page's script asked for while it ran: done from the main loop */
 static char g_js_go[URL_MAX];		/* another page */
 static int g_js_replace;		/* ... in this one's place */
@@ -339,7 +341,7 @@ static int run_w(const struct page *p, const struct lspan *sp, const char *s, in
 
 	if (sp->face & LF_IMAGE)
 		return layout_images_w(p, s, n);
-	return m->width(m->ctx, sp->attr, sp->face, s, n);
+	return m->width(m->ctx, sp->attr, sp->face | sp->family << 8, s, n);
 }
 
 /* the images n bytes at s stand for, x across, sitting on the baseline
@@ -416,7 +418,8 @@ static void draw_line_px(const struct page *p, int x0, int y, long ln)
 		else
 			scr_text(x, y, a, p->text + off, (int)(next - off),
 				cell_attr(sp->attr & (sp->face & (LF_ITALIC | LF_HMASK) ?
-				~SA_UNDER : 0xFF), sp->link) | CA_FG(sp->color), sp->face);
+				~SA_UNDER : 0xFF), sp->link) | CA_FG(sp->color),
+				sp->face | sp->family << 8);
 		x += run_w(p, sp, p->text + off, (int)(next - off));
 		off = next;
 	}
@@ -442,7 +445,7 @@ static void draw_line_px(const struct page *p, int x0, int y, long ln)
 				scr_text(x + run_w(p, sp, p->text + off, (int)(a - off)),
 					y, sp->asc ? sp->asc : lh->ascent, p->text + a,
 					(int)(e - a), (cell_attr(sp->attr, 0)
-					& ~(CA_UNDER | CA_FIELD)) | CA_REV, sp->face);
+					& ~(CA_UNDER | CA_FIELD)) | CA_REV, sp->face | sp->family << 8);
 			x += run_w(p, sp, p->text + off, (int)(next - off));
 			off = next;
 		}
@@ -457,7 +460,8 @@ static void draw_line_px(const struct page *p, int x0, int y, long ln)
 
 			scr_text(l->indent + text_w_px(l, l->span, l->off, mo - l->off),
 				y, p->spans[ms].asc ? p->spans[ms].asc : lh->ascent,
-				p->text + mo, (int)k, CA_MARK | CA_REV, p->spans[ms].face);
+				p->text + mo, (int)k, CA_MARK | CA_REV,
+				p->spans[ms].face | p->spans[ms].family << 8);
 		}
 	}
 }
@@ -1431,6 +1435,7 @@ static void on_reset(void *ctx)
 	(void)ctx;
 	pimg_end();
 	pcss_end();
+	pfont_end();
 	g_css_busy = 0;
 	doc_free(&g_doc);
 	doc_init(&g_doc, 0);
@@ -1465,6 +1470,7 @@ static void load_text(const unsigned char *s, size_t n, const char *url,
 	}
 	pimg_end();
 	pcss_end();
+	pfont_end();
 	g_img_busy = g_css_busy = 0;
 	g_refresh_url[0] = '\0';
 	g_hover = -1;
@@ -1667,6 +1673,7 @@ static void doc_reset(void)
 	}
 	pimg_end();
 	pcss_end();
+	pfont_end();
 	g_img_busy = g_css_busy = 0;
 	g_img_relayout = 0;
 	g_refresh_url[0] = '\0';
@@ -1833,6 +1840,8 @@ static void finish_doc(const char *frag)
 		pcss_begin(&g_doc, &g_base, g_url);
 		g_css_busy = 1;
 	}
+	pfont_begin(&g_doc, &g_base, g_url);
+	g_font_busy = 1;
 	hide_page();
 	js_begin();
 	relayout(0);
@@ -4993,6 +5002,17 @@ static void img_work(void)
 		}
 		return;
 	}
+	/* then its web fonts (what the sheets asked for), one at a time */
+	if (g_font_busy && !g_css_busy) {
+		r = pfont_step(img_poll, NULL);
+		if (r == PFONT_IDLE)
+			g_font_busy = 0;
+		else {
+			if (r == PFONT_READ)
+				relayout_same_text();
+			return;
+		}
+	}
 	/* (a module's many files take turns with the pictures: neither waits long) */
 	if ((js_now() || (!g_img_busy && pagejs_running()))
 		&& !(g_img_busy && !g_img_relayout && pagejs_fetching() && (g_js_turn ^= 1))) {
@@ -5164,6 +5184,7 @@ int main(int argc, char **argv)
 	http_gpc = config_bool("gpc", 1);
 	/* the cookie bars and ad boxes not shown */
 	hide_enabled = config_bool("hide", 1);
+	pfont_enabled = config_bool("webfonts", 1);
 	if (hide_enabled)
 		hide_load(os_datapath(path, sizeof path, "hide"));
 	/* a site's own User-Agent, cookies (a browser's pass through a wall) */
@@ -5395,6 +5416,7 @@ int main(int argc, char **argv)
 				draw(0);
 			} else if (k == 'z' && (g_img_busy || g_css_busy)) {
 				pcss_cancel();
+		pfont_cancel();
 				pimg_cancel();
 				message("No more images for this page.", NULL);
 			} else if (k == 'z' && js_now()) {

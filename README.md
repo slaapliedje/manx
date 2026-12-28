@@ -103,7 +103,9 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   clicks and forms, fetch more, and draw (`<canvas>`, 2D). GitHub's file and
   issue lists and DuckDuckGo's full page work; many other sites don't yet.
   The same programs show SVG pictures (drawn by
-  [NanoSVG](https://github.com/memononen/nanosvg)).
+  [NanoSVG](https://github.com/memononen/nanosvg)), and draw the fonts a
+  page brings (`@font-face`: TrueType, OpenType and WOFF, not WOFF2), which
+  icon fonts need.
 
 What it doesn't do: some of CSS layout (CSS tables of more than one row,
 overflow other than hidden, background sizes and gradients), sound and
@@ -295,6 +297,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `agent` | the User-Agent sent (`Manx/VERSION (PLATFORM)`); the sites file's per-site one comes first |
 | `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
 | `hide` | `off`: show the cookie-consent bars and advertising boxes the hide list takes out (see below) |
+| `webfonts` | `off`: don't fetch the fonts pages bring (`@font-face`); Windows and TOS/x86 draw them |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048, on Windows and TOS/x86 65536; 0 for none) |
 | `javascript` | `on`: run pages' scripts (Windows and TOS/x86; new, so many pages, not all) |

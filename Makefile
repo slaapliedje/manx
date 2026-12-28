@@ -175,7 +175,7 @@ PAGEJS_OBJ := $(B)/src/pagejs_none.o
 endif
 
 CRYPT68K := third_party/crypt68k
-INC := -Ios -Ijs -Inet -Itls -Itext -Ihtml -Istyle -Ilayout -Iimage -Ifrontend -Isrc -Imail -I$(BEARSSL)/inc \
+INC := -Ios -Ijs -Inet -Itls -Itext -Ihtml -Istyle -Ilayout -Iimage -Ifont -Ifrontend -Isrc -Imail -I$(BEARSSL)/inc \
 	-I$(CRYPT68K)/include
 
 OS_SRC := $(wildcard os/*.c) $(wildcard $(OS)/*.c)
@@ -203,6 +203,7 @@ endif
 TLS_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard tls/*.c)) $(C68K_OBJ)
 HTML_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard text/*.c html/*.c style/*.c layout/*.c))
 IMG_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard image/*.c))
+FONT_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard font/*.c))
 
 SPIKES := $(B)/tlsbench
 TOOLS  := $(B)/manx $(B)/manxmail $(B)/libmanxmail.a $(B)/ufetch $(B)/manxtrust $(B)/uparse $(B)/t425wipe
@@ -241,17 +242,17 @@ $(B)/tlsbench: $(B)/spikes/tlsbench.o $(B)/tls/rsavrfy.o $(B)/tls/ecvrfy.o $(B)/
 $(B)/tp_check: $(B)/tests/tp_check.o $(B)/tls/tpoff.o $(B)/tls/tpwipe.o $(B)/tls/tpjob.o $(B)/tls/sigmath.o $(B)/tls/mont.o $(OS_OBJ)
 	$(LD) -o $@ $^ $(LDLIBS)
 
-$(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagejs_none.o $(B)/src/pageimg_none.o $(FRONT_OBJ) $(HTML_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(B)/src/pagejs_none.o $(B)/src/pageimg_none.o $(FRONT_OBJ) $(HTML_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(TERMLIB) $(LDLIBS)
 
-$(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(X11LIB) $(LDLIBS)
 
 # Windows: the same browser in a window of its own (frontend/win32), a
 # GUI program (-mwindows: no console), with its resources (icon, version,
 # the manifest for themed controls and high DPI)
 WIN32_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/win32/*.c)) $(B)/frontend/win32/manx.res.o
-$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -mwindows -Wl,--stack,4194304 -o $@ $^ -lgdi32 -luser32 -lcomctl32 -luxtheme -lmsimg32 -lshell32 $(LDLIBS)
 
 $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
@@ -263,7 +264,7 @@ $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 $(B)/os/tosx86/fmath.o: CFLAGS += -fno-builtin
 GEM_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/gem/*.c))
 $(GEM_OBJ): CFLAGS += -Ithird_party/stb -Wno-pointer-sign
-$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(PAGEJS_OBJ) $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) --keep-elf -o $@ $^ -lgem $(LDLIBS)
 
 comma := ,
@@ -385,11 +386,11 @@ $(B)/%.o: %.c
 TESTS := $(filter-out build/test/test_snprintf build/test/test_no64,\
 	$(patsubst tests/%.c,build/test/%,$(wildcard tests/test_*.c)))
 
-build/test/%: tests/%.c $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(MAIL_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+build/test/%: tests/%.c $(HTML_OBJ) $(IMG_OBJ) $(FONT_OBJ) $(NET_OBJ) $(MAIL_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	@mkdir -p build/test
 	$(CC) $(CFLAGS) $(INC) -o $@ $^ $(LDLIBS)
 
-build/test/test_dom: tests/test_dom.c $(JS_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+build/test/test_dom: tests/test_dom.c $(JS_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(FONT_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	@mkdir -p build/test
 	$(CC) $(CFLAGS) $(INC) -Ijs $^ -o $@ $(LDLIBS)
 

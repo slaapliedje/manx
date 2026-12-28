@@ -64,6 +64,10 @@
 #define MAX_BOX_DECLS	BIG(1536, 8192)		/* rules' declarations about boxes */
 #define CPOOL_MAX	BIG(131072, 1048576)		/* content: values, and url()s, all rules */
 #define MAX_URLS	BIG(32, 64)		/* sheets' URLs (url()s are relative to) */
+#define MAX_FAMS	CSS_MAX_FAMILIES	/* font families named */
+#define FAM_LEN		48
+#define MAX_FACES	BIG(12, 24)		/* @font-face's */
+#define FACE_URL	160
 
 #define NTH_FIRST	1		/* :first-child */
 #define NTH_LAST	2		/* :last-child */
@@ -102,6 +106,8 @@ struct tdecl {
 	unsigned char ffb;		/* FG_VAR: the fallback's (0: none) */
 	unsigned char fw, fs, td, ta;	/* CSS_FW_*, CSS_FS_*, CSS_TD_*, CSS_TA_* */
 	unsigned char fz;		/* font-size: s->fsz[fz - 1]; 0: none */
+	unsigned char ff;		/* font-family: s->fams[ff - 1], or
+					 * CSS_FAM_GENERIC; 0: none */
 	unsigned char imp;		/* !important: T_FG, T_FW... bits */
 };
 
@@ -111,6 +117,7 @@ struct tdecl {
 #define T_TD	8
 #define T_TA	16
 #define T_FZ	32
+#define T_FF	64
 #define FSZ_MAX	255			/* distinct font sizes in a sheet */
 
 struct rule {
@@ -267,6 +274,16 @@ struct css_sheet {
 	int sbuf_n;
 	unsigned long layers[MAX_LAYERS];	/* name hashes, in order of first mention */
 	int nlayers;
+	char fams[MAX_FAMS][FAM_LEN];	/* font families named, 1-based */
+	int nfams;
+	struct wface {			/* @font-face: a web font */
+		unsigned char fam, bold, italic;
+		unsigned char base;	/* its URL is relative to urls[base - 1] (0: the page) */
+		char url[FACE_URL];
+	} faces[MAX_FACES];
+	int nfaces;
+	int ff;				/* reading an @font-face block */
+	unsigned char *famemo;		/* each node's family, with memo */
 	nodeid hover;			/* the pointer's element, 0: none */
 	int (*checked)(void *ctx, nodeid node);	/* :checked's answer */
 	void *checked_ctx;
@@ -418,6 +435,7 @@ void css_free(struct css_sheet *s)
 #endif
 	xfree(s->memo);
 	xfree(s->bmemo);
+	xfree(s->famemo);
 	xfree(s->bx);
 	xfree(s);
 }
@@ -2228,6 +2246,111 @@ static int font_short_size(const char *v, size_t vn, struct css_len *l)
 	return 0;
 }
 
+/* is name a (n bytes) the name b, case aside? (starts() takes its word
+ * in lower case; a family's name is kept as written) */
+static int same_name(const char *a, size_t n, const char *b)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		int x = (unsigned char)a[i], y = (unsigned char)b[i];
+
+		if (y == 0)
+			return 0;
+		if (x >= 'A' && x <= 'Z')
+			x += 32;
+		if (y >= 'A' && y <= 'Z')
+			y += 32;
+		if (x != y)
+			return 0;
+	}
+	return b[n] == '\0';
+}
+
+/* is the family name w (n bytes) one of CSS's generic ones (or a word
+ * that is no name)? */
+static int generic_family(const char *w, size_t n)
+{
+	static const char *const g[] = { "serif", "sans-serif", "monospace", "cursive",
+		"fantasy", "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace",
+		"ui-rounded", "emoji", "math", "fangsong", "inherit", "initial", "unset",
+		"revert", "-apple-system", "blinkmacsystemfont", NULL };
+	int i;
+
+	for (i = 0; g[i]; i++)
+		if (is_kw(w, n, g[i]))
+			return 1;
+	return 0;
+}
+
+/* font-family's value: the first family it names that isn't a generic
+ * one, as its index in the sheet's table (1-based; 0: no room, or a
+ * var()); CSS_FAM_GENERIC when it names generic ones only */
+static int family_index(struct css_sheet *s, const char *v, size_t vn)
+{
+	size_t i = 0;
+
+	if (starts(v, vn, "var("))
+		return 0;
+	while (i < vn) {
+		size_t j, a, b;
+		int k;
+
+		for (j = i; j < vn && v[j] != ','; j++)
+			;
+		a = i;
+		b = j;
+		while (a < b && is_space((unsigned char)v[a]))
+			a++;
+		while (b > a && is_space((unsigned char)v[b - 1]))
+			b--;
+		if (b > a + 1 && (v[a] == '"' || v[a] == '\'') && v[b - 1] == v[a]) {
+			a++;
+			b--;
+		}
+		if (b > a && !generic_family(v + a, b - a)) {
+			size_t n = b - a;
+
+			if (n >= FAM_LEN)
+				n = FAM_LEN - 1;
+			for (k = 0; k < s->nfams; k++)
+				if (same_name(v + a, n, s->fams[k]))
+					return k + 1;
+			if (s->nfams == MAX_FAMS)
+				return 0;
+			memcpy(s->fams[s->nfams], v + a, n);
+			s->fams[s->nfams][n] = '\0';
+			return ++s->nfams;
+		}
+		i = j + 1;
+	}
+	return CSS_FAM_GENERIC;
+}
+
+/* the font shorthand's families: what follows the size (family_index) */
+static int font_short_family(struct css_sheet *s, const char *v, size_t vn)
+{
+	size_t i = 0;
+	struct css_len l;
+
+	while (i < vn) {
+		size_t j, k;
+
+		while (i < vn && is_space((unsigned char)v[i]))
+			i++;
+		for (j = i; j < vn && !is_space((unsigned char)v[j]) && v[j] != ','; j++)
+			;
+		for (k = i; k < j && v[k] != '/'; k++)
+			;
+		if (k > i && font_size(v + i, k - i, &l))
+			return j < vn ? family_index(s, v + j, vn - j) : 0;
+		if (j < vn && v[j] == ',')
+			return 0;
+		i = j + 1;
+	}
+	return 0;
+}
+
 /* a font size's index in the sheet's table (0: no room) */
 static int fsz_index(struct css_sheet *s, const struct css_len *l)
 {
@@ -2286,6 +2409,11 @@ static int text_decl(struct css_sheet *s, const char *p, size_t pn,
 			return 0;
 		t->fz = (unsigned char)k;
 		bit = T_FZ;
+	} else if (pn == 11 && starts(p, pn, "font-family")) {
+		if (s == NULL || (k = family_index(s, v, vn)) == 0)
+			return 0;
+		t->ff = (unsigned char)k;
+		bit = T_FF;
 	} else if (pn == 4 && starts(p, pn, "font")) {
 		/* the shorthand: what it doesn't say is normal */
 		size_t i;
@@ -2310,6 +2438,11 @@ static int text_decl(struct css_sheet *s, const char *p, size_t pn,
 			t->fz = (unsigned char)k;
 			if (imp)
 				t->imp |= T_FZ;
+		}
+		if (s && (k = font_short_family(s, v, vn)) != 0) {
+			t->ff = (unsigned char)k;
+			if (imp)
+				t->imp |= T_FF;
 		}
 		return 1;
 	} else if ((pn == 15 && starts(p, pn, "text-decoration"))
@@ -4862,7 +4995,7 @@ static void end_rule(struct css_sheet *s)
 	if (cv)
 		cont = cpool_add(s, -1, cv, cvn);
 	if (!disp && !vis && !ls && !t.fg && !t.fw && !t.fs && !t.td && !t.ta
-		&& !t.fz && box < 0 && !cont)
+		&& !t.fz && !t.ff && box < 0 && !cont)
 		return;
 	if (!disp && !vis && !ls && box < 0 && !cont && s->ntext >= MAX_TEXT_RULES)
 		return;
@@ -4991,6 +5124,106 @@ static int cdo_skip(const char *p, int n)
 
 /* a { after a prelude: a rule's declarations, or a group, or a block
  * to skip */
+/* an @font-face block's declarations: a face, if it names a family and
+ * a file in a format the screens draw (TrueType, OpenType, WOFF) */
+static void end_fontface(struct css_sheet *s)
+{
+	const char *d = s->decl, *p, *e;
+	int fam = 0, bold = 0, italic = 0, best = 0, i;
+	char url[FACE_URL];
+
+	url[0] = '\0';
+	for (p = d; p < d + s->dlen; p = e + 1) {
+		const char *v;
+		size_t pn, vn;
+		int imp;
+		char nbuf[64];
+
+		e = decl_end(p, d + s->dlen);
+		if (!split_decl(p, e, &p, &pn, &v, &vn, &imp, nbuf, sizeof nbuf))
+			continue;
+		if (pn == 11 && starts(p, pn, "font-family"))
+			fam = family_index(s, v, vn);
+		else if (pn == 11 && starts(p, pn, "font-weight"))
+			bold = weight(v, vn) == CSS_FW_BOLD;
+		else if (pn == 10 && starts(p, pn, "font-style"))
+			italic = starts(v, vn, "italic") || starts(v, vn, "oblique");
+		else if (pn == 3 && starts(p, pn, "src")) {
+			/* each source: url(...) [format("...")], or local(...):
+			 * the best in a format the screens draw */
+			size_t k = 0;
+
+			while (k < vn) {
+				size_t j, a, b, q;
+				int score = 0;
+
+				for (j = k; j < vn && v[j] != ','; j++)
+					if (v[j] == '(')
+						while (j < vn && v[j] != ')')
+							j++;
+				for (a = k; a + 4 <= j && !starts(v + a, 4, "url("); a++)
+					;
+				if (a + 4 <= j) {
+					a += 4;
+					for (b = a; b < j && v[b] != ')'; b++)
+						;
+					while (a < b && is_space((unsigned char)v[a]))
+						a++;
+					while (b > a && is_space((unsigned char)v[b - 1]))
+						b--;
+					if (b > a + 1 && (v[a] == '"' || v[a] == '\'') && v[b - 1] == v[a]) {
+						a++;
+						b--;
+					}
+					for (q = b; q + 7 <= j && !starts(v + q, 7, "format("); q++)
+						;
+					if (q + 7 <= j) {
+						const char *f = v + q + 7;
+						size_t fn = 0;
+
+						while (q + 7 + fn < j && f[fn] != ')')
+							fn++;
+						while (fn > 0 && (f[0] == '"' || f[0] == '\'' || is_space((unsigned char)f[0]))) {
+							f++;
+							fn--;
+						}
+						while (fn > 0 && (f[fn - 1] == '"' || f[fn - 1] == '\'' || is_space((unsigned char)f[fn - 1])))
+							fn--;
+						score = is_kw(f, fn, "truetype") || is_kw(f, fn, "opentype") ? 3
+							: is_kw(f, fn, "woff") ? 2 : 0;
+					} else {
+						size_t n = b - a, m = n;
+
+						while (m > 0 && v[a + m - 1] != '?' && v[a + m - 1] != '#')
+							m--;
+						if (m > 0)
+							n = m - 1;
+						score = n > 4 && (is_kw(v + a + n - 4, 4, ".ttf") || is_kw(v + a + n - 4, 4, ".otf")) ? 3
+							: n > 5 && is_kw(v + a + n - 5, 5, ".woff") ? 2 : 0;
+					}
+					if (score > best && b - a < FACE_URL && !starts(v + a, b - a, "data:")) {
+						best = score;
+						memcpy(url, v + a, b - a);
+						url[b - a] = '\0';
+					}
+				}
+				k = j + 1;
+			}
+		}
+	}
+	if (fam == 0 || fam == CSS_FAM_GENERIC || best == 0 || s->nfaces == MAX_FACES)
+		return;
+	for (i = 0; i < s->nfaces; i++)
+		if (s->faces[i].fam == fam && s->faces[i].bold == bold && s->faces[i].italic == italic)
+			return;		/* (the first said stands) */
+	s->faces[s->nfaces].fam = (unsigned char)fam;
+	s->faces[s->nfaces].bold = (unsigned char)bold;
+	s->faces[s->nfaces].italic = (unsigned char)italic;
+	s->faces[s->nfaces].base = (unsigned char)s->url_at;
+	strcpy(s->faces[s->nfaces].url, url);
+	s->nfaces++;
+}
+
 static void open_block(struct css_sheet *s)
 {
 	const char *p;
@@ -5007,6 +5240,15 @@ static void open_block(struct css_sheet *s)
 		unsigned short m = cur_media(s), lay = cur_layer(s);
 		int keep = 1, sl = s->sbuf_n;
 
+		if (starts(p + 1, (size_t)(n - 1), "font-face")) {
+			/* its declarations, read as a face (end_fontface) */
+			s->ff = 1;
+			s->state = P_DECLS;
+			s->dlen = 0;
+			s->plen = 0;
+			s->plong = 0;
+			return;
+		}
 		if (starts(p + 1, (size_t)(n - 1), "media"))
 			m = both_media(s, m, parse_media(s, p + 6, (size_t)(n - 6)));
 		else if (starts(p + 1, (size_t)(n - 1), "container"))
@@ -5108,7 +5350,11 @@ static void put(struct css_sheet *s, int c)
 				s->depth--;
 				return;
 			}
-			end_rule(s);
+			if (s->ff) {
+				end_fontface(s);
+				s->ff = 0;
+			} else
+				end_rule(s);
 			s->state = P_PRELUDE;
 			s->plen = 0;
 			s->plong = 0;
@@ -5158,6 +5404,7 @@ void css_begin(struct css_sheet *s, const char *media, nodeid pos)
 	s->depth = s->quote = s->esc = s->slash = s->star = s->comment = 0;
 	s->plen = s->plong = s->dlen = 0;
 	s->ngroups = s->base = 0;
+	s->ff = 0;
 	s->sbuf_n = 0;
 	if (media) {
 		m = parse_media(s, media, strlen(media));
@@ -5531,7 +5778,7 @@ static int beats(int imp_a, const struct rule *a, int imp_b, const struct rule *
 
 /* the rule that wins each property for an element */
 struct winners {
-	const struct rule *disp, *vis, *ls, *fg, *fw, *fs, *td, *ta, *fz;
+	const struct rule *disp, *vis, *ls, *fg, *fw, *fs, *td, *ta, *fz, *ff;
 	const struct rule *box[BOX_NBITS];	/* each box property's */
 	int boxed;			/* some rule said something of the box */
 	const struct rule *cont;	/* content's */
@@ -5582,6 +5829,8 @@ static void try_bucket(struct css_sheet *s, unsigned b, const struct doc *d,
 			w->ta = r;
 		if (r->t.fz && TBEATS(r, w->fz, T_FZ))
 			w->fz = r;
+		if (r->t.ff && TBEATS(r, w->ff, T_FF))
+			w->ff = r;
 		if (r->box >= 0) {
 			const struct bdecl *bd = &s->boxes[r->box];
 			int k;
@@ -5636,11 +5885,13 @@ static int set_path(struct css_sheet *s, const struct doc *d, nodeid node)
 #define M_AFTER		0x4000UL	/* ... its ::after */
 
 /* a memo as the caller wants it */
-static int memo_out(const struct css_sheet *s, unsigned long m, struct css_text *t)
+static int memo_out(const struct css_sheet *s, unsigned long m, nodeid node,
+	struct css_text *t)
 {
 	int fg = M_FG(m);
 
 	if (t) {
+		t->family = s->famemo && node < s->memo_n ? s->famemo[node] : 0;
 		t->weight = (unsigned char)M_FW(m);
 		t->style = (unsigned char)M_FS(m);
 		t->deco = (unsigned char)M_TD(m);
@@ -5821,6 +6072,8 @@ int css_style(struct css_sheet *s, const struct doc *d, nodeid node,
 		if (q) {
 			unsigned short *bq = xrealloc(s->bmemo, c * sizeof *bq);
 			unsigned long had = s->bmemo ? s->memo_n : 0;
+			unsigned long fhad = s->famemo ? s->memo_n : 0;
+			unsigned char *fq = xrealloc(s->famemo, c);
 
 			memset(q + s->memo_n, 0, (c - s->memo_n) * sizeof *q);
 			s->memo = q;
@@ -5834,6 +6087,13 @@ int css_style(struct css_sheet *s, const struct doc *d, nodeid node,
 				xfree(s->bmemo);
 				s->bmemo = NULL;
 			}
+			if (fq) {
+				memset(fq + fhad, 0, c - fhad);
+				s->famemo = fq;
+			} else {
+				xfree(s->famemo);
+				s->famemo = NULL;
+			}
 		}
 	}
 	if (s->memo_gen != s->gen || s->memo_vw != vw) {
@@ -5841,6 +6101,8 @@ int css_style(struct css_sheet *s, const struct doc *d, nodeid node,
 			memset(s->memo, 0, s->memo_n * sizeof *s->memo);
 		if (s->bmemo)
 			memset(s->bmemo, 0, s->memo_n * sizeof *s->bmemo);
+		if (s->famemo)
+			memset(s->famemo, 0, s->memo_n);
 		s->nbx = 0;
 		memset(s->bx_head, 0, sizeof s->bx_head);
 		s->memo_gen = s->gen;
@@ -5848,7 +6110,7 @@ int css_style(struct css_sheet *s, const struct doc *d, nodeid node,
 		s->sib_at = 0;
 	}
 	if (s->memo && node < s->memo_n && s->memo[node])
-		return memo_out(s, s->memo[node], t);
+		return memo_out(s, s->memo[node], node, t);
 
 	match_all(s, d, node, id, cls, vw, &me, &w);
 	/* (never the whole page hidden: some hide it until their script
@@ -5863,10 +6125,12 @@ int css_style(struct css_sheet *s, const struct doc *d, nodeid node,
 	m = win_memo(s, &w, k, d, &me, vw);
 	if (s->memo && node < s->memo_n)
 		s->memo[node] = m;
+	if (s->famemo && node < s->memo_n)
+		s->famemo[node] = w.ff ? w.ff->t.ff : 0;
 	/* its children's turn next: it is their parent */
 	if (s->npath < PATH_DEPTH)
 		s->path[s->npath++] = me;
-	return memo_out(s, m, t);
+	return memo_out(s, m, node, t);
 }
 
 int css_display(struct css_sheet *s, const struct doc *d, nodeid node,
@@ -6235,7 +6499,9 @@ int css_pseudo(struct css_sheet *s, const struct doc *d, nodeid node,
 	if (w.cont == NULL || (w.disp && w.disp->disp == CSS_HIDE)
 		|| (len = content_text(s->cpool + w.cont->cont - 1, d, node, out, n)) < 0)
 		return 0;
-	(void)memo_out(s, win_memo(s, &w, 0, d, NULL, vw), t);
+	(void)memo_out(s, win_memo(s, &w, 0, d, NULL, vw), 0, t);
+	if (t && w.ff)
+		t->family = w.ff->t.ff;
 	for (k = 0; b && k < BOX_NBITS; k++)
 		if (w.box[k])
 			box_take(b, &s->boxes[w.box[k]->box].b, k);
@@ -6543,13 +6809,19 @@ void css_inline_text(struct css_sheet *s, const char *style, struct css_text *t)
 
 				if (font_size(v, vn, &l))
 					t->fsize = l;
+			} else if (pn == 11 && starts(p, pn, "font-family")) {
+				if (s)
+					t->family = (unsigned char)family_index(s, v, vn);
 			} else if (text_decl(NULL, p, pn, v, vn, imp, &td)) {
 				/* (s is only looked at for a colour) */
 				if (pn == 4 && starts(p, pn, "font")) {
 					struct css_len l;
+					int k;
 
 					if (font_short_size(v, vn, &l))
 						t->fsize = l;
+					if (s && (k = font_short_family(s, v, vn)) != 0)
+						t->family = (unsigned char)k;
 				}
 				if (td.fw)
 					t->weight = td.fw;
@@ -6688,4 +6960,27 @@ int css_has_checked(const struct css_sheet *s)
 int css_has_hover(const struct css_sheet *s)
 {
 	return s != NULL && s->nhover > 0;
+}
+
+/* --- web fonts ----------------------------------------------------------- */
+
+int css_face(const struct css_sheet *s, int i, struct css_face *f)
+{
+	const struct wface *w;
+
+	if (s == NULL || i < 0 || i >= s->nfaces)
+		return 0;
+	w = &s->faces[i];
+	f->family = s->fams[w->fam - 1];
+	f->index = w->fam;
+	f->url = w->url;
+	f->base = w->base && w->base <= s->nurls ? s->urls[w->base - 1] : NULL;
+	f->bold = w->bold;
+	f->italic = w->italic;
+	return 1;
+}
+
+const char *css_family(const struct css_sheet *s, int k)
+{
+	return s && k >= 1 && k <= s->nfams ? s->fams[k - 1] : NULL;
 }

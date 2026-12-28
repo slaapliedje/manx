@@ -155,9 +155,24 @@ static struct wfont *faces[2][256];	/* fonts by look: [bold][face, but LF_IMAGE]
 
 enum { F_SANS, F_SANSB, F_SANSI, F_SANSBI, F_MONO, F_MONOB, NFILES };
 
+/* web fonts (@font-face), by the page's family number: file ids of
+ * F_WEB + family * 4 + bold * 2 + italic */
+#define WEBF_MAX 32
+#define F_WEB 1000
+static struct webf {
+	stbtt_fontinfo tt;
+	unsigned char *data;		/* the file (NULL: none) */
+} webf[WEBF_MAX + 1][2][2];
+
 /* a font file, read at its first use; NULL: not there */
 static const stbtt_fontinfo *font_file(int k)
 {
+	if (k >= F_WEB) {
+		int fam = (k - F_WEB) / 4, b = (k - F_WEB) / 2 & 1, i = (k - F_WEB) & 1;
+
+		return fam >= 1 && fam <= WEBF_MAX && webf[fam][b][i].data ?
+			&webf[fam][b][i].tt : NULL;
+	}
 	static const char *const names[NFILES] = {
 		"SANS", "SANSB", "SANSI", "SANSBI", "MONO", "MONOB" };
 	static stbtt_fontinfo tt[NFILES];
@@ -186,12 +201,14 @@ static struct wfont *get_font(int file, int px)
 	for (i = 0; i < nfonts; i++)
 		if (fonts[i].px == px && fonts[i].file == file)
 			return &fonts[i];
-	if (nfonts == (int)(sizeof fonts / sizeof fonts[0]))
+	for (i = 0; i < nfonts && fonts[i].px != 0; i++)
+		;			/* (a slot freed of a web font) */
+	if (i == nfonts && nfonts == (int)(sizeof fonts / sizeof fonts[0]))
 		return &fonts[0];
 	if ((tt = font_file(file)) == NULL
-		&& (tt = font_file(file >= F_MONO ? F_MONO : F_SANS)) == NULL)
+		&& (tt = font_file(file >= F_MONO && file < F_WEB ? F_MONO : F_SANS)) == NULL)
 		return nfonts ? &fonts[0] : NULL;
-	f = &fonts[nfonts++];
+	f = i == nfonts ? &fonts[nfonts++] : &fonts[i];
 	memset(f, 0, sizeof *f);
 	f->tt = tt;
 	f->px = px;
@@ -362,17 +379,112 @@ static void draw_text(struct wfont *f, int x, int base, const char *s, int n, CO
 static int zoom_pct = 115;
 #define ZOOM_OWN 115			/* (these pages were made for more dots an inch) */
 
+int scr_webfonts(void)
+{
+	return 1;
+}
+
+int scr_webfont(int family, int bold, int italic, unsigned char *data, size_t n)
+{
+	struct webf *w;
+
+	bold = bold != 0;
+	italic = italic != 0;
+	if (family < 1 || family > WEBF_MAX || n < 12) {
+		xfree(data);
+		return 0;
+	}
+	w = &webf[family][bold][italic];
+	if (w->data) {			/* (one is enough) */
+		xfree(data);
+		return 1;
+	}
+	if (!stbtt_InitFont(&w->tt, data, stbtt_GetFontOffsetForIndex(data, 0))) {
+		xfree(data);
+		return 0;
+	}
+	w->data = data;
+	return 1;
+}
+
+static void free_glyphs(struct wfont *f)
+{
+	int b;
+
+	for (b = 0; b < NHASH; b++) {
+		struct glyph *g = f->hash[b], *next;
+
+		for (; g; g = next) {
+			next = g->next;
+			xfree(g->bits);
+			xfree(g);
+		}
+		f->hash[b] = NULL;
+	}
+}
+
+void scr_webfonts_clear(void)
+{
+	int f, b, i;
+
+	/* the fonts made of them go first: their slots are used again */
+	for (i = 0; i < nfonts; i++)
+		if (fonts[i].file >= F_WEB) {
+			free_glyphs(&fonts[i]);
+			fonts[i].px = 0;
+			fonts[i].file = -1;
+			fonts[i].tt = NULL;
+		}
+	for (f = 1; f <= WEBF_MAX; f++)
+		for (b = 0; b < 2; b++)
+			for (i = 0; i < 2; i++)
+				if (webf[f][b][i].data) {
+					xfree(webf[f][b][i].data);
+					webf[f][b][i].data = NULL;
+				}
+}
+
+/* family fam's web font at px, bold and italic as asked, or the nearest
+ * style it has; NULL: none */
+static struct wfont *web_font(int fam, int b, int i, int px)
+{
+	static const int order[4][2] = { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+	int k;
+
+	if (fam < 1 || fam > WEBF_MAX)
+		return NULL;
+	for (k = 0; k < 4; k++) {
+		int tb = b ^ order[k][0], ti = i ^ order[k][1];
+		struct wfont *f;
+
+		if (webf[fam][tb][ti].data == NULL)
+			continue;
+		f = get_font(F_WEB + fam * 4 + tb * 2 + ti, px);
+		if (f && f->file == F_WEB + fam * 4 + tb * 2 + ti)
+			return f;
+	}
+	return NULL;
+}
+
 static struct wfont *face_font(int attr, int face)
 {
 	int b = (attr & CA_BOLD) != 0, k = face & ~LF_IMAGE & 0xFF, h = face & LF_HMASK;
+	int fam = (face >> 8) & 0xFF;
+	static const int sizes[4] = { 12, 18, 14, 12 };
+	static const int csize[8] = LF_SIZE_PX;
+	int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
 
+	px = (px * zoom_pct + 50) / 100;
+	if (fam) {
+		/* a web font (@font-face) of the family the page asked for */
+		struct wfont *f = web_font(fam, b, (face & LF_ITALIC) != 0, px);
+
+		if (f)
+			return f;
+	}
 	if (faces[b][k] == NULL) {
-		static const int sizes[4] = { 12, 18, 14, 12 };
-		static const int csize[8] = LF_SIZE_PX;
-		int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
-
 		faces[b][k] = get_font((face & LF_MONO ? F_MONO : face & LF_ITALIC
-			? F_SANSI : F_SANS) + b, (px * zoom_pct + 50) / 100);
+			? F_SANSI : F_SANS) + b, px);
 		if (faces[b][k] == NULL)
 			faces[b][k] = cellf;
 	}
@@ -1139,6 +1251,7 @@ static int pane_hpx(void) { return (scr_rows - 2) * ch; }
 struct run {
 	short x, y, a;			/* y: the line's top; a: its ascent */
 	unsigned char attr, face;
+	unsigned char family;		/* a web font's (face's bits 8-15) */
 	unsigned char fg;		/* the page's colour (scr_palette), 0: none */
 	unsigned off, n;		/* in rtext */
 };
@@ -1327,6 +1440,7 @@ void scr_text(int x, int y, int asc, const char *s, int n, int attr, int face)
 	r->a = (short)asc;
 	r->attr = (unsigned char)attr;
 	r->face = (unsigned char)face;
+	r->family = (unsigned char)(face >> 8);
 	r->fg = (unsigned char)CA_FG_OF(attr);
 	r->off = rtext_len;
 	r->n = (unsigned)n;
@@ -1380,7 +1494,7 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 		return 0;
 	on = t[k + 1] == '*' || t[k + 1] == 'x';
 	d = toggle_d(f);
-	x += look_width(r->attr, r->face, t, k) + 3;
+	x += look_width(r->attr, r->face | r->family << 8, t, k) + 3;
 	y = base - d;
 	if (kind == 2) {
 		disc(x, y, d, c_fg);
@@ -1403,7 +1517,7 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 static void paint_run_at(const struct run *r, const char *t, struct wfont *f, int x,
 	int base)
 {
-	int w = look_width(r->attr, r->face, t, (int)r->n);
+	int w = look_width(r->attr, r->face | r->family << 8, t, (int)r->n);
 	COLORREF fg = c_fg, bg = c_bg;
 	int fillbg = 0;
 
@@ -1434,7 +1548,7 @@ static void paint_run_at(const struct run *r, const char *t, struct wfont *f, in
 /* one run (its text in text), onto the back buffer */
 static void paint_run(const struct run *r, const char *text)
 {
-	struct wfont *f = face_font(r->attr, r->face);
+	struct wfont *f = face_font(r->attr, r->face | r->family << 8);
 	int x = pane_x() + PANE_IN + r->x, base = pane_y() + r->y + r->a;
 	const char *t = text + r->off;
 
@@ -2250,7 +2364,7 @@ static void keep_frame(void)
 
 static int run_in(const struct run *r, int dy, int a, int b)
 {
-	const struct wfont *f = face_font(r->attr, r->face);
+	const struct wfont *f = face_font(r->attr, r->face | r->family << 8);
 	int base = r->y + r->a + dy;
 
 	return TOUCHES(base - f->ascent - 3, base + f->descent + 3);

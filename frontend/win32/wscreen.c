@@ -23,6 +23,7 @@
 #include "entropy.h"
 #include "style.h"
 #include "css.h"
+#include "sfnt.h"
 #include "screen.h"
 #include "pixels.h"
 #include "utf8.h"
@@ -96,6 +97,7 @@ struct wfont {
 	HFONT h;
 	wchar_t face[32];
 	int px, bold, italic;
+	int web;			/* of a web font: goes with the page */
 	int ascent, descent;
 	short w[256];			/* advance widths of U+0000..U+00FF */
 };
@@ -119,9 +121,11 @@ static struct wfont *get_font(const wchar_t *face, int px, int bold, int italic)
 		if (fonts[i].px == px && fonts[i].bold == bold && fonts[i].italic == italic
 			&& wcscmp(fonts[i].face, face) == 0)
 			return &fonts[i];
-	if (nfonts == (int)(sizeof fonts / sizeof fonts[0]))
+	for (i = 0; i < nfonts && fonts[i].h != NULL; i++)
+		;			/* (a slot freed of a web font) */
+	if (i == nfonts && nfonts == (int)(sizeof fonts / sizeof fonts[0]))
 		return &fonts[0];
-	f = &fonts[nfonts];
+	f = &fonts[i];
 	memset(f, 0, sizeof *f);
 	memset(&lf, 0, sizeof lf);
 	lf.lfHeight = -px;
@@ -147,7 +151,8 @@ static struct wfont *get_font(const wchar_t *face, int px, int bold, int italic)
 			f->w[i] = (short)w[i];
 	f->w[0xA0] = f->w[' '];
 	SelectObject(mdc, old);
-	nfonts++;
+	if (f == &fonts[nfonts])
+		nfonts++;
 	return f;
 }
 
@@ -198,20 +203,149 @@ static const wchar_t *mono_face = L"Consolas";	/* (or the cells' face) */
 /* the page's text size, in percent of the look's own (scr_zoom_text) */
 static int zoom_pct = 100;
 
+/* --- web fonts (@font-face) --------------------------------------------- */
+
+#define WEBF_MAX 32			/* families (CSS_MAX_FAMILIES) */
+static struct webf {
+	HANDLE h;			/* AddFontMemResourceEx's */
+	wchar_t face[32];		/* the file's own family name, which GDI
+					 * knows it by */
+} webf[WEBF_MAX + 1][2][2];		/* [family][bold][italic] */
+
+int scr_webfonts(void)
+{
+	return 1;
+}
+
+/* MANX_FONTLOG set: what becomes of the web fonts, on stderr */
+static int fontlog(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = getenv("MANX_FONTLOG") != NULL;
+	return on;
+}
+
+int scr_webfont(int family, int bold, int italic, unsigned char *data, size_t n)
+{
+	char name[96];
+	wchar_t wname[32];
+	DWORD cnt = 0;
+	HANDLE h;
+	struct webf *w;
+
+	bold = bold != 0;
+	italic = italic != 0;
+	if (family < 1 || family > WEBF_MAX || !sfnt_family(data, n, name, sizeof name)) {
+		if (fontlog())
+			fprintf(stderr, "webfont %d: no family name in %lu bytes\n", family, (unsigned long)n);
+		xfree(data);
+		return 0;
+	}
+	w = &webf[family][bold][italic];
+	if (w->h) {			/* (one is enough) */
+		xfree(data);
+		return 1;
+	}
+	if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 32)) {
+		xfree(data);
+		return 0;
+	}
+	wname[31] = 0;
+	h = AddFontMemResourceEx(data, (DWORD)n, NULL, &cnt);
+	xfree(data);			/* (GDI keeps its own copy) */
+	if (fontlog())
+		fprintf(stderr, "webfont %d%s%s: \"%s\" %lu bytes: %s, %lu font(s)\n", family,
+			bold ? " bold" : "", italic ? " italic" : "", name, (unsigned long)n,
+			h ? "added" : "refused", (unsigned long)cnt);
+	if (h == NULL || cnt == 0)
+		return 0;
+	w->h = h;
+	wcscpy(w->face, wname);
+	return 1;
+}
+
+void scr_webfonts_clear(void)
+{
+	int f, b, i;
+
+	for (f = 1; f <= WEBF_MAX; f++)
+		for (b = 0; b < 2; b++)
+			for (i = 0; i < 2; i++)
+				if (webf[f][b][i].h) {
+					RemoveFontMemResourceEx(webf[f][b][i].h);
+					webf[f][b][i].h = NULL;
+					webf[f][b][i].face[0] = 0;
+				}
+	/* the fonts made of them go too: their slots are used again */
+	for (i = 0; i < nfonts; i++)
+		if (fonts[i].web > 0 && fonts[i].h) {
+			DeleteObject(fonts[i].h);
+			fonts[i].h = NULL;
+			fonts[i].px = 0;
+			fonts[i].web = 0;
+			fonts[i].face[0] = 0;
+		}
+}
+
+/* family fam's web font at px, bold and italic as asked, or the nearest
+ * style it has (GDI makes bold and italics of the rest); NULL: none */
+static struct wfont *web_font(int fam, int b, int i, int px)
+{
+	static const int order[4][2] = { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+	int k;
+
+	if (fam < 1 || fam > WEBF_MAX)
+		return NULL;
+	for (k = 0; k < 4; k++) {
+		const struct webf *w = &webf[fam][b ^ order[k][0]][i ^ order[k][1]];
+		struct wfont *f;
+
+		if (w->h == NULL)
+			continue;
+		f = get_font(w->face, px, b, i);
+		if (f == NULL || wcscmp(f->face, w->face) != 0)
+			continue;
+		if (f->web == 0) {
+			/* (once: is it the face asked for? GDI substitutes one it
+			 * hasn't got without a word) */
+			HFONT old = SelectObject(mdc, f->h);
+			wchar_t got[32];
+
+			f->web = GetTextFaceW(mdc, 32, got) && _wcsicmp(got, w->face) == 0 ? 1 : -1;
+			SelectObject(mdc, old);
+			if (fontlog())
+				fprintf(stderr, "webfont %d at %d px: got \"%ls\" for \"%ls\"\n", fam, px,
+					got, w->face);
+		}
+		if (f->web > 0)
+			return f;
+	}
+	return NULL;
+}
+
 static struct wfont *face_font(int attr, int face)
 {
 	int b = (attr & CA_BOLD) != 0, k = face & ~LF_IMAGE & 0xFF, h = face & LF_HMASK;
+	int fam = (face >> 8) & 0xFF;
+	/* headings: bigger and bold; 12 pixels otherwise; the page's size (a
+	 * class of LF_SIZE_PX) over both; all at this screen's density */
+	static const int sizes[4] = { 12, 18, 14, 12 };
+	static const int csize[8] = LF_SIZE_PX;
+	int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
 
+	px = (scale(px) * zoom_pct + 50) / 100;
+	if (fam) {
+		/* a web font (@font-face) of the family the page asked for */
+		struct wfont *f = web_font(fam, b, (face & LF_ITALIC) != 0, px);
+
+		if (f)
+			return f;
+	}
 	if (faces[b][k] == NULL) {
-		/* headings: bigger and bold; 12 pixels otherwise; the page's
-		 * size (a class of LF_SIZE_PX) over both; all at this screen's
-		 * density */
-		static const int sizes[4] = { 12, 18, 14, 12 };
-		static const int csize[8] = LF_SIZE_PX;
-		int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
-
-		faces[b][k] = get_font(face & LF_MONO ? mono_face : sans_face,
-			(scale(px) * zoom_pct + 50) / 100, b, (face & LF_ITALIC) != 0);
+		faces[b][k] = get_font(face & LF_MONO ? mono_face : sans_face, px, b,
+			(face & LF_ITALIC) != 0);
 		if (faces[b][k] == NULL)
 			faces[b][k] = cellf;
 	}
@@ -852,6 +986,7 @@ static int pane_hpx(void) { return (scr_rows - 2) * ch; }
 struct run {
 	short x, y, a;			/* y: the line's top; a: its ascent */
 	unsigned char attr, face;
+	unsigned char family;		/* a web font's (face's bits 8-15) */
 	unsigned char fg;		/* the page's colour (scr_palette), 0: none */
 	unsigned off, n;		/* in rtext */
 };
@@ -1039,6 +1174,7 @@ void scr_text(int x, int y, int asc, const char *s, int n, int attr, int face)
 	r->a = (short)asc;
 	r->attr = (unsigned char)attr;
 	r->face = (unsigned char)face;
+	r->family = (unsigned char)(face >> 8);
 	r->fg = (unsigned char)CA_FG_OF(attr);
 	r->off = rtext_len;
 	r->n = (unsigned)n;
@@ -1079,7 +1215,7 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 	radio = kind == 2;
 	on = t[k + 1] == '*' || t[k + 1] == 'x';
 	d = toggle_d(f);
-	x += look_width(r->attr, r->face, t, k) + 3;
+	x += look_width(r->attr, r->face | r->family << 8, t, k) + 3;
 	y = base - d;
 	pen = CreatePen(PS_SOLID, 1, c_fg);
 	br = CreateSolidBrush(c_bg);
@@ -1130,10 +1266,10 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 /* one run (its text in text), onto the back buffer */
 static void paint_run(const struct run *r, const char *text)
 {
-	struct wfont *f = face_font(r->attr, r->face);
+	struct wfont *f = face_font(r->attr, r->face | r->family << 8);
 	int x = pane_x() + PANE_IN + r->x, base = pane_y() + r->y + r->a;
 	const char *t = text + r->off;
-	int w = look_width(r->attr, r->face, t, (int)r->n), k;
+	int w = look_width(r->attr, r->face | r->family << 8, t, (int)r->n), k;
 	COLORREF fg = c_fg, bg = c_bg;
 	int fillbg = 0;
 	HFONT old;

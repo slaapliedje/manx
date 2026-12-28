@@ -3856,3 +3856,24 @@ int scr_getkey(int timeout_ms)
 			return -1;
 	}
 }
+
+/* --- web fonts: none on this screen ------------------------------------- */
+
+int scr_webfonts(void)
+{
+	return 0;
+}
+
+int scr_webfont(int family, int bold, int italic, unsigned char *data, size_t n)
+{
+	(void)family;
+	(void)bold;
+	(void)italic;
+	(void)n;
+	xfree(data);
+	return 0;
+}
+
+void scr_webfonts_clear(void)
+{
+}
