@@ -47,7 +47,7 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   not planned until a wanted site needs it (it walks subtrees per
   match). (Done 2026-12-28: the six -child/-of-type ones and the four
   nth- forms with an+b; 18 checks.)
-- [ ] **1.5 :checked and :hover.** `:checked` from the field state the
+- [x] **1.5 :checked and :hover.** `:checked` from the field state the
   forms layer holds, with a relayout when a box is toggled: the hidden
   checkbox hamburger menu then opens and closes. `:hover` is real on the
   front ends with a pointer (xmanx, Windows, GEM): the element under the

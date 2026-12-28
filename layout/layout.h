@@ -36,6 +36,8 @@ struct lheight {
 struct lspan {
 	unsigned long off;
 	unsigned short link;		/* 1-based index into links, 0: none */
+	nodeid node;			/* the element its text is of (with
+					 * metrics; else 0): what the pointer is on */
 	unsigned char attr;		/* SA_* */
 	unsigned char face;		/* LF_* (only with metrics; else 0) */
 	unsigned char color;		/* the page's style sheet's colour:

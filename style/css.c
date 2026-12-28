@@ -70,6 +70,8 @@
 #define NTH_N		4		/* :nth-child(an+b) */
 #define NTH_END		8		/* ... counted from the end */
 #define NTH_TYPE	16		/* ... among those of its tag (-of-type) */
+#define ST_HOVER	1		/* :hover: the pointer's element or an ancestor */
+#define ST_CHECKED	2		/* :checked: the field is, says the browser */
 
 struct cmp {
 	unsigned long id;		/* #id's hash; 0: none */
@@ -83,6 +85,7 @@ struct cmp {
 					 * '+' or '~' */
 	unsigned char pseudo;		/* (the subject's) ::before 1, ::after 2 */
 	unsigned char nth;		/* NTH_*: its place among its siblings */
+	unsigned char state;		/* ST_*: :hover, :checked */
 	short na, nb;			/* :nth-child(an+b) */
 #ifdef MANX_BIG
 	/* :not(.a), :not([b]) */
@@ -264,6 +267,10 @@ struct css_sheet {
 	int sbuf_n;
 	unsigned long layers[MAX_LAYERS];	/* name hashes, in order of first mention */
 	int nlayers;
+	nodeid hover;			/* the pointer's element, 0: none */
+	int (*checked)(void *ctx, nodeid node);	/* :checked's answer */
+	void *checked_ctx;
+	int nhover, nchecked;		/* rules with :hover / :checked that show or hide */
 	/* the last element matched and its ancestors, root first: the layout
 	 * goes through the tree in order, so the next one's are mostly here */
 	struct elinfo path[PATH_DEPTH];
@@ -1887,6 +1894,10 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 				if (strstr(name, "of-type"))
 					cur.nth |= NTH_TYPE;
 				p = q;
+			} else if (strcmp(name, "hover") == 0) {
+				cur.state |= ST_HOVER;
+			} else if (strcmp(name, "checked") == 0) {
+				cur.state |= ST_CHECKED;
 			} else if (strcmp(name, "root") == 0) {
 				if (cur.tag && cur.tag != TAG_HTML)
 					return 0;
@@ -4312,7 +4323,7 @@ static int may_match(const struct css_sheet *s, const char *p, const char *e)
 
 static void el_info(const struct doc *d, nodeid n, const char *id, const char *cls,
 	struct elinfo *e);
-static int cmp_match(const struct cmp *c, const struct doc *d, const struct elinfo *e);
+static int cmp_match(const struct css_sheet *s, const struct cmp *c, const struct doc *d, const struct elinfo *e);
 
 #ifdef MANX_BIG
 static int word_char(int c);
@@ -4455,7 +4466,7 @@ static int root_sel(const struct css_sheet *s, const char *p, const char *e)
 		seen++;
 		el_info(s->only, (nodeid)id, doc_attr(s->only, (nodeid)id, ATTR_ID),
 			doc_attr(s->only, (nodeid)id, ATTR_CLASS), &el);
-		if (cmp_match(&sel[0], s->only, &el))
+		if (cmp_match(s, &sel[0], s->only, &el))
 			return 1;
 	}
 	return 0;
@@ -4935,6 +4946,16 @@ static void end_rule(struct css_sheet *s)
 		r->cont = cont;
 		r->cont_imp = (unsigned char)cont_imp;
 		r->pseudo = sel[0].pseudo;
+		if (disp || vis) {
+			int j;
+
+			for (j = 0; j < n; j++) {
+				if (sel[j].state & ST_HOVER)
+					s->nhover++;
+				if (sel[j].state & ST_CHECKED)
+					s->nchecked++;
+			}
+		}
 		b = (int)bucket_of(&sel[0]);
 		r->next = s->bucket[b];
 		s->bucket[b] = s->nrules++;
@@ -5323,7 +5344,7 @@ static void el_info(const struct doc *d, nodeid n, const char *id, const char *c
 }
 
 /* compound c against element e */
-static int cmp_match(const struct cmp *c, const struct doc *d, const struct elinfo *e)
+static int cmp_match(const struct css_sheet *s, const struct cmp *c, const struct doc *d, const struct elinfo *e)
 {
 	int i, j;
 
@@ -5360,6 +5381,17 @@ static int cmp_match(const struct cmp *c, const struct doc *d, const struct elin
 			return 0;
 	}
 #endif
+	if (c->state & ST_HOVER) {	/* the pointer's element, or above it */
+		nodeid h = s->hover;
+
+		while (h && h != e->node)
+			h = DOC_NODE(d, h)->parent;
+		if (h == 0)
+			return 0;
+	}
+	if ((c->state & ST_CHECKED)
+		&& (s->checked == NULL || !s->checked(s->checked_ctx, e->node)))
+		return 0;
 	if (c->nth) {			/* its place among its parent's elements */
 		nodeid b;
 		int idx = 0, cnt = 0;
@@ -5441,7 +5473,7 @@ static int match_from(struct css_sheet *s, const struct cmp *c, int k,
 		if (b == 0)
 			return 0;
 		el_info(d, b, doc_attr(d, b, ATTR_ID), doc_attr(d, b, ATTR_CLASS), &e);
-		return cmp_match(&c[k], d, &e) && match_from(s, c, k + 1, n_cmp, d, b, top);
+		return cmp_match(s, &c[k], d, &e) && match_from(s, c, k + 1, n_cmp, d, b, top);
 	}
 	if (c[k - 1].comb == '~') {
 		/* (from the first: walking back would cost a walk a step) */
@@ -5454,13 +5486,13 @@ static int match_from(struct css_sheet *s, const struct cmp *c, int k,
 			if (DOC_NODE(d, b)->type != NODE_ELEM)
 				continue;
 			el_info(d, b, doc_attr(d, b, ATTR_ID), doc_attr(d, b, ATTR_CLASS), &e);
-			if (cmp_match(&c[k], d, &e) && match_from(s, c, k + 1, n_cmp, d, b, top))
+			if (cmp_match(s, &c[k], d, &e) && match_from(s, c, k + 1, n_cmp, d, b, top))
 				return 1;
 		}
 		return 0;
 	}
 	for (i = top - 1; i >= 0; i--) {
-		if (cmp_match(&c[k], d, &s->path[i])
+		if (cmp_match(s, &c[k], d, &s->path[i])
 			&& match_from(s, c, k + 1, n_cmp, d, s->path[i].node, i))
 			return 1;
 		if (c[k - 1].comb == '>')
@@ -5475,7 +5507,7 @@ static int rule_match(struct css_sheet *s, const struct rule *r,
 {
 	const struct cmp *c = &s->cmps[r->cmp];
 
-	return cmp_match(&c[0], d, e) && match_from(s, c, 1, r->ncmp, d, e->node, top);
+	return cmp_match(s, &c[0], d, e) && match_from(s, c, 1, r->ncmp, d, e->node, top);
 }
 
 /* is (imp, spec, order) of a above b's? */
@@ -6584,4 +6616,69 @@ int css_parse_len(const char *v, size_t vn, struct css_len *l)
 unsigned long css_name_hash(const char *s, size_t n)
 {
 	return hash_bytes(s, n);
+}
+
+/* --- :hover, :checked ---------------------------------------------------- */
+
+int css_hover(struct css_sheet *s, const struct doc *d, nodeid node)
+{
+	nodeid chain[2];
+	int i, k, w;
+
+	if (s == NULL || s->hover == node)
+		return 0;
+	chain[0] = s->hover;
+	chain[1] = node;
+	s->hover = node;
+	if (s->nhover == 0)
+		return 0;
+	/* a rule that shows or hides, with :hover on an element that was or
+	 * is under the pointer: the page is laid out again */
+	for (i = 0; i < s->nrules; i++) {
+		const struct rule *r = &s->rules[i];
+
+		if (!r->disp && !r->vis)
+			continue;
+		for (k = 0; k < r->ncmp; k++) {
+			struct cmp plain = s->cmps[r->cmp + k];
+
+			if (!(plain.state & ST_HOVER))
+				continue;
+			plain.state &= ~ST_HOVER;
+			for (w = 0; w < 2; w++) {
+				nodeid n;
+
+				for (n = chain[w]; n; n = DOC_NODE(d, n)->parent) {
+					struct elinfo e;
+
+					if (DOC_NODE(d, n)->type != NODE_ELEM)
+						continue;
+					el_info(d, n, doc_attr(d, n, ATTR_ID), doc_attr(d, n, ATTR_CLASS), &e);
+					if (cmp_match(s, &plain, d, &e)) {
+						css_touch(s);
+						return 1;
+					}
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+void css_checked_by(struct css_sheet *s, int (*checked)(void *ctx, nodeid node), void *ctx)
+{
+	if (s == NULL)
+		return;
+	s->checked = checked;
+	s->checked_ctx = ctx;
+}
+
+int css_has_checked(const struct css_sheet *s)
+{
+	return s != NULL && s->nchecked > 0;
+}
+
+int css_has_hover(const struct css_sheet *s)
+{
+	return s != NULL && s->nhover > 0;
 }

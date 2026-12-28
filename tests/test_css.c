@@ -44,6 +44,70 @@ static char *render(const char *html, size_t piece)
 	return out;
 }
 
+/* --- :hover and :checked ------------------------------------------------- */
+
+static nodeid node_of_id(const struct doc *d, const char *id)
+{
+	nodeid n;
+
+	for (n = 1; n < d->nnodes; n++)
+		if (DOC_NODE(d, n)->type == NODE_ELEM) {
+			const char *v = doc_attr(d, n, ATTR_ID);
+
+			if (v && strcmp(v, id) == 0)
+				return n;
+		}
+	return 0;
+}
+
+static int checked_all(void *ctx, nodeid node)
+{
+	(void)node;
+	return *(int *)ctx;
+}
+
+/* the page with the pointer over element #hover (NULL: none) and every
+ * field checked (1) or none (0); again: what css_hover said */
+static void state_check(const char *name, const char *html, const char *hover, int checked,
+	int again_want, const char *want)
+{
+	static struct html_load l;
+	char out[4096], *p;
+	struct doc d;
+	struct page pg;
+	size_t k;
+	FILE *f;
+	int again = 0;
+
+	doc_init(&d, 0);
+	html_load_begin(&l, &d, "utf-8", 0);
+	html_load_feed(&l, (const unsigned char *)html, strlen(html));
+	html_load_end(&l);
+	if (d.sheet) {
+		css_checked_by(d.sheet, checked_all, &checked);
+		if (hover)
+			again = css_hover(d.sheet, &d, node_of_id(&d, hover));
+	}
+	layout_run(&pg, &d, 40, TCS_ASCII, 0, 0, NULL);
+	f = tmpfile();
+	layout_print(&pg, f);
+	rewind(f);
+	k = fread(out, 1, sizeof out - 1, f);
+	out[k] = '\0';
+	fclose(f);
+	layout_free(&pg);
+	doc_free(&d);
+	for (p = out; *p; p++)
+		if (*p == '\n')
+			*p = '|';
+	runs++;
+	if (strcmp(out, want) != 0 || again != again_want) {
+		fails++;
+		printf("FAIL %s\n  want %s (again %d)\n  got  %s (again %d)\n", name, want, again_want,
+			out, again);
+	}
+}
+
 /* the page's lines, joined with "|" */
 static void check(const char *name, const char *css, const char *body, const char *want)
 {
@@ -597,6 +661,22 @@ int main(void)
 				"<div><div>x</div><p>a</p><p>b</p></div>", "x||a|");
 			check("first-child past text", "p:first-child{display:none}",
 				"<div> <p>a</p><p>b</p></div>", "b|");
+		}
+
+		/* :hover (the pointer's element and its ancestors), :checked */
+		{
+			const char *M = "<html><head><style>.sub{display:none} li:hover > .sub{display:block}"
+				"</style></head><body><div><ul><li id=h>A<ul class=sub><li>A1</li></ul></li>"
+				"<li id=b>B</li></ul><p id=p>x</p></div></body></html>";
+			const char *C = "<html><head><style>input:checked ~ .x{display:none}</style></head>"
+				"<body><div><input type=checkbox id=c><p class=x>a</p><p>b</p></div></body></html>";
+
+			state_check("hover: nothing", M, NULL, 0, 0, "  * A|  * B||x|");
+			state_check("hover: the menu opens", M, "h", 0, 1, "  * A|      + A1|  * B||x|");
+			state_check("hover: another item", M, "b", 0, 1, "  * A|  * B||x|");
+			state_check("hover: elsewhere, no new layout", M, "p", 0, 0, "  * A|  * B||x|");
+			state_check("checked", C, NULL, 1, 0, "[ ]||b|");
+			state_check("not checked", C, NULL, 0, 0, "[ ]||a||b|");
 		}
 	}
 	check("media not print", "@media not print{.p{display:none}}", "<p class=p>a</p><p>b</p>", "b|");

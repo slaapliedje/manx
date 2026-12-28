@@ -120,6 +120,10 @@ struct lay {
 					 * pixel: the em of lengths (fonts are
 					 * drawn 3/4 of it, lengths as they are) */
 	int face;			/* LF_* */
+	nodeid cur;			/* the element whose text is put (its spans'),
+					 * noted when hov: the sheet shows or hides
+					 * by :hover, with metrics */
+	int hov;
 	int width;
 	int vw;				/* the window's width for @media: pixels,
 					 * or a terminal's columns at 8 pixels
@@ -414,11 +418,12 @@ static void set_span(struct lay *L)
 	struct lspan *s;
 	unsigned char face = (unsigned char)(L->m ? L->face : 0);
 	unsigned short asc = L->m ? L->asc : 0;
+	nodeid node = L->cur;
 
 	if (p->nspans) {
 		s = &p->spans[p->nspans - 1];
 		if (s->attr == L->attr && s->link == L->link && s->face == face
-			&& s->color == L->fg && s->asc == asc)
+			&& s->color == L->fg && s->asc == asc && s->node == node)
 			return;
 		if (s->off == p->text_len) {
 			/* nothing shown with the last one: replace it */
@@ -427,9 +432,11 @@ static void set_span(struct lay *L)
 			s->face = face;
 			s->color = (unsigned char)L->fg;
 			s->asc = asc;
+			s->node = node;
 			if (p->nspans >= 2 && s[-1].attr == s->attr
 				&& s[-1].link == s->link && s[-1].face == s->face
-				&& s[-1].color == s->color && s[-1].asc == s->asc) {
+				&& s[-1].color == s->color && s[-1].asc == s->asc
+				&& s[-1].node == s->node) {
 				unsigned long last = --p->nspans - 1, k;
 
 				/* what was taken as the gone one's number is the
@@ -455,6 +462,7 @@ static void set_span(struct lay *L)
 	s->face = face;
 	s->color = (unsigned char)L->fg;
 	s->asc = asc;
+	s->node = node;
 }
 
 /* the page's palette index of colour rgb (added if new); 0 when there is
@@ -2880,6 +2888,8 @@ static void pseudo_el(struct lay *L, nodeid id, int depth, int which)
 		box_open(L, sv, &bx, boxed == 1);
 	}
 	text_look(L, TAG_SPAN, &s, &ct, NULL);
+	if (L->hov)
+		L->cur = id;		/* (its ::before's text: the element's) */
 	set_span(L);
 	put_text(L, text);
 	L->attr = a;
@@ -3538,8 +3548,13 @@ static void walk(struct lay *L, nodeid root, int depth)
 
 		if (d->nodes[n->parent].tag == TAG_DETAILS && doc_folded(d, id))
 			;
-		else if (n->type == NODE_TEXT)
+		else if (n->type == NODE_TEXT) {
+			if (L->hov && L->cur != n->parent) {
+				L->cur = n->parent;
+				set_span(L);	/* (the pointer: whose text) */
+			}
 			put_text(L, doc_text(d, id));
+		}
 		else if (n->type == NODE_ELEM && L->m && css_boxes
 			&& (last = float_run(L, id)) != 0)
 			id = last;		/* (floats: laid out as rows) */
@@ -6547,6 +6562,10 @@ static void fg_free(struct fitem *fi, int n)
 static void fg_block(struct lay *L, nodeid node, int depth)
 {
 	if (L->d->nodes[node].type == NODE_TEXT) {
+		if (L->hov && L->cur != L->d->nodes[node].parent) {
+			L->cur = L->d->nodes[node].parent;
+			set_span(L);
+		}
 		put_text(L, doc_text(L->d, node));
 		return;
 	}
@@ -8684,6 +8703,7 @@ int layout_run_m(struct page *p, const struct doc *d, int width,
 	L->d = d;
 	L->fs = fs;
 	L->m = m;
+	L->hov = m != NULL && d->sheet && css_has_hover(d->sheet);
 	L->em = m && m->em > 0 ? m->em : 1;
 	L->fsz = 120;			/* (the screen's usual 12 pixels) */
 	L->cfsz = 160;			/* (a browser's usual 16) */

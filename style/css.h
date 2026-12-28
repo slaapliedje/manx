@@ -151,6 +151,19 @@ int css_late(const struct css_sheet *s, const unsigned char *own);
  * holds no longer. */
 void css_touch(struct css_sheet *s);
 
+/* The pointer's element (0: none): :hover holds for it and its ancestors.
+ * 1 when a rule that shows or hides has :hover on an element that was or
+ * is under it, so the page needs laying out again */
+int css_hover(struct css_sheet *s, const struct doc *d, nodeid node);
+/* :checked is asked of checked(ctx, node) (NULL: never) */
+void css_checked_by(struct css_sheet *s, int (*checked)(void *ctx, nodeid node), void *ctx);
+/* has the sheet rules with :checked that show or hide? (a toggle then
+ * needs the page laid out again, after css_touch) */
+int css_has_checked(const struct css_sheet *s);
+/* ... with :hover that show or hide? (the layout then notes whose text
+ * each span is, for the pointer) */
+int css_has_hover(const struct css_sheet *s);
+
 
 /* which of struct css_box's fields were said */
 #define CSS_B_BG	0x000001UL

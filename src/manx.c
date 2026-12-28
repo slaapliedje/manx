@@ -171,6 +171,7 @@ static int source_page(const char *target, const char *url);
 static void history_page(const char *url);
 static void image_page(const char *url);
 static void hover_moved(void);
+static void relayout_keep(void);
 static int prompt_mask(const char *label, char *buf, size_t n, int flags);
 static int confirm(const char *question);
 static int sel_any(void);
@@ -809,8 +810,39 @@ static const struct lmetrics *page_metrics(void)
 	return &g_lm;
 }
 
+/* :checked, asked by the style sheet: the field's state (an <option>:
+ * its <select>'s choice) */
+static int h_checked(void *ctx, nodeid node)
+{
+	const struct field *f;
+	nodeid sel;
+
+	(void)ctx;
+	if (!g_have_forms)
+		return 0;
+	if (DOC_NODE(&g_doc, node)->tag == TAG_OPTION) {
+		for (sel = DOC_NODE(&g_doc, node)->parent;
+			sel && DOC_NODE(&g_doc, sel)->tag != TAG_SELECT;
+			sel = DOC_NODE(&g_doc, sel)->parent)
+			;
+		f = sel ? forms_field(&g_forms, sel) : NULL;
+		return f != NULL && f->selected == node;
+	}
+	f = forms_field(&g_forms, node);
+	return f != NULL && (f->type == FT_CHECKBOX || f->type == FT_RADIO) && f->checked;
+}
+
+/* a field's state changed: rules with :checked may say otherwise now */
+static void field_changed(void)
+{
+	if (g_doc.sheet && css_has_checked(g_doc.sheet))
+		css_touch(g_doc.sheet);
+}
+
 static void relayout(long max_lines)
 {
+	if (g_doc.sheet)
+		css_checked_by(g_doc.sheet, h_checked, NULL);
 	if (g_have_page)
 		layout_free(&g_page);
 	if (layout_run_m(&g_page, &g_doc, scr_metrics() ? scr_pane_w() : scr_cols,
@@ -2947,10 +2979,12 @@ static void field_action(nodeid node)
 	case FT_RADIO:
 		/* (ticked first; a script that says no has it as it was) */
 		forms_click(&g_forms, f);
+		field_changed();
 		relayout_keep();
 		if (js_event(node, "click", NULL)) {
 			if (f->type == FT_CHECKBOX && (f = forms_field(&g_forms, node)) != NULL) {
 				forms_click(&g_forms, f);
+				field_changed();
 				relayout_keep();
 			}
 			break;
@@ -2972,6 +3006,7 @@ static void field_action(nodeid node)
 		if (js_event(node, "click", NULL) || (f = forms_field(&g_forms, node)) == NULL)
 			break;
 		forms_reset(&g_forms, f->form);
+		field_changed();
 		relayout_keep();
 		message("The form is back as it was.", NULL);
 		break;
@@ -3111,7 +3146,7 @@ static long link_at(int row, int col)
 /* the link (0-based) of line ln of page p (the page, or a layer) at x
  * across it, yr below the line's top (a line above, its tall content
  * reaching down: only what does), or -1 */
-static long link_on_line(const struct page *p, long ln, int x, long yr)
+static long link_on_line(const struct page *p, long ln, int x, long yr, int what)
 {
 	const struct lline *l = &p->lines[ln];
 	unsigned long off = l->off, end = l->off + l->len, s = l->span;
@@ -3132,6 +3167,8 @@ static long link_on_line(const struct page *p, long ln, int x, long yr)
 			if (yr >= p->heights[ln].height
 				&& yr > (sp->asc ? sp->asc : p->heights[ln].ascent) + 4)
 				return -1;
+			if (what)		/* (the element there) */
+				return sp->node ? (long)sp->node : -1;
 			return sp->link ? (long)sp->link - 1 : -1;
 		}
 		c += w;
@@ -3143,7 +3180,7 @@ static long link_on_line(const struct page *p, long ln, int x, long yr)
 /* the link (0-based) under x, y of the pane in page p's layers, the top
  * one first (p's line 0's top at y0, x0 across; h: the pane's height),
  * or -1 */
-static long layer_link_at(struct page *p, int x0, long y0, int x, int y, int h)
+static long layer_link_at(struct page *p, int x0, long y0, int x, int y, int h, int what)
 {
 	long *ord = layer_order(p), k = -1, i;
 
@@ -3156,20 +3193,21 @@ static long layer_link_at(struct page *p, int x0, long y0, int x, int y, int h)
 		int lx = (ly->fixed ? 0 : x0) + ly->x;
 		unsigned long ln;
 
-		if ((k = layer_link_at(lp, lx, ly0, x, y, h)) >= 0 || lp->heights == NULL)
+		if ((k = layer_link_at(lp, lx, ly0, x, y, h, what)) >= 0 || lp->heights == NULL)
 			continue;
 		for (ln = 0; ln < lp->nlines && k < 0; ln++) {
 			top = ly0 + line_top(lp, ln);
 			if (y >= top && y < top + lp->heights[ln].height + lp->heights[ln].over)
-				k = link_on_line(lp, (long)ln, x - lx, y - top);
+				k = link_on_line(lp, (long)ln, x - lx, y - top, what);
 		}
 	}
 	xfree(ord);
 	return k;
 }
 
-/* the link (0-based) under x, y of the pane, in fonts; or -1 */
-static long link_at_px(int x, int y)
+/* the link (0-based) under x, y of the pane, in fonts; or -1. what 1:
+ * the element there (its node), or -1 */
+static long link_at_px(int x, int y, int what)
 {
 	const struct page *p = &g_page;
 	const long *tops;
@@ -3180,7 +3218,7 @@ static long link_at_px(int x, int y)
 		return -1;
 	/* (positioned elements: over the rest) */
 	if (p->nlayers && (tops = layout_tops(&g_page)) != NULL
-		&& (k = layer_link_at(&g_page, 0, -tops[g_top], x, y, scr_pane_h())) >= 0)
+		&& (k = layer_link_at(&g_page, 0, -tops[g_top], x, y, scr_pane_h(), what)) >= 0)
 		return k;
 	for (ln = g_top; ln < (long)p->nlines; ln++) {
 		if (y < ly + p->heights[ln].height)
@@ -3189,7 +3227,7 @@ static long link_at_px(int x, int y)
 	}
 	if (ln >= (long)p->nlines)
 		return -1;
-	if ((k = link_on_line(p, ln, x, y - ly)) >= 0)
+	if ((k = link_on_line(p, ln, x, y - ly, what)) >= 0)
 		return k;
 	/* a tall cell's line (a picture) reaching down from a band above */
 	if (p->max_over > 0 && (tops = layout_tops(&g_page)) != NULL) {
@@ -3197,7 +3235,7 @@ static long link_at_px(int x, int y)
 
 		for (l2 = ln - 1; l2 >= 0 && ya - tops[l2 + 1] < p->max_over; l2--)
 			if (ya < tops[l2 + 1] + p->heights[l2].over
-				&& (k = link_on_line(p, l2, x, ya - tops[l2])) >= 0)
+				&& (k = link_on_line(p, l2, x, ya - tops[l2], what)) >= 0)
 				return k;
 	}
 	return -1;
@@ -3206,7 +3244,7 @@ static long link_at_px(int x, int y)
 /* a click: on a link, follow it */
 static void click(int row, int col)
 {
-	long k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+	long k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y, 0)
 		: link_at(row, col);
 
 	if (k < 0)
@@ -3716,11 +3754,19 @@ static void typed(const char *in, char *out, size_t n)
  * status line, and the pointer a hand over it */
 static void hover_moved(void)
 {
-	long k = -1;
+	long k = -1, node = -1;
 
-	if (scr_mouse_x >= 0 && g_have_page)
-		k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+	if (scr_mouse_x >= 0 && g_have_page) {
+		k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y, 0)
 			: link_at(scr_mouse_row, scr_mouse_col);
+		if (scr_metrics())
+			node = link_at_px(scr_mouse_x, scr_mouse_y, 1);
+	}
+	/* (:hover: a menu may open or close) */
+	if (g_doc.sheet && css_hover(g_doc.sheet, &g_doc, node > 0 ? (nodeid)node : 0)) {
+		relayout_keep();
+		draw(0);
+	}
 	if (k == g_hover)
 		return;
 	g_hover = k;
@@ -3759,7 +3805,7 @@ static void link_new_window(long k)
 /* the middle button, or Shift and a click: the link there in a new window */
 static void click2(void)
 {
-	long k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+	long k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y, 0)
 		: link_at(scr_mouse_row, scr_mouse_col);
 
 	if (k >= 0)
@@ -4472,7 +4518,7 @@ static void context_menu(void)
 	if (!g_have_page)
 		return;
 	if (scr_mouse_x >= 0 || scr_mouse_row >= 0)
-		k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y)
+		k = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y, 0)
 			: link_at(scr_mouse_row, scr_mouse_col);
 	else if (link_visible(g_sel) && g_sel_shown)
 		k = g_sel;
@@ -4696,6 +4742,7 @@ static void h_set_field(void *ctx, nodeid id, int what, const char *v)
 				f->checked = 0;
 			else
 				forms_click(&g_forms, f);
+			field_changed();
 		}
 	} else if (f->type == FT_SELECT) {
 		if (what == 'c')

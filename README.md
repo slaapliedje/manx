@@ -88,7 +88,8 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   margins, borders, backgrounds (colours, and pictures repeated or placed,
   `<body background=>` too), floats, positioned elements, `::before` and
   `::after`, selectors by place among siblings (`:first-child`,
-  `:nth-child()` and their kin). Flex containers lay their items out in rows (wrapping,
+  `:nth-child()` and their kin), `:checked`, and with a pointer `:hover`
+  for what it shows or hides (xmanx, Windows, TOS/x86). Flex containers lay their items out in rows (wrapping,
   growing and shrinking, justified and aligned as the sheet says) or
   columns; grids put theirs in the cells of their template (lengths,
   `fr` shares, `auto`, `repeat()`, `auto-fill`, `minmax()`, named areas,
