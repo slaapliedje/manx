@@ -201,7 +201,8 @@ int css_has_hover(const struct css_sheet *s);
 					 * background's colour in its shape */
 #define CSS_B2_WS	0x20000UL	/* white-space (the layout inherits it) */
 #define CSS_B2_SZ	0x40000UL	/* box-sizing */
-#define CSS_B2_NBITS	19
+#define CSS_B2_TO	0x80000UL	/* text-overflow */
+#define CSS_B2_NBITS	20
 /* ... and of set3: flex and grid */
 #define CSS_B3_FDIR	0x0001UL	/* flex-direction */
 #define CSS_B3_FWRAP	0x0002UL	/* flex-wrap */
@@ -298,6 +299,7 @@ struct css_box {
 					 * its border's */
 	unsigned char ofit;		/* object-fit: CSS_OF_* */
 	unsigned char clip;		/* overflow: hidden or clip (1) */
+	unsigned char ellipsis;		/* text-overflow: ellipsis (1) */
 	/* flex and grid (set3) */
 	unsigned long set3;		/* CSS_B3_* */
 	unsigned char fdir, fwrap;	/* CSS_FD_*, CSS_FW_* */

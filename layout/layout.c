@@ -73,6 +73,7 @@ struct saved {
 	struct cbox *cb_in;		/* 2: where (from L->cbs) */
 	unsigned char after;		/* it has an ::after (CSS) */
 	unsigned char nowrap;		/* L->nowrap before it */
+	unsigned char ellip;		/* L->ellip before it */
 	unsigned char bare;		/* a <button> seen as one without [ ] */
 	struct strut strut;		/* L->strut before it */
 };
@@ -224,6 +225,11 @@ struct lay {
 					 * table's width="50%" isn't yet known */
 	int pct_wide;			/* ... and such a table was in it */
 	int nowrap;			/* white-space: nowrap */
+	int ellip;			/* ... and overflow: hidden with text-overflow:
+					 * ellipsis: what doesn't fit the line ends
+					 * in a mark instead of wrapping */
+	int full;			/* the line is full and so marked: text is
+					 * dropped until it ends */
 	int right_measured;		/* a right float was put left to measure */
 	int layers_ok;			/* laid out as layers here (not in a
 					 * grid's cell or a float: in the flow) */
@@ -626,6 +632,7 @@ static void end_line(struct lay *L)
 		close_line_at(L, L->p->text_len);
 	L->in_word = 0;
 	L->pend_space = 0;
+	L->full = 0;
 }
 
 static int fl_place(struct lay *L, int *ind);
@@ -873,6 +880,8 @@ static int plainer(const struct lspan *a, const struct lspan *b)
 
 /* before content of w columns: a cell's owed break, the line, the space
  * owed before it (or a line break instead, when it won't fit) */
+static void cut_line(struct lay *L);
+
 static void settle(struct lay *L, int w)
 {
 	if (L->cell_break) {
@@ -890,6 +899,11 @@ static void settle(struct lay *L, int w)
 
 		if (L->col + L->pend_space * sw + w > L->width
 			&& L->col > L->line_indent) {
+			if (L->ellip) {
+				L->pend_space = 0;
+				cut_line(L);
+				return;
+			}
 			end_line(L);
 			open_line(L);
 		} else {
@@ -983,6 +997,52 @@ static void refit_word(struct lay *L)
 	xfree(sv);
 }
 
+/*
+ * The line is full (text-overflow: ellipsis): what's at its end goes
+ * until the mark fits, the mark is put, and the rest of the line's text
+ * is dropped.
+ */
+static void cut_line(struct lay *L)
+{
+	struct page *p = L->p;
+	int utf = p->cs == TCS_UTF8;
+	const char *e = utf ? "\xe2\x80\xa6" : "...";
+	int en = utf ? 3 : 3, ew = text_w(L, e, en, utf ? 1 : 3);
+
+	for (;;) {
+		unsigned long k = p->text_len;
+		const char *q;
+		unsigned long cp;
+		int cw = 1;
+
+		if (k <= L->line_off)
+			break;
+		k--;
+		if (utf)
+			while (k > L->line_off && ((unsigned char)p->text[k] & 0xC0) == 0x80)
+				k--;
+		q = p->text + k;
+		cp = utf ? utf8_get(&q) : (unsigned char)p->text[k];
+		/* (a space before the mark goes too) */
+		if (L->col + ew <= L->width && cp != ' ' && cp != 0xA0)
+			break;
+		if (utf)
+			cw = ucs_width(cp);
+		L->col -= text_w(L, p->text + k, (int)(p->text_len - k), cw);
+		p->text_len = k;
+		while (p->nspans > 0 && p->spans[p->nspans - 1].off > p->text_len
+			&& (unsigned long)(p->nspans - 1) > L->line_span)
+			p->nspans--;
+	}
+	set_span(L);
+	put_bytes(L, e, (size_t)en);
+	L->col += ew;
+	note_height(L);
+	L->full = 1;
+	L->in_word = 0;
+	L->pend_space = 0;
+}
+
 static void make_room(struct lay *L, int w)
 {
 	if (!L->pre && L->word_col > L->line_indent && L->fl) {
@@ -1017,9 +1077,18 @@ static void make_room(struct lay *L, int w)
 /* one character of w columns (units), n bytes */
 static void put_char(struct lay *L, const char *b, int n, int w)
 {
+	if (L->full)
+		return;
 	settle(L, w);
-	if (L->col + w > L->width)
+	if (L->full)
+		return;
+	if (L->col + w > L->width) {
+		if (L->ellip && L->col > L->line_indent) {
+			cut_line(L);
+			return;
+		}
 		make_room(L, w);
+	}
 	put_bytes(L, b, (size_t)n);
 	note_height(L);
 	L->col += w;
@@ -1032,9 +1101,17 @@ static void put_char(struct lay *L, const char *b, int n, int w)
  */
 static void put_run(struct lay *L, const char *b, int n, int w)
 {
+	if (L->full)
+		return;
 	if (L->cell_break || !L->line_open || L->pend_space || !L->in_word)
 		settle(L, w);
+	if (L->full)
+		return;
 	if (L->col + w > L->width) {
+		if (L->ellip && L->col > L->line_indent) {
+			cut_line(L);
+			return;
+		}
 		if (L->pre || w > L->width - L->line_indent) {
 			const char *e = b + n;
 
@@ -3275,10 +3352,16 @@ static int enter(struct lay *L, nodeid id, int depth)
 	sv->fg = (unsigned char)L->fg;
 	sv->align = (unsigned char)L->align;
 	sv->nowrap = (unsigned char)L->nowrap;
+	sv->ellip = (unsigned char)L->ellip;
 	if (tag == TAG_NOBR)
 		L->nowrap = 1;
 	if (bx.set2 & CSS_B2_WS)
 		L->nowrap = bx.nowrap;
+	/* (text-overflow: ellipsis with overflow: hidden, on one line) */
+	if (bx.set2 & CSS_B2_TO)
+		L->ellip = bx.ellipsis && (bx.set2 & CSS_B2_OVF) && bx.clip;
+	if (!L->nowrap)
+		L->ellip = 0;
 	sv->fsz = (short)L->fsz;
 	sv->cfsz = (short)L->cfsz;
 	sv->lh = L->lh;
@@ -3488,6 +3571,7 @@ static void leave(struct lay *L, nodeid id, int depth)
 	L->fg = sv->fg;
 	L->align = sv->align;
 	L->nowrap = sv->nowrap;
+	L->ellip = sv->ellip;
 	L->link = sv->link;
 	L->link_mark = sv->link_mark;
 	L->indent = sv->indent;

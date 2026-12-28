@@ -3879,6 +3879,11 @@ static unsigned long box_decl(const char *p, size_t pn, const char *v,
 		*set2 |= CSS_B2_VA;
 		return 0;
 	}
+	if (pn == 13 && starts(p, pn, "text-overflow")) {
+		b->ellipsis = is_kw(v, vn, "ellipsis");
+		*set2 |= CSS_B2_TO;
+		return 0;
+	}
 	if (pn == 11 && starts(p, pn, "white-space")) {
 		b->nowrap = is_kw(v, vn, "nowrap") || is_kw(v, vn, "pre");
 		*set2 |= CSS_B2_WS;
@@ -5942,6 +5947,8 @@ static void box_take(struct css_box *b, const struct css_box *a, int k)
 			b->nowrap = a->nowrap;
 		else if (k == 18)
 			b->border_box = a->border_box;
+		else if (k == 19)
+			b->ellipsis = a->ellipsis;
 		else
 			b->clip = a->clip;
 		b->set2 |= 1UL << k;

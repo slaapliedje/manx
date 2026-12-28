@@ -54,7 +54,7 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   pointer, matched on motion, relayout only when the match changes; it
   never matches in the terminal. M. Done when a CSS-only menu test page
   opens by keyboard and by mouse.
-- [ ] **1.6 text-overflow: ellipsis.** layout/layout.c, with `overflow:
+- [x] **1.6 text-overflow: ellipsis.** layout/layout.c, with `overflow:
   hidden` and `white-space: nowrap`. S.
 - [ ] **1.7 Frames as links.** `<iframe>` becomes a box with its `src`
   as a link labelled with the host and path, so an embedded player or

@@ -414,6 +414,51 @@ static void check_said(void)
 	}
 }
 
+/* text-overflow: ellipsis (with nowrap and overflow hidden): one line,
+ * cut with a mark where it doesn't fit; without the overflow hidden, or
+ * with wrapping, nothing of the kind. (The fake font is 10 a byte: the
+ * mark, three bytes, takes three letters' room) */
+static void check_ellipsis(void)
+{
+	static const struct { const char *html, *want; } t[] = {
+		{ "<div style='width:60px;white-space:nowrap;overflow:hidden;"
+			"text-overflow:ellipsis'>aaaaaaa bbbbbbb</div>", "aaa\xe2\x80\xa6" },
+		{ "<div style='width:60px;white-space:nowrap;overflow:hidden;"
+			"text-overflow:ellipsis'>aaaa bbbbbbb</div>", "aaa\xe2\x80\xa6" },
+		{ "<div style='width:60px;white-space:nowrap;overflow:hidden;"
+			"text-overflow:ellipsis'>abc</div>", "abc" },
+		{ "<div style='width:60px;white-space:nowrap;overflow:hidden;"
+			"text-overflow:ellipsis'><b>aaaaaaa</b> bbbbbbb</div>", "aaa\xe2\x80\xa6" },
+		{ "<div style='width:60px;white-space:nowrap;text-overflow:ellipsis'>"
+			"aaaaaaa bbbbbbb</div>", NULL },
+		{ "<div style='width:60px;overflow:hidden;text-overflow:ellipsis'>"
+			"aaaaaaa bbbbbbb</div>", NULL },
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+		struct page pg;
+		struct doc d;
+		int ok;
+
+		lay_px(t[i].html, &pg, &d);
+		if (t[i].want == NULL)
+			ok = pg.nlines >= 2;	/* (wrapped as ever) */
+		else
+			ok = pg.nlines == 1 && pg.lines[0].len == strlen(t[i].want)
+				&& memcmp(pg.text + pg.lines[0].off, t[i].want, pg.lines[0].len) == 0;
+		runs++;
+		if (!ok) {
+			fails++;
+			printf("FAIL ellipsis %lu: %lu lines, \"%.*s\"\n", (unsigned long)i,
+				pg.nlines, pg.nlines ? (int)pg.lines[0].len : 0,
+				pg.nlines ? pg.text + pg.lines[0].off : "");
+		}
+		layout_free(&pg);
+		doc_free(&d);
+	}
+}
+
 /* white-space: nowrap: words together on a line, unless they never fit */
 static void check_nowrap(void)
 {
@@ -1430,6 +1475,7 @@ int main(void)
 	check_icon_label();
 	check_item_color();
 	check_nowrap();
+	check_ellipsis();
 	check_grid_bands();
 #ifdef MANX_SVG
 	check_svg_in_page();
