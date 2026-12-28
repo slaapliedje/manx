@@ -108,6 +108,31 @@ static void state_check(const char *name, const char *html, const char *hover, i
 	}
 }
 
+/* the page's links: how many, and the element of the last one */
+static void links_check(const char *name, const char *html, unsigned long nlinks, int tag)
+{
+	static struct html_load l;
+	struct doc d;
+	struct page pg;
+	int ok;
+
+	doc_init(&d, 0);
+	html_load_begin(&l, &d, "utf-8", 0);
+	html_load_feed(&l, (const unsigned char *)html, strlen(html));
+	html_load_end(&l);
+	layout_run(&pg, &d, 40, TCS_ASCII, 0, 0, NULL);
+	ok = pg.nlinks == nlinks && (nlinks == 0
+		|| DOC_NODE(&d, pg.links[nlinks - 1].node)->tag == tag);
+	runs++;
+	if (!ok) {
+		fails++;
+		printf("FAIL %s: %lu links, the last of tag %d\n", name, pg.nlinks,
+			pg.nlinks ? DOC_NODE(&d, pg.links[pg.nlinks - 1].node)->tag : -1);
+	}
+	layout_free(&pg);
+	doc_free(&d);
+}
+
 /* the page's lines, joined with "|" */
 static void check(const char *name, const char *css, const char *body, const char *want)
 {
@@ -663,6 +688,17 @@ int main(void)
 				"<div> <p>a</p><p>b</p></div>", "b|");
 		}
 
+		/* frames and media: their sources as links */
+		check("iframe by title", "", "<p>see <iframe src='https://example.com/embed/v1?x=1' title='Player'></iframe> here</p>", "see [frame: Player] here|");
+		check("iframe by host and path", "", "<p><iframe src='https://example.com/embed/v1?x=1'></iframe></p>", "[frame: example.com/embed/v1]|");
+		check("iframe about:blank", "", "<p>a<iframe src='about:blank'></iframe>b</p>", "ab|");
+		check("video src", "", "<p><video src='/m/clip.mp4' controls>no</video></p>", "[video: clip.mp4] no|");
+		check("audio sources", "", "<p><audio><source src='a.ogg' type='audio/ogg'><source src='https://h.example/x/a.mp3'></audio></p>", "[audio: a.ogg, a.mp3]|");
+		check("embed", "", "<p><embed src='/f.swf' type='application/x-shockwave-flash'></p>", "[embed: f.swf]|");
+		check("video without a source", "", "<p><video></video>x</p>", "x|");
+		links_check("iframe link node", "<p><iframe src='/e'></iframe></p>", 1, TAG_IFRAME);
+		links_check("video link nodes", "<p><video src='/v.mp4'><source src='/v.webm'></video></p>", 2, TAG_SOURCE);
+		links_check("media in a link", "<p><a href='/p'>play <audio src='/a.mp3'></audio> now</a></p>", 2, TAG_AUDIO);
 		/* :hover (the pointer's element and its ancestors), :checked */
 		{
 			const char *M = "<html><head><style>.sub{display:none} li:hover > .sub{display:block}"

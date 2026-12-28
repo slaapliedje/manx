@@ -56,10 +56,10 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   opens by keyboard and by mouse.
 - [x] **1.6 text-overflow: ellipsis.** layout/layout.c, with `overflow:
   hidden` and `white-space: nowrap`. S.
-- [ ] **1.7 Frames as links.** `<iframe>` becomes a box with its `src`
+- [x] **1.7 Frames as links.** `<iframe>` becomes a box with its `src`
   as a link labelled with the host and path, so an embedded player or
   comment system can at least be followed. html/tags.c, layout. S.
-- [ ] **1.8 Media as links.** `<video>` and `<audio>` show their
+- [x] **1.8 Media as links.** `<video>` and `<audio>` show their
   sources as links, so the file can be saved or handed to a player. S.
 - [ ] **1.9 @font-face on the TrueType front ends** (TOS/x86, Windows;
   X11 after round 5). Parse the rule (family, src with format), fetch

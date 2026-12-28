@@ -615,14 +615,25 @@ static void describe_field(nodeid node, char *buf, size_t n)
 	}
 }
 
+/* the attribute a link's URL is in: an <a>'s href; a frame's, a media
+ * element's or source's src */
+static int link_attr(nodeid node)
+{
+	switch (node ? g_doc.nodes[node].tag : 0) {
+	case TAG_FRAME: case TAG_IFRAME: case TAG_VIDEO: case TAG_AUDIO:
+	case TAG_SOURCE: case TAG_EMBED:
+		return ATTR_SRC;
+	default:
+		return ATTR_HREF;
+	}
+}
+
 /* what the status line says of link k: its URL, or the field it is */
 static void link_status(long k, char *buf, size_t n)
 {
 	const struct llink *l = &g_page.links[k];
 	const char *h = l->kind == LK_HREF ?
-		doc_attr(&g_doc, l->node, l->node
-			&& g_doc.nodes[l->node].tag == TAG_FRAME ?
-			ATTR_SRC : ATTR_HREF) : NULL;
+		doc_attr(&g_doc, l->node, link_attr(l->node)) : NULL;
 	struct url *u = xmalloc(sizeof *u);
 
 	buf[0] = '\0';
@@ -3036,8 +3047,7 @@ static int link_url(long k, char *buf, size_t n)
 	l = &g_page.links[k];
 	if (l->kind != LK_HREF)
 		return -1;
-	h = doc_attr(&g_doc, l->node, g_doc.nodes[l->node].tag == TAG_FRAME ?
-		ATTR_SRC : ATTR_HREF);
+	h = doc_attr(&g_doc, l->node, link_attr(l->node));
 	if (h == NULL || url_resolve(&g_base, h, &u) != URL_OK
 		|| url_format(&u, buf, n, 1) != URL_OK)
 		return -1;

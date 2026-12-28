@@ -107,7 +107,8 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
 
 What it doesn't do: some of CSS layout (CSS tables of more than one row,
 overflow other than hidden, background sizes and gradients), sound and
-video; and on the 68030 and IRIX, JavaScript and SVG pictures.
+video (their files, and what a frame holds, are offered as links); and on
+the 68030 and IRIX, JavaScript and SVG pictures.
 
 ## On the TT030 (68030, 32 MHz)
 

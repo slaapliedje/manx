@@ -15,7 +15,7 @@ static const struct rule rules[] = {
 	{ TAG_AREA,	D_NONE, 0, 0, 0, 0 },
 	{ TAG_ARTICLE,	D_BLOCK, 0, 0, 0, 0 },
 	{ TAG_ASIDE,	D_BLOCK, 0, 0, 0, 0 },
-	{ TAG_AUDIO,	D_NONE, 0, 0, 0, 0 },
+	{ TAG_AUDIO,	D_INLINE, 0, 0, 0, 0 },	/* (its sources as links) */
 	{ TAG_B,	D_INLINE, 0, 0, SA_BOLD, 0 },
 	{ TAG_BASE,	D_NONE, 0, 0, 0, 0 },
 	{ TAG_BLOCKQUOTE, D_BLOCK, 1, 4, 0, 0 },
@@ -40,7 +40,7 @@ static const struct rule rules[] = {
 	{ TAG_DL,	D_BLOCK, 1, 0, 0, 0 },
 	{ TAG_DT,	D_BLOCK, 0, 0, SA_BOLD, 0 },
 	{ TAG_EM,	D_INLINE, 0, 0, SA_UNDER, 0 },
-	{ TAG_EMBED,	D_NONE, 0, 0, 0, 0 },
+	{ TAG_EMBED,	D_INLINE, 0, 0, 0, 0 },	/* (its sources as links) */
 	{ TAG_FIELDSET,	D_BLOCK, 1, 0, 0, 0 },
 	{ TAG_FIGCAPTION, D_BLOCK, 0, 0, 0, 0 },
 	{ TAG_FIGURE,	D_BLOCK, 1, 4, 0, 0 },
@@ -59,7 +59,7 @@ static const struct rule rules[] = {
 	{ TAG_HR,	D_BLOCK, 0, 0, 0, 0 },
 	{ TAG_HTML,	D_BLOCK, 0, 0, 0, 0 },
 	{ TAG_I,	D_INLINE, 0, 0, SA_UNDER, 0 },
-	{ TAG_IFRAME,	D_NONE, 0, 0, 0, 0 },
+	{ TAG_IFRAME,	D_INLINE, 0, 0, 0, 0 },	/* (its sources as links) */
 	{ TAG_INS,	D_INLINE, 0, 0, SA_UNDER, 0 },
 	{ TAG_LEGEND,	D_BLOCK, 0, 0, SA_BOLD, 0 },
 	{ TAG_LI,	D_LIST_ITEM, 0, 0, 0, 0 },
@@ -102,7 +102,7 @@ static const struct rule rules[] = {
 	{ TAG_U,	D_INLINE, 0, 0, SA_UNDER, 0 },
 	{ TAG_UL,	D_BLOCK, 1, 4, 0, 0 },
 	{ TAG_VAR,	D_INLINE, 0, 0, SA_UNDER, 0 },
-	{ TAG_VIDEO,	D_NONE, 0, 0, 0, 0 },
+	{ TAG_VIDEO,	D_INLINE, 0, 0, 0, 0 },	/* (its sources as links) */
 	{ TAG_XMP,	D_BLOCK, 1, 0, 0, 1 },
 };
 

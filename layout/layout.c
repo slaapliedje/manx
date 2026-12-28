@@ -3096,6 +3096,111 @@ static void el_link(struct lay *L, nodeid id, const char *href)
 		L->link_mark = L->p->text_len;
 }
 
+/* a URL as a label: its host and path, without the scheme, query or
+ * fragment (name: its file name alone, if it has one); what fits in buf */
+static void url_label(const char *v, int name, char *buf, size_t n)
+{
+	const char *p = strstr(v, "://"), *e;
+	size_t k;
+
+	p = p ? p + 3 : v;
+	while (*p == '/' && p[1] == '/')
+		p++;
+	e = p + strcspn(p, "?#");
+	if (name) {
+		const char *q = e;
+
+		while (q > p && q[-1] == '/')
+			q--;
+		e = q;
+		while (q > p && q[-1] != '/')
+			q--;
+		if (q < e)
+			p = q;
+	}
+	k = (size_t)(e - p);
+	if (k == 0) {
+		p = v;
+		k = strcspn(v, "?#");
+	}
+	if (k >= n)
+		k = n - 1;
+	memcpy(buf, p, k);
+	buf[k] = '\0';
+}
+
+/* a source that can't be followed: nothing of it, or a page's own */
+static int no_source(const char *v)
+{
+	return v == NULL || *v == '\0' || strncmp(v, "about:", 6) == 0
+		|| strncmp(v, "javascript:", 11) == 0 || strncmp(v, "blob:", 5) == 0
+		|| strncmp(v, "data:", 5) == 0;
+}
+
+/* the label, as a link to node's source (its src=) */
+static void src_link(struct lay *L, nodeid node, const char *label)
+{
+	unsigned short was = L->link;
+	struct llink *k;
+
+	if (GROW(L, links, links_cap, L->p->nlinks + 1, 64) != 0) {
+		put_text(L, label);
+		return;
+	}
+	k = &L->p->links[L->p->nlinks++];
+	k->node = node;
+	k->kind = LK_HREF;
+	k->pad = 0;
+	k->line = here_line(L);
+	k->col = (unsigned short)L->col;
+	L->link = (unsigned short)L->p->nlinks;
+	set_span(L);
+	put_text(L, label);
+	L->link = was;
+	set_span(L);
+}
+
+/* <video>, <audio>: their sources (src=, <source src=>) as links, so the
+ * file can be saved or handed to a player; then what's in them, their
+ * fallback. <embed>: its source */
+static void media_links(struct lay *L, nodeid id, const char *what)
+{
+	const struct doc *d = L->d;
+	const char *v = doc_attr(d, id, ATTR_SRC);
+	char lab[64];
+	int any = 0;
+	nodeid c;
+
+	if (!no_source(v)) {
+		put_text(L, "[");
+		put_text(L, what);
+		put_text(L, ": ");
+		url_label(v, 1, lab, sizeof lab);
+		src_link(L, id, lab);
+		any = 1;
+	}
+	for (c = d->nodes[id].first; c; c = d->nodes[c].next) {
+		if (d->nodes[c].type != NODE_ELEM || d->nodes[c].tag != TAG_SOURCE
+			|| no_source(v = doc_attr(d, c, ATTR_SRC)))
+			continue;
+		if (any)
+			put_text(L, ", ");
+		else {
+			put_text(L, "[");
+			put_text(L, what);
+			put_text(L, ": ");
+		}
+		url_label(v, 1, lab, sizeof lab);
+		src_link(L, c, lab);
+		any = 1;
+	}
+	if (any) {
+		put_text(L, "]");
+		L->pend_space = 1;	/* (then its fallback, apart) */
+		L->in_word = 0;
+	}
+}
+
 static int enter(struct lay *L, nodeid id, int depth)
 {
 	const struct doc *d = L->d;
@@ -3305,6 +3410,37 @@ static int enter(struct lay *L, nodeid id, int depth)
 		return 0;
 	case TAG_TEXTAREA:
 		render_textarea(L, id);
+		return 0;
+	case TAG_IFRAME: {
+		/* a box with its source as a link, labelled by its title or
+		 * its host and path: an embedded player or comment system
+		 * can at least be followed */
+		const char *t = doc_attr(d, id, ATTR_TITLE);
+		char lab[64];
+
+		if (no_source(v = doc_attr(d, id, ATTR_SRC)))
+			return 0;
+		if (t && *t)
+			snprintf(lab, sizeof lab, "%s", t);
+		else
+			url_label(v, 0, lab, sizeof lab);
+		put_text(L, "[frame: ");
+		src_link(L, id, lab);
+		put_text(L, "]");
+		/* (the spaces around an element with no text collapse to the
+		 * one before it: one after too) */
+		L->pend_space = 1;
+		L->in_word = 0;
+		return 0;
+	}
+	case TAG_VIDEO:
+		media_links(L, id, "video");
+		break;
+	case TAG_AUDIO:
+		media_links(L, id, "audio");
+		break;
+	case TAG_EMBED:
+		media_links(L, id, "embed");
 		return 0;
 	case TAG_FRAME:
 		if ((v = doc_attr(d, id, ATTR_SRC)) != NULL) {
