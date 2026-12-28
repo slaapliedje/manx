@@ -1,0 +1,194 @@
+# The gaps plan: feature work first, the Macs after
+
+The user, 2026-12-28: write the gaps of §11 (docs/frontends-plan.md) out
+as a plan to work through, feature lists first; the native Mac version
+comes later, since once the library split exists a front end is a
+rebuild, and iterating by building on the Mac is unpleasant; the Mac
+work should reach from 68k Macs to Apple Silicon, because the older
+Macs have no modern browser either.
+
+How to use this file: items are grouped in rounds so that a release can
+be cut after any of them. Each item says what, where in the tree, which
+targets, how big (S: a day, M: days, L: a week or more), and when it is
+done. The box is ticked when the work is on main with its test and its
+README line. Facts checked are dated; the rest is judgement.
+
+Rules that hold: an item names its targets (retro: sysv4, no64, irix;
+fast: host, win32, tosx86; MANX_BIG marks the fast ones in the
+Makefile). The 68030's 4 MB budget is untouched by fast-only items. A
+new third_party library is named here before it is added. Blocking and
+hiding stay on by default. Every item gets a test under tests/.
+
+## Round 1: sheets and selectors (all targets)
+
+Checked 2026-12-28 with a throwaway test on main: rules inside
+`@layer {}` blocks apply, also nested in `@media`; `@layer name;` is
+harmless; `@container {}` and `@scope {}` blocks are dropped whole;
+`@font-face` and `@keyframes` are skipped without harm to what follows.
+
+- [ ] **1.1 @container.** style/css.c: parse it like `@media`. First
+  version evaluates the size query against the viewport, as if the
+  container were the page: right for page-level containers, wrong for
+  narrow sidebars, and better than dropping the rules. A later version
+  evaluates against the nearest `container-type` ancestor's width at
+  layout time. S for the first. Done when test_css has checks for both
+  branches and a container-query demo page renders.
+- [ ] **1.2 @scope.** Rewrite `@scope (root) { sel {...} }` as
+  `root sel {...}` on the way in (the upper limit ignored). S.
+- [ ] **1.3 @layer precedence.** Verify that unlayered rules beat
+  layered ones and that layers rank by first appearance; if not, give a
+  rule a layer index that sorts before position. S.
+- [ ] **1.4 Structural pseudo-classes.** `:first-child`, `:last-child`,
+  `:only-child`, `:nth-child(an+b)`, `:nth-of-type`, `:nth-last-child`
+  in style/css.c's compiler; the tree has sibling order. S. `:has()` is
+  not planned until a wanted site needs it (it walks subtrees per
+  match).
+- [ ] **1.5 :checked and :hover.** `:checked` from the field state the
+  forms layer holds, with a relayout when a box is toggled: the hidden
+  checkbox hamburger menu then opens and closes. `:hover` is real on the
+  front ends with a pointer (xmanx, Windows, GEM): the element under the
+  pointer, matched on motion, relayout only when the match changes; it
+  never matches in the terminal. M. Done when a CSS-only menu test page
+  opens by keyboard and by mouse.
+- [ ] **1.6 text-overflow: ellipsis.** layout/layout.c, with `overflow:
+  hidden` and `white-space: nowrap`. S.
+- [ ] **1.7 Frames as links.** `<iframe>` becomes a box with its `src`
+  as a link labelled with the host and path, so an embedded player or
+  comment system can at least be followed. html/tags.c, layout. S.
+- [ ] **1.8 Media as links.** `<video>` and `<audio>` show their
+  sources as links, so the file can be saved or handed to a player. S.
+- [ ] **1.9 @font-face on the TrueType front ends** (TOS/x86, Windows;
+  X11 after round 5). Parse the rule (family, src with format), fetch
+  TTF, OTF and WOFF (WOFF is zlib, net/inflate.c has it), register the
+  face with the front end, fall back to the local family. Icon fonts
+  (Font Awesome, Material Icons) are the point. WOFF2 needs Brotli,
+  which is also `Accept-Encoding: br`; a Brotli decoder is the one
+  third_party candidate of this plan, decided when 1.9 is reached. M.
+
+## Round 2: scripts (fast targets)
+
+- [ ] **2.1 The script size cap.** src/pagejs.c: `javascript_max_kb`
+  is 1024 and a page's scripts together may be ten times that. Modern
+  bundles are 1-5 MB. Default to 8192 on the fast targets (the setting
+  still lowers it), keep the page total at ten times. S. Done when a
+  known 2-3 MB bundle loads and runs.
+- [ ] **2.2 The DOM measured on a dozen sites.** §9's item (2). A table
+  in docs/js-sites.md: site, loads, renders, works, what fails. The
+  dozen: Hacker News (vote and comment), old and new Reddit, Stack
+  Overflow, Wikipedia (its menus), GitHub (known good), MDN, DuckDuckGo
+  full (known good), a Mastodon instance, Bluesky, a Discourse forum,
+  YouTube (Polymer, shadow DOM), a Tailwind v4 site, a Lit or Shoelace
+  demo. Each failure becomes a fix or a named gap. Ongoing; M per
+  cycle.
+- [ ] **2.3 A real shadow DOM.** Separate subtrees per shadow root,
+  slots, scoped styles, composed events. L. After 2.2 shows which sites
+  need it (YouTube will).
+- [ ] **2.4 Frames as documents.** An `<iframe>` loads as a nested
+  document with its own origin, scripts and sheets, laid out in its
+  box. L. After 2.2.
+- [ ] **2.5 WebSocket.** net/: the upgrade on a pooled connection,
+  frames, masking, ping; js/: the class and its events. M. When a wanted
+  site needs it (chat, live feeds).
+- [ ] **2.6 Workers.** A second QuickJS runtime; a thread on Windows
+  and the host, cooperative on TOS/x86. M. Later.
+- WebAssembly is not planned. If it ever is, wasm3 (MIT) is the only
+  route small enough to name.
+
+## Round 3: text and content (all targets unless said)
+
+- [ ] **3.1 The 8-bit character sets.** ISO-8859-2 to 16, KOI8-R and
+  KOI8-U, windows-1250 to 1258, Mac Roman: 128-entry tables beside the
+  windows-1252 one in text/utf8.c, chosen by the header, the meta tag
+  or the `charset` setting. S. Done when each table round-trips in a
+  test.
+- [ ] **3.2 CJK.** Shift_JIS, EUC-JP, EUC-KR, GBK, Big5: tables of
+  hundreds of KB, fast targets only, plus a CJK font per TrueType front
+  end. M. Later.
+- [ ] **3.3 Bidi.** UAX #9 reordering per line in layout and Arabic
+  joining forms. L. When wanted.
+- [ ] **3.4 The document cap.** doc.h's 16-bit node ids (65,535 nodes)
+  and the 1.2 MB pools are the limits; measure how often real pages hit
+  them, then consider 32-bit ids under MANX_BIG. L. Later.
+
+## Round 4: the chrome and the network
+
+- [ ] **4.1 The proxy setting** (§10 (4)). `proxy = host:port`: an HTTP
+  proxy, CONNECT for https, at net/fetch.c's seam; the Pi gateway in
+  front of the TT and the IRIX box. S/M.
+- [ ] **4.2 Tracking parameters stripped** (§10 (3)): `utm_*`, `fbclid`,
+  `gclid`, `mc_cid`, `mc_eid`, `igshid` on navigation and copy. S.
+- [ ] **4.3 Tabs, or windows.** The page state in src/manx.c is global;
+  more than one page means the browser as a library with a session
+  object, which is Step 1 of docs/frontends-plan.md §3. Do Step 1 here:
+  it is also what every new front end, the Macs included, builds on. L.
+  Done when xmanx opens a link in a second window with its own history.
+- [ ] **4.4 The reader route** (§9): `reader = URL` and a key that sends
+  the page through FrogFind or the gateway's service. S.
+- [ ] **4.5 Session restore.** The pages open at exit, reopened. S,
+  after 4.3.
+- [ ] **4.6 The certificate chain on a key.** Issuer, subject, dates,
+  which root signed; the trust decision on a retro machine deserves a
+  look. S.
+- [ ] **4.7 Print.** The laid-out page as text to a file or `lpr`. S,
+  low.
+- A password manager is not planned.
+
+## Round 5: text on X11
+
+- [ ] **5.1 Xft.** frontend/x11/xscreen.c: TrueType through Xft and
+  fontconfig, anti-aliased, with fallback fonts for Unicode; the core
+  fonts stay for servers without the RENDER extension (IRIX gets
+  FreeType from nekoware). M. With the Motif chrome of §7.
+- [ ] **5.2 @font-face on X11** once 5.1 is in. S.
+
+## The Macs (after the rounds, on the library of 4.3)
+
+Facts: no Mac cross-compiler is installed here today (checked
+2026-12-28). The user's MacBook Pro 5,2 (2009, Core 2 Duo) runs TOS/x86
+now and takes OS X up to 10.11. Older Macs are unspecified: the plan
+covers the families.
+
+What each family needs:
+
+- **68k, System 7 to Mac OS 8.1** (68030, 68040): Retro68 (GCC for
+  m68k-apple-macos, built on Linux) with its Toolbox interfaces; a
+  Toolbox front end (QuickDraw, Window, Menu and Event Managers, a
+  cooperative WaitNextEvent loop, which the screen.h design already
+  fits); MacTCP or Open Transport behind os/sock.h; TLS as on the TT
+  (BearSSL with crypt68k, manxtrust's roots); 8 MB and up. The retro
+  build: no scripts, no SVG. Tested in Mini vMac or Basilisk II before
+  hardware, so no Mac in the loop.
+- **PowerPC, Mac OS 7.5 to 9.2**: the same front end and os layer,
+  compiled by Retro68's powerpc-apple-macos; Open Transport. A G3 or G4
+  could run scripts (QuickJS-ng on big-endian 32-bit is §9's unchecked
+  point, and it applies here). Tested in SheepShaver.
+- **Mac OS X 10.4 to 10.5, PowerPC**: a Unix; os/unix as is; xmanx runs
+  under Apple's X11 today, which is the stopgap for every OS X. The
+  Cocoa front end below, in Objective-C against the 10.4 API. The one
+  family without a Linux cross-compiler (current LLVM no longer targets
+  Darwin on PowerPC; a GCC darwin-ppc cross is possible but fiddly), so
+  it builds on the machine or in a QEMU PowerPC guest, and comes last.
+- **Mac OS X 10.6 to 10.14, Intel** (the MacBook Pro 5,2 up to 10.11):
+  osxcross on Linux with the SDK from the user's own Xcode; x86_64 (and
+  i386 up to 10.14). The Cocoa front end, same source.
+- **macOS 10.15 to 15, Intel and Apple Silicon**: osxcross with a
+  current SDK; a universal binary by lipo; unsigned apps open by
+  right-click or `xattr -d`, signing and notarization need the user's
+  Apple ID. The Cocoa front end, same source.
+
+Design: two front ends. `frontend/cocoa/` (Objective-C, AppKit:
+NSWindow, an NSView drawing the pane with NSAttributedString and
+NSImage, NSMenu, NSTimer; availability checks for Retina scale and dark
+mode) covers 10.4 PowerPC to Apple Silicon from one source.
+`frontend/mac/` (Toolbox) covers 68k and PowerPC classic. Both are
+primitives and chrome over the library and the shared painters of §2.
+Build targets: `TARGET=cocoa MACSDK=...`, `TARGET=mac68k`,
+`TARGET=macppc`.
+
+Order, given the user's constraints: (1) the Cocoa front end,
+cross-built with osxcross for x86_64 and arm64, tried on the MacBook Pro
+5,2 under 10.11 and on the modern Mac at milestones only; (2) the 68k
+classic build with Retro68, iterated entirely in an emulator on Linux;
+(3) PowerPC classic, the same way; (4) OS X PowerPC, built in QEMU or on
+the machine. Before any of them: 4.3's library split, and the install of
+osxcross and Retro68 here.

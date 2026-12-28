@@ -724,3 +724,6 @@ X11 with the chrome work; (7) tabs or windows in xmanx, the proxy
 setting and the parameter stripping of §10; (8) bidi and WebSocket when
 a wanted site needs them.
 
+Worked into a plan with rounds and status marks: docs/gaps-plan.md
+(2026-12-28); the Macs, 68k to Apple Silicon, are its last section.
+
