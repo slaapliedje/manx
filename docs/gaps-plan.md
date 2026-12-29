@@ -128,7 +128,11 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   page, a message 1 MB at most (128 KB on the small builds). Checked on
   a local echo server and on echo.websocket.org over TLS.)
 - [ ] **2.6 Workers.** A second QuickJS runtime; a thread on Windows
-  and the host, cooperative on TOS/x86. M. Later.
+  and the host, cooperative on TOS/x86. M. Later. (Measured 2026-12-28:
+  none of the fifteen sites of js-sites.md asked for one; a `new Worker`
+  would have been a ReferenceError in the logs, and there is none. So
+  `Worker` stays undefined, which is what sites test for, and this waits
+  for a site that needs it.)
 - WebAssembly is not planned. If it ever is, wasm3 (MIT) is the only
   route small enough to name.
 
