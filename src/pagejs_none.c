@@ -4,6 +4,7 @@
 
 int pagejs_on;
 long pagejs_max_kb;
+long pagejs_run_ms;
 
 void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 	const struct js_host *host) { }

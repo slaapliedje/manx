@@ -2,7 +2,9 @@
  * pagejs.c - see pagejs.h.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 #include "bearssl.h"
 #include "os.h"
@@ -15,9 +17,9 @@
 #include "pageimg.h"
 
 int pagejs_on;
-long pagejs_max_kb = 8192;		/* (bundles run to a few MB now) */
+long pagejs_max_kb = 16384;		/* (bundles run to 10 MB now) */
+long pagejs_run_ms = 15000;		/* no script goes on longer than this at once */
 
-#define RUN_MS		15000		/* no script goes on longer than this */
 #define ANSWER_MAX	(2UL * 1024 * 1024)
 #define REQ_MAX		32		/* requests waiting at once */
 
@@ -56,6 +58,8 @@ struct got {
 	size_t hn, hcap;
 	int want_head;
 	char type[128], cc[200], expires[64], date[64], etag[128], lastmod[64], allow[300];
+	char allow_methods[200], allow_headers[600];
+	long max_age;
 	int (*poll)(void *ctx, int shown);
 	void *ctx;
 };
@@ -106,6 +110,12 @@ static void on_header(void *ctx, const char *name, const char *value)
 		snprintf(g->lastmod, sizeof g->lastmod, "%s", value);
 	else if (strcmp(low, "access-control-allow-origin") == 0)
 		snprintf(g->allow, sizeof g->allow, "%s", value);
+	else if (strcmp(low, "access-control-allow-methods") == 0)
+		snprintf(g->allow_methods, sizeof g->allow_methods, "%s", value);
+	else if (strcmp(low, "access-control-allow-headers") == 0)
+		snprintf(g->allow_headers, sizeof g->allow_headers, "%s", value);
+	else if (strcmp(low, "access-control-max-age") == 0)
+		g->max_age = atol(value);
 	/* (cookies aren't a script's to see) */
 	if (g->want_head && strncmp(low, "set-cookie", 10) != 0
 		&& grow(&g->head, &g->hcap, g->hn + strlen(low) + strlen(value) + 4) == 0)
@@ -187,6 +197,24 @@ static void make_origin(char *b, size_t n)
 
 /* src's script, from the cache or the network, into g: 0, 1 stopped (again
  * later), -1 it can't be had */
+/* a data: URL's script, as g's bytes: 0; -1 when it isn't one that can be */
+static int data_script(const char *src, struct got *g)
+{
+	char *b;
+	size_t n;
+
+	if (js_data_url(src, g->max, &b, &n) < 0) {
+		g->bad = 1;
+		return -1;
+	}
+	xfree(g->b);
+	g->b = b;
+	g->n = n;
+	g->cap = n + 1;
+	g->status = 200;
+	return 0;
+}
+
 static int script(const char *src, struct got *g, int module)
 {
 	static struct cache_meta m;
@@ -197,6 +225,8 @@ static int script(const char *src, struct got *g, int module)
 	int no_store, own;
 	long now = (long)time(NULL);
 
+	if (strncmp(src, "data:", 5) == 0)
+		return data_script(src, g);
 	if (url_resolve(&g_base, src, &u) < 0 || url_format(&u, url, sizeof url, 0) < 0
 		|| (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)
 		&& (strncmp(url, "file:", 5) || !g_local))
@@ -293,7 +323,131 @@ static int h_request(void *ctx, int id, const char *method, const char *url,
 
 /* The headers a script gave, those it may (out, n bytes): 0; 1 there was one a
  * request to another site needs leave for; the body's type to type. */
-static int their_headers(const char *h, char *out, size_t n, char *type, size_t tn)
+/* name onto a comma-separated list, lower case */
+static void add_name(char *names, size_t nn, const char *name)
+{
+	size_t o = strlen(names), i;
+
+	if (o + strlen(name) + 2 >= nn)
+		return;
+	if (o)
+		names[o++] = ',';
+	for (i = 0; name[i]; i++)
+		names[o++] = (char)(name[i] >= 'A' && name[i] <= 'Z' ? name[i] + 32 : name[i]);
+	names[o] = '\0';
+}
+
+/* the first k of a and b the same, case folded (ASCII, as header names are) */
+static int same_fold(const char *a, const char *b, size_t k)
+{
+	size_t i;
+
+	for (i = 0; i < k; i++) {
+		int x = a[i], y = b[i];
+
+		if (x >= 'A' && x <= 'Z')
+			x += 32;
+		if (y >= 'A' && y <= 'Z')
+			y += 32;
+		if (x != y || x == 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* is word (case folded) in the comma-separated list, or is the list "*" */
+static int listed(const char *list, const char *word)
+{
+	size_t k = strlen(word);
+
+	if (strcmp(list, "*") == 0)
+		return 1;
+	while (*list) {
+		while (*list == ' ' || *list == ',')
+			list++;
+		if (same_fold(list, word, k) && (list[k] == '\0' || list[k] == ','
+			|| list[k] == ' '))
+			return 1;
+		while (*list && *list != ',')
+			list++;
+	}
+	return 0;
+}
+
+/* The Fetch standard's asking for leave first: a request to another site that a
+ * form couldn't make (its method, its headers) goes only when that site has said,
+ * to an OPTIONS, that it takes such. What it said is kept as long as it allowed. */
+struct leave {
+	char site[URL_HOST_MAX + 40], method[16], names[256];
+	unsigned long until;
+};
+static struct leave g_leave[8];
+static int g_nleave;
+
+static int preflight(const char *url, const struct url *u, const char *method,
+	const char *names, const char *origin, struct got *g)
+{
+	static char extra[700], final[URL_MAX];
+	struct fetch_opts o;
+	struct leave *l;
+	char site[URL_HOST_MAX + 40];
+	unsigned long now = os_msec();
+	int i, ok;
+
+	snprintf(site, sizeof site, "%s://%s:%u", u->scheme, u->host, url_port(u));
+	for (i = 0; i < g_nleave; i++) {
+		l = &g_leave[i];
+		if (strcmp(l->site, site) == 0 && strcmp(l->method, method) == 0
+			&& strcmp(l->names, names) == 0 && (long)(l->until - now) > 0)
+			return 1;
+	}
+	memset(&o, 0, sizeof o);
+	memset(g, 0, sizeof *g);
+	g->max = 4096;
+	snprintf(extra, sizeof extra, "Origin: %s\r\nAccess-Control-Request-Method: %s\r\n%s%s%s",
+		origin, method, names[0] ? "Access-Control-Request-Headers: " : "", names,
+		names[0] ? "\r\n" : "");
+	o.referer = g_url;
+	o.extra = extra;
+	o.no_cookies = 1;
+	o.secret = 1;
+	g->poll = g_poll;
+	g->ctx = g_poll_ctx;
+	ok = get(url, "OPTIONS", &o, g, final) == 0 && g->status >= 200 && g->status < 300
+		&& (strcmp(g->allow, "*") == 0 || strcmp(g->allow, origin) == 0)
+		&& (listed(g->allow_methods, method) || strcmp(method, "GET") == 0
+			|| strcmp(method, "POST") == 0 || strcmp(method, "HEAD") == 0);
+	if (ok && names[0]) {
+		char one[64];
+		const char *p = names;
+
+		while (ok && *p) {
+			const char *e = strchr(p, ',');
+			size_t k = e ? (size_t)(e - p) : strlen(p);
+
+			snprintf(one, sizeof one, "%.*s", (int)(k < sizeof one ? k : sizeof one - 1), p);
+			ok = listed(g->allow_headers, one);
+			p += k + (e != NULL);
+		}
+	}
+	if (g->stopped)
+		return 0;
+	if (ok) {
+		long age = g->max_age <= 0 ? 5 : g->max_age > 86400 ? 86400 : g->max_age;
+
+		l = &g_leave[g_nleave < 8 ? g_nleave++ : 7];
+		snprintf(l->site, sizeof l->site, "%s", site);
+		snprintf(l->method, sizeof l->method, "%s", method);
+		snprintf(l->names, sizeof l->names, "%s", names);
+		l->until = now + (unsigned long)age * 1000;
+	} else if (g_host.log)
+		g_host.log(g_host.ctx, "a request to another site, of a kind it doesn't "
+			"take from this page");
+	return ok;
+}
+
+static int their_headers(const char *h, char *out, size_t n, char *type, size_t tn,
+	char *names, size_t nn)
 {
 	static const char *const never[] = { "cookie", "host", "origin", "referer", "user-agent",
 		"connection", "content-length", "transfer-encoding", "te", "upgrade", "via", "expect",
@@ -301,7 +455,7 @@ static int their_headers(const char *h, char *out, size_t n, char *type, size_t 
 	size_t o = 0;
 	int special = 0, i;
 
-	out[0] = type[0] = '\0';
+	out[0] = type[0] = names[0] = '\0';
 	while (*h) {
 		const char *e = strstr(h, "\r\n"), *c = strchr(h, ':');
 		size_t k;
@@ -319,15 +473,19 @@ static int their_headers(const char *h, char *out, size_t n, char *type, size_t 
 			if (strcmp(name, "content-type") == 0) {
 				snprintf(type, tn, "%.*s", (int)(e - c - 2), c + 2);
 				if (strncmp(type, "text/plain", 10) && strncmp(type,
-					"application/x-www-form-urlencoded", 33))
+					"application/x-www-form-urlencoded", 33)) {
 					special = 1;
+					add_name(names, nn, name);
+				}
 			} else if (!never[i] && strncmp(name, "sec-", 4) && strncmp(name, "proxy-", 6)
 				&& o + (size_t)(e - h) + 3 < n) {
 				memcpy(out + o, h, (size_t)(e - h) + 2);
 				o += (size_t)(e - h) + 2;
 				out[o] = '\0';
-				if (strcmp(name, "accept") && strcmp(name, "accept-language"))
+				if (strcmp(name, "accept") && strcmp(name, "accept-language")) {
 					special = 1;
+					add_name(names, nn, name);
+				}
 			}
 		}
 		h = e + 2;
@@ -342,11 +500,11 @@ static int their_headers(const char *h, char *out, size_t n, char *type, size_t 
 static int request(void)
 {
 	static struct url u, f;
-	static char extra[4096], type[200], final[URL_MAX], origin[300];
+	static char extra[4096], type[200], final[URL_MAX], origin[300], names[256];
 	struct req r = g_r[0];
 	struct fetch_opts o;
 	struct got g;
-	int own, special, ok = 0;
+	int own, special, simple, ok = 0;
 
 	memmove(g_r, g_r + 1, (size_t)--g_nr * sizeof *g_r);
 	memset(&g_r[g_nr], 0, sizeof *g_r);
@@ -358,10 +516,29 @@ static int request(void)
 		|| strcmp(u.scheme, "https") == 0) && !(strcmp(u.scheme, "http") == 0
 		&& strcmp(g_page.scheme, "https") == 0)) {
 		own = same_origin(&u, &g_page);
-		special = their_headers(r.headers, extra, sizeof extra - 400, type, sizeof type);
-		if (own || (!special && (strcmp(r.method, "GET") == 0 || strcmp(r.method, "POST") == 0
-			|| strcmp(r.method, "HEAD") == 0))) {
-			make_origin(origin, sizeof origin);
+		special = their_headers(r.headers, extra, sizeof extra - 400, type, sizeof type,
+			names, sizeof names);
+		simple = !special && (strcmp(r.method, "GET") == 0 || strcmp(r.method, "POST") == 0
+			|| strcmp(r.method, "HEAD") == 0);
+		make_origin(origin, sizeof origin);
+		if (!own && !simple) {
+			ok = preflight(r.url, &u, r.method, names, origin, &g);
+			if (g.stopped) {
+				drop(&g);
+				if (g_nr < REQ_MAX) {
+					memmove(g_r + 1, g_r, (size_t)g_nr++ * sizeof *g_r);
+					g_r[0] = r;
+				} else
+					forget(&r);
+				return PJS_STOPPED;
+			}
+			drop(&g);
+			memset(&g, 0, sizeof g);
+			g.max = ANSWER_MAX;
+			g.want_head = 1;
+		}
+		if (own || simple || ok) {
+			ok = 0;
 			if (!own || (strcmp(r.method, "GET") && strcmp(r.method, "HEAD")))
 				snprintf(extra + strlen(extra), 400, "Origin: %s\r\n", origin);
 			o.body = r.body;
@@ -559,8 +736,8 @@ void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 	h.code_get = h_code_get;
 	h.code_put = h_code_put;
 	h.stop = h_stop;
-	h.run_ms = RUN_MS;
-	g_host.run_ms = RUN_MS;
+	h.run_ms = (unsigned long)pagejs_run_ms;
+	g_host.run_ms = (unsigned long)pagejs_run_ms;
 	g_state = ST_SCRIPTS;
 	/* (nothing of the engine for a page without a script) */
 	{
@@ -576,6 +753,10 @@ void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 
 void pagejs_end(void)
 {
+	const char *dump = getenv("MANX_JSDUMP");
+
+	if (dump && *dump && g_p)
+		js_page_html(g_p, dump);	/* (a developer's look at what the scripts made) */
 	js_page_close(g_p);
 	g_p = NULL;
 	while (g_nr > 0)
@@ -661,6 +842,7 @@ int pagejs_step(int pictures, int (*poll)(void *ctx, int shown), void *ctx)
 		js_page_module(g_p, url, r == 0 ? g.b : NULL, g.n);
 		drop(&g);
 		g_done++;
+		g_timed = 0;
 		return PJS_RAN;
 	}
 	if (js_page_modules(g_p)) {

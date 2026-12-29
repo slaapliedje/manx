@@ -82,7 +82,8 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   known 2-3 MB bundle loads and runs.
   Done 2026-12-28: mermaid 11's 3.5 MB bundle loads and runs on the
   host build (its inline successor ran 202 ms after navigation).
-- [ ] **2.2 The DOM measured on a dozen sites.** §9's item (2). A table
+- [x] **2.2 The DOM measured on a dozen sites.** (first cycle 2026-12-28:
+  docs/js-sites.md) §9's item (2). A table
   in docs/js-sites.md: site, loads, renders, works, what fails. The
   dozen: Hacker News (vote and comment), old and new Reddit, Stack
   Overflow, Wikipedia (its menus), GitHub (known good), MDN, DuckDuckGo

@@ -301,7 +301,8 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048, on Windows and TOS/x86 65536; 0 for none) |
 | `javascript` | `on`: run pages' scripts (Windows and TOS/x86; new, so many pages, not all) |
-| `javascript_max_kb` | no script larger than this (8192; a page's scripts together, ten times it) |
+| `javascript_max_kb` | no script larger than this (16384; a page's scripts together, ten times it) |
+| `javascript_ms` | no script runs longer than this at once, in milliseconds (15000); a page that stops short on a fast machine may want more |
 | `javascript_log` | a file for what scripts say and what goes wrong in them |
 | `downloads` | where `d`, `s` and followed files go (`~/Downloads` where there is one, else `~/.manx/downloads`; `%USERPROFILE%\Downloads` on Windows) |
 | `cafile` | a PEM bundle to build the roots from |

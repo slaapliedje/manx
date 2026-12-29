@@ -16,6 +16,7 @@
 extern int pagejs_on;
 extern long pagejs_max_kb;		/* no script larger, nor all of a page's
 					 * together ten times this */
+extern long pagejs_run_ms;		/* a script's run, at most, in ms (javascript_ms) */
 
 enum {
 	PJS_IDLE,			/* nothing to do before pagejs_wait() ms */

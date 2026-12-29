@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "os.h"
 #include "tags.h"
 #include "css.h"
@@ -52,6 +53,13 @@ struct ssel {
 };
 
 struct cv;
+/* a promise rejected with no handler yet: reported when the run ends, unless a
+ * handler came by then (as a browser's console does) */
+struct rej {
+	void *ptr;
+	char *msg;
+};
+
 struct js_page {
 	JSContext *c;
 	struct doc *d;
@@ -62,6 +70,8 @@ struct js_page {
 	unsigned long root_sum;		/* ... css_root_style's */
 	unsigned long until;		/* os_msec() a script may run to, 0: none */
 	int depth;
+	struct rej *rej;		/* rejections not reported yet */
+	int nrej, rej_cap;
 	nodeid now;			/* the script to run next: js_page_next gave it */
 	unsigned char *done;		/* a bit for each node: seen */
 	unsigned long done_n;
@@ -1880,6 +1890,65 @@ static unsigned begin(struct js_page *p)
 	return js_enter();
 }
 
+/* a promise rejected with nobody to catch it: kept, and said in the log when
+ * the run ends, unless a handler came by then (as a browser's console does) */
+static void rejected(JSContext *c, JSValueConst promise, JSValueConst reason, bool is_handled,
+	void *opaque)
+{
+	struct js_page *p = opaque;
+	void *ptr = JS_VALUE_GET_PTR(promise);
+	const char *s, *w = NULL;
+	JSValue st;
+	char line[1200];
+	int i;
+
+	if (is_handled) {
+		for (i = 0; i < p->nrej; i++)
+			if (p->rej[i].ptr == ptr) {
+				xfree(p->rej[i].msg);
+				p->rej[i] = p->rej[--p->nrej];
+				break;
+			}
+		return;
+	}
+	if (p->h.log == NULL)
+		return;
+	if (p->nrej == p->rej_cap) {
+		int cap = p->rej_cap ? 2 * p->rej_cap : 8;
+		struct rej *q = xrealloc(p->rej, (size_t)cap * sizeof *q);
+
+		if (q == NULL)
+			return;
+		p->rej = q;
+		p->rej_cap = cap;
+	}
+	s = JS_ToCString(c, reason);
+	st = JS_IsObject(reason) ? JS_GetPropertyStr(c, reason, "stack") : JS_UNDEFINED;
+	if (JS_IsString(st))
+		w = JS_ToCString(c, st);
+	snprintf(line, sizeof line, "(unhandled rejection) %s%s%s", s ? s : "an error",
+		w && *w ? "\n" : "", w ? w : "");
+	JS_FreeCString(c, s);
+	JS_FreeCString(c, w);
+	JS_FreeValue(c, st);
+	if ((p->rej[p->nrej].msg = xstrdup(line)) != NULL) {
+		p->rej[p->nrej].ptr = ptr;
+		p->nrej++;
+	}
+}
+
+static void rej_flush(struct js_page *p)
+{
+	int i;
+
+	for (i = 0; i < p->nrej; i++) {
+		if (p->h.log)
+			p->h.log(p->h.ctx, p->rej[i].msg);
+		xfree(p->rej[i].msg);
+	}
+	p->nrej = 0;
+}
+
 static void complain(struct js_page *p)
 {
 	JSValue e = JS_GetException(p->c), st;
@@ -1915,6 +1984,7 @@ static void end(struct js_page *p, unsigned was)
 	js_leave(was);
 	if (--p->depth == 0) {
 		p->until = 0;
+		rej_flush(p);
 		if (p->changed)
 			css_touch(p->d->sheet);
 	}
@@ -2173,10 +2243,76 @@ static void look(struct js_page *p, const char *base, const char *text)
 		}
 }
 
+int js_data_url(const char *url, size_t max, char **out, size_t *n)
+{
+	const char *p, *comma;
+	size_t len, k, i;
+	int b64;
+	char *b;
+
+	if (strncmp(url, "data:", 5) != 0 || (comma = strchr(url + 5, ',')) == NULL)
+		return -1;
+	p = comma + 1;
+	b64 = comma - url >= 12 && strncmp(comma - 7, ";base64", 7) == 0;
+	len = strlen(p);
+	if (len > max || (b = xmalloc(len + 1)) == NULL)
+		return -1;
+	if (b64) {
+		/* RFC 4648, padding and whitespace passed over */
+		unsigned long acc = 0;
+		int bits = 0;
+
+		for (i = 0, k = 0; i < len; i++) {
+			int ch = (unsigned char)p[i], v;
+
+			if (ch >= 'A' && ch <= 'Z')
+				v = ch - 'A';
+			else if (ch >= 'a' && ch <= 'z')
+				v = ch - 'a' + 26;
+			else if (ch >= '0' && ch <= '9')
+				v = ch - '0' + 52;
+			else if (ch == '+' || ch == '-')
+				v = 62;
+			else if (ch == '/' || ch == '_')
+				v = 63;
+			else
+				continue;
+			acc = acc << 6 | (unsigned long)v;
+			bits += 6;
+			if (bits >= 8) {
+				bits -= 8;
+				b[k++] = (char)(acc >> bits & 0xFF);
+			}
+		}
+	} else {
+		for (i = 0, k = 0; i < len; i++) {
+			if (p[i] == '%' && i + 2 < len && isxdigit((unsigned char)p[i + 1])
+				&& isxdigit((unsigned char)p[i + 2])) {
+				char h[3];
+
+				h[0] = p[i + 1];
+				h[1] = p[i + 2];
+				h[2] = '\0';
+				b[k++] = (char)strtol(h, NULL, 16);
+				i += 2;
+			} else
+				b[k++] = p[i];
+		}
+	}
+	b[k] = '\0';
+	*out = b;
+	*n = k;
+	return 0;
+}
+
+#define DATA_MODULE_MAX	(4UL * 1024 * 1024)
+
 static char *m_normalize(JSContext *c, const char *base, const char *name, void *o)
 {
 	static char url[URL_MAX];
 
+	if (strncmp(name, "data:", 5) == 0)
+		return js_strdup(c, name);	/* (its own text: nothing to fetch) */
 	if (resolve(o, base, name, url) < 0) {
 		JS_ThrowTypeError(c, "no module is known as \"%.200s\"", name);
 		return NULL;
@@ -2272,10 +2408,32 @@ static JSValue compiled(struct js_page *p, const char *text, size_t n, const cha
 static JSModuleDef *m_load(JSContext *c, const char *name, void *o)
 {
 	struct js_page *p = o;
-	struct mod *m = mod_want(p, name);
+	struct mod *m;
 	JSModuleDef *def;
 	JSValue f, meta;
 
+	if (strncmp(name, "data:", 5) == 0) {
+		/* a data: URL module: compiled from the URL itself */
+		char *text;
+		size_t n;
+
+		if (js_data_url(name, DATA_MODULE_MAX, &text, &n) < 0) {
+			JS_ThrowTypeError(c, "the module %.100s... can't be read", name);
+			return NULL;
+		}
+		f = compiled(p, text, n, "data:", JS_EVAL_TYPE_MODULE);
+		xfree(text);
+		if (JS_IsException(f))
+			return NULL;
+		def = JS_VALUE_GET_PTR(f);
+		JS_FreeValue(c, f);
+		meta = JS_GetImportMeta(c, def);
+		if (JS_IsObject(meta))
+			JS_SetPropertyStr(c, meta, "url", JS_NewString(c, name));
+		JS_FreeValue(c, meta);
+		return def;
+	}
+	m = mod_want(p, name);
 	if (m == NULL || m->st == M_FAILED || m->st == M_WANT) {
 		if (m && m->st == M_WANT)
 			p->missed = 1;
@@ -2327,7 +2485,17 @@ static void m_import(JSContext *c, const char *base, const char *name, JSValue t
 	struct js_page *p = o;
 	struct task *t;
 
-	if (resolve(p, base, name, url) < 0)
+	if (strncmp(name, "data:", 5) == 0) {
+		/* (its text is in the name: a task, no fetching) */
+		if ((t = task_new(p)) == NULL)
+			JS_ThrowTypeError(c, "no memory");
+		else {
+			t->base = xstrdup(base);
+			t->name = xstrdup(name);
+			t->token = token;
+			return;
+		}
+	} else if (resolve(p, base, name, url) < 0)
 		JS_ThrowTypeError(c, "no module is known as \"%.200s\"", name);
 	else if ((t = task_new(p)) == NULL)
 		JS_ThrowTypeError(c, "no memory");
@@ -2351,7 +2519,9 @@ static void module_script(struct js_page *p, nodeid id)
 	if (t == NULL)
 		return;
 	t->script = id;
-	if (src && *src) {
+	if (src && strncmp(src, "data:", 5) == 0) {
+		t->name = xstrdup(src);		/* (its text is the name: nothing to fetch) */
+	} else if (src && *src) {
 		static struct url u;
 
 		if (url_resolve(&p->base, src, &u) < 0 || url_format(&u, url, sizeof url, 0) < 0)
@@ -2368,6 +2538,24 @@ static void module_script(struct js_page *p, nodeid id)
 		if (o.b)
 			look(p, NULL, o.b);
 	}
+}
+
+int js_page_html(struct js_page *p, const char *path)
+{
+	struct out o = { NULL, 0, 0, 0 };
+	FILE *f;
+
+	if (p == NULL || p->d == NULL)
+		return -1;
+	write_html(p->d, 1, &o, 1);
+	if (o.b == NULL || (f = fopen(path, "wb")) == NULL) {
+		xfree(o.b);
+		return -1;
+	}
+	fwrite(o.b, 1, o.n, f);
+	fclose(f);
+	xfree(o.b);
+	return 0;
 }
 
 const char *js_page_wants(const struct js_page *p)
@@ -2561,6 +2749,7 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 	JS_SetContextOpaque(p->c, p);
 	cv_setup(p->c);
 	JS_SetInterruptHandler(JS_GetRuntime(p->c), interrupt, p);
+	JS_SetHostPromiseRejectionTracker(JS_GetRuntime(p->c), rejected, p);
 	JS_SetModuleLoaderFunc(JS_GetRuntime(p->c), m_normalize, m_load, p);
 	JS_SetDynamicImportFunc(JS_GetRuntime(p->c), m_import, p);
 	was = begin(p);
@@ -2598,6 +2787,9 @@ void js_page_close(struct js_page *p)
 		task_free(&p->tasks[p->ntasks]);
 	}
 	js_close(p->c);
+	while (p->nrej > 0)
+		xfree(p->rej[--p->nrej].msg);
+	xfree(p->rej);
 	while (p->nmods > 0) {
 		xfree(p->mods[--p->nmods].url);
 		xfree(p->mods[p->nmods].text);
@@ -2671,7 +2863,9 @@ nodeid js_page_next(struct js_page *p, const char **src)
 				return p->now = k;
 			}
 		}
-		if (d->nodes[k].first) {
+		/* (not into a <template>: its scripts are a clone's, run then) */
+		if (d->nodes[k].first && !(d->nodes[k].type == NODE_ELEM
+			&& d->nodes[k].tag == TAG_TEMPLATE)) {
 			k = d->nodes[k].first;
 			continue;
 		}
@@ -2768,6 +2962,12 @@ long js_page_timers(struct js_page *p)
 	JSValue r = call(p, "timers", 0, NULL);
 	int32_t ms = -1;
 
+	JS_FreeValue(p->c, r);
+	end(p, was);
+	/* the microtasks end() ran plan timers too (a React render is one, after
+	 * a state change): the nearest is asked for again, now that they have */
+	was = begin(p);
+	r = call(p, "nextTimer", 0, NULL);
 	JS_ToInt32(p->c, &ms, r);
 	JS_FreeValue(p->c, r);
 	end(p, was);

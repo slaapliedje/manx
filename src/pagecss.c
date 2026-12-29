@@ -16,6 +16,7 @@
 #include "tags.h"
 #include "css.h"
 #include "pagecss.h"
+#include "pagejs.h"
 
 #ifdef MANX_BIG
 #define PCSS_MAX_SHEETS	48
@@ -174,6 +175,15 @@ void pcss_cancel(void)
 }
 
 /* --- one sheet ---------------------------------------------------------------- */
+
+/* the sheet is finished with, well or not: the page's scripts hear load, or
+ * error, on its <link> (as a browser's do; vite's loader waits for it) */
+static void done(struct psheet *p, int ok)
+{
+	p->state = S_DONE;
+	if (g_d && g_d->scripts && p->node)
+		pagejs_event(p->node, ok ? "load" : "error", NULL);
+}
 
 struct fetching {
 	unsigned char *buf;
@@ -418,21 +428,21 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 		return PCSS_IDLE;
 	if (same(p->href, 5, "data:")) {
 		data_sheet(p);
-		p->state = S_DONE;
+		done(p, 1);
 		return PCSS_READ;
 	}
 	if (url_resolve(&g_base, p->href, &u) < 0
 		|| url_format(&u, url, sizeof url, 0) < 0
 		|| (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)
 		&& (strncmp(url, "file:", 5) || !g_local))) {
-		p->state = S_DONE;
+		done(p, 0);
 		return PCSS_WORKED;
 	}
 	/* a fresh copy in the cache: no fetch */
 	if (strncmp(url, "file:", 5) != 0 && cache_lookup(url, &m)
 		&& m.fresh_until > (long)time(NULL)) {
 		read_into_sheet(p, NULL, 0, url, m.location[0] ? m.location : url);
-		p->state = S_DONE;
+		done(p, 1);
 		return PCSS_READ;
 	}
 	memset(&f, 0, sizeof f);
@@ -460,7 +470,7 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 	}
 	if (res->blocked) {
 		/* an ad or tracker host: skipped */
-		p->state = S_DONE;
+		done(p, 0);
 		xfree(f.buf);
 		xfree(res);
 		return PCSS_WORKED;
@@ -471,9 +481,9 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 		xfree(res);
 		return PCSS_WORKED;
 	}
-	p->state = S_DONE;
 	/* (f.status is the head's, which a body-less answer never gives) */
 	if (rc < 0 || f.too_big || f.status != 200 || res->status != 200) {
+		done(p, 0);
 		xfree(f.buf);
 		xfree(res);
 		return PCSS_WORKED;
@@ -481,6 +491,7 @@ int pcss_step(int (*poll)(void *ctx, int shown), void *ctx)
 	if (strncmp(url, "file:", 5) != 0)
 		keep(url, res->url, &f);
 	read_into_sheet(p, f.buf, f.len, NULL, res->url[0] ? res->url : url);
+	done(p, 1);
 	xfree(f.buf);
 	xfree(res);
 	return PCSS_READ;

@@ -1,0 +1,4 @@
+body chunk hello done true
+source 1,2 instanceof true
+transform 40
+empty body null

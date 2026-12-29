@@ -1,0 +1,17 @@
+<!-- streams: a Response's body is readable in chunks, a stream from a source reads and ends, a transform passes through -->
+<script>
+(async () => {
+	const r = new Response('hello');
+	const rd = r.body.getReader();
+	const a = await rd.read(), b = await rd.read();
+	console.log('body chunk ' + new TextDecoder().decode(a.value) + ' done ' + b.done);
+	const s = new ReadableStream({ start(c) { c.enqueue(1); c.enqueue(2); c.close(); } });
+	const got = []; for await (const x of s) got.push(x);
+	console.log('source ' + got.join(',') + ' instanceof ' + (s instanceof ReadableStream));
+	const t = new TransformStream({ transform(x, c) { c.enqueue(x * 10); } });
+	const w = t.writable.getWriter(); await w.write(4); await w.close();
+	const out = []; for await (const x of t.readable) out.push(x);
+	console.log('transform ' + out.join(','));
+	console.log('empty body ' + new Response('').body);
+})();
+</script>

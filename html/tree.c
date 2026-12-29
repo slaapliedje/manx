@@ -808,6 +808,14 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 		 * close themselves; <template/> doesn't, as in browsers) */
 		if (t->self_closing && tag != TAG_TEMPLATE)
 			return;
+		if (tag == TAG_TEMPLATE && b->d->scripts) {
+			/* (scripts clone a template's content: kept for them,
+			 * unshown (style.c: display none); dropped without) */
+			push(b, id, tag);
+			if (b->depth > 0 && b->stack[b->depth - 1] == id)
+				fmt_add(b, id, 0);
+			return;
+		}
 		b->skip_tag = tag;
 		b->skip_html = 0;
 #ifdef MANX_SVG

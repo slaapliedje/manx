@@ -12,7 +12,12 @@
 
 #define TOK_MAX_ATTRS	24
 #define TOK_NAME_MAX	32
-#define TOK_ABUF	8192	/* all attribute values of one tag */
+#ifdef MANX_BIG
+#define TOK_ABUF	(64 * 1024)	/* all attribute values of one tag (a script's
+					 * data: URL in src= runs to 30 KB) */
+#else
+#define TOK_ABUF	8192		/* all attribute values of one tag */
+#endif
 #define TOK_TEXT_BUF	1024
 #define TOK_OTHER_MAX	64	/* a data- attribute, its name and value */
 #define TOK_OBUF	512	/* all of a tag's (tags.h: ATTR_OTHERS) */

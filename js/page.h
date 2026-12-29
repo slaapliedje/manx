@@ -71,8 +71,15 @@ void js_page_run(struct js_page *p, nodeid script, const char *text, size_t n);
  * needs may be wanted; when nothing is, js_page_modules runs those that wait: 0
  * there were none. */
 const char *js_page_wants(const struct js_page *p);
+
+/* A data: URL's body (a script's text), xmalloc'd into *out (*n bytes, and a
+ * NUL after): 0; -1 when it is no data: URL, or too long (max bytes). */
+int js_data_url(const char *url, size_t max, char **out, size_t *n);
 void js_page_module(struct js_page *p, const char *url, const char *text, size_t n);
 int js_page_modules(struct js_page *p);
+/* the document as the scripts left it, as HTML, into the file at path: 0 (a
+ * developer's look: MANX_JSDUMP) */
+int js_page_html(struct js_page *p, const char *path);
 int js_page_busy(const struct js_page *p);	/* is there any of that to do? */
 int js_page_waiting(const struct js_page *p);	/* how many files are wanted */
 /* No more: DOMContentLoaded; when pictures and all are there, load. */

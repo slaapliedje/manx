@@ -52,6 +52,25 @@ const PointerEvent = withFields(MouseEvent, { pointerId: 1, pointerType: 'mouse'
 const KeyboardEvent = withFields(UIEvent, { ...keys, key: '', code: '', keyCode: 0, which: 0, repeat: false });
 const InputEvent = withFields(UIEvent, { data: null, inputType: '' });
 const FocusEvent = withFields(UIEvent, { relatedTarget: null });
+const WheelEvent = withFields(MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+const DragEvent = withFields(MouseEvent, { dataTransfer: null });
+const TouchEvent = withFields(UIEvent, { ...keys, touches: [], targetTouches: [], changedTouches: [] });
+const CompositionEvent = withFields(UIEvent, { data: '' });
+const ClipboardEvent = withFields(Event, { clipboardData: null });
+const ErrorEvent = withFields(Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
+const PromiseRejectionEvent = withFields(Event, { promise: null, reason: undefined });
+const PopStateEvent = withFields(Event, { state: null });
+const HashChangeEvent = withFields(Event, { oldURL: '', newURL: '' });
+const StorageEvent = withFields(Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
+const BeforeUnloadEvent = withFields(Event, { returnValue: '' });
+const PageTransitionEvent = withFields(Event, { persisted: false });
+const ProgressEvent = withFields(Event, { lengthComputable: false, loaded: 0, total: 0 });
+const CloseEvent = withFields(Event, { wasClean: false, code: 0, reason: '' });
+const MessageEvent = withFields(Event, { data: null, origin: '', lastEventId: '', source: null, ports: [] });
+const SubmitEvent = withFields(Event, { submitter: null });
+const FormDataEvent = withFields(Event, { formData: null });
+const ToggleEvent = withFields(Event, { oldState: '', newState: '' });
+const SecurityPolicyViolationEvent = withFields(Event, { blockedURI: '', violatedDirective: '', effectiveDirective: '', originalPolicy: '', disposition: 'report' });
 
 const LIST = Symbol('listeners'), ON = Symbol('on');
 class EventTarget {
@@ -204,11 +223,15 @@ function node(id) {
 	let n = nodes.get(id);
 	if (!n) {
 		const t = M.type(id);
+		const D = t === ELEM && custom.size ? custom.get(M.name(id)) : undefined;
 		const C = t === TEXT ? Text : t === ROOT ? (id === 1 ? Document : DocumentFragment)
-			: custom.get(M.name(id)) || CLASSES[M.name(id)] || HTMLElement;
+			: CLASSES[M.name(id)] || HTMLElement;
 		n = Object.create(C.prototype);
 		hide(n, '_id', id);
 		nodes.set(id, n);
+		// (a defined custom element is constructed as it is first met, as a browser
+		// does for a clone or innerHTML's; a <template>'s content stays inert)
+		if (D && !inTemplate(id)) upgrade(n);
 	}
 	return n;
 }
@@ -220,7 +243,7 @@ function putIn(p, x, before) {
 	for (const n of add)
 		if (!M.insert(p._id, n._id, b)) throw new DOMException('it would be in itself', 'HierarchyRequestError');
 	changed(p, add, []);
-	if (custom.size && M.connected(p._id)) for (const n of add) meet(n);
+	if (M.connected(p._id)) for (const n of add) meet(n);
 	return x;
 }
 class Node extends EventTarget {
@@ -306,6 +329,8 @@ class Text extends CharacterData {
 }
 // (comments aren't in Manx's documents: an empty text stands for one)
 class Comment extends Text { constructor() { super(''); } get nodeType() { return 8; } get data() { return ''; } set data(v) {} }
+class CDATASection extends Text { get nodeType() { return 4; } }
+class ProcessingInstruction extends CharacterData { get nodeType() { return 7; } get target() { return ''; } }
 
 // what an element, a document or a fragment can have in it
 const Parent = {
@@ -619,7 +644,7 @@ class Element extends Node {
 		M.parse(to._id, h == null ? '' : str(h), this.localName);
 		markRun(to._id);
 		changed(this, observers.size ? [...this.childNodes] : [], was);
-		if (custom.size && this.isConnected) for (const n of this.childNodes) meet(n);
+		if (this.isConnected) for (const n of this.childNodes) meet(n);
 	}
 	get outerHTML() { return M.html(this._id); }
 	set outerHTML(h) { const p = this.parentNode; if (p) { p.insertBefore(fragment(h, p.localName), this); this.remove(); } }
@@ -806,7 +831,7 @@ class HTMLLinkElement extends HTMLElement { get relList() { return new DOMTokenL
 reflect(HTMLLinkElement, 'href', 'u'); for (const a of ['rel', 'type', 'media', 'as']) reflect(HTMLLinkElement, a); reflect(HTMLLinkElement, 'disabled', 'b');
 class HTMLStyleElement extends HTMLElement { get sheet() { const e = this; return { cssRules: [], insertRule(r) { e.append(r + '\n'); return 0; }, deleteRule() {} }; } }
 class HTMLTemplateElement extends HTMLElement {
-	get content() { if (!this._f) { hide(this, '_f', new DocumentFragment()); while (this.firstChild) this._f.appendChild(this.firstChild); } return this._f; }
+	get content() { if (!this._f) { hide(this, '_f', new DocumentFragment()); tplRoots.add(this._f._id); while (this.firstChild) this._f.appendChild(this.firstChild); } return this._f; }
 }
 class HTMLDialogElement extends HTMLElement { show() { this.open = true; } showModal() { this.open = true; } close(v) { this.open = false; this.returnValue = v; fire(this, new Event('close')); } }
 reflect(HTMLDialogElement, 'open', 'b');
@@ -1170,25 +1195,39 @@ function fragment(h, inTag) { const f = new DocumentFragment(); M.parse(f._id, s
 // --- custom elements ---------------------------------------------------------------------
 const custom = new Map(), names = new Map(), defined = new Map();
 let upgrading = null;
+function preloaded(l) {			// a preload hint: nothing is fetched; the page hears "load" as if it were
+	if (/^(modulepreload|preload|prefetch|preconnect|dns-prefetch)$/i.test(l.getAttribute('rel') ?? '')) setTimeout(() => fire(l, new Event('load')), 0);
+}
 function meet(n) {				// an element just put in the page, and those in it
-	if (!custom.size || !(n instanceof Element)) return;
+	if (!(n instanceof Element)) return;
+	if (n.localName === 'link') preloaded(n); else for (const i of M.find(n._id, 't', 'link')) preloaded(node(i));
+	if (!custom.size) return;
 	alive(n);
 	for (const i of M.find(n._id, 'u')) if (M.connected(i)) alive(node(i));	// (their names have a -: none HTML has)
 }
-function alive(n) {
+const tplRoots = new Set();			// <template> contents' fragments: inert
+function inTemplate(id) {			// in a <template>, or its content: nothing happens there
+	if (tplRoots.size && tplRoots.has(M.top(id))) return true;
+	for (let k = M.parent(id); k; k = M.parent(k)) if (M.type(k) === ELEM && M.name(k) === 'template') return true;
+	return false;
+}
+function upgrade(n) {				// its definition's constructor run on it, then its attributes' callbacks
 	const C = custom.get(n.localName);
-	if (!C) return;
-	if (!n._up) {
-		hide(n, '_up', true);
-		Object.setPrototypeOf(n, C.prototype);
-		upgrading = n;
-		try { Reflect.construct(C, []); } catch (e) { report(e); }
-		upgrading = null;
-		for (const a of C.observedAttributes ?? []) { const v = n.getAttribute(a); if (v !== null) call(n, 'attributeChangedCallback', a, null, v); }
-	}
+	if (!C || n._up) return;
+	hide(n, '_up', true);
+	Object.setPrototypeOf(n, C.prototype);
+	upgrading = n;
+	try { Reflect.construct(C, []); } catch (e) { report(e); }
+	upgrading = null;
+	for (const a of C.observedAttributes ?? []) { const v = n.getAttribute(a); if (v !== null) call(n, 'attributeChangedCallback', a, null, v); }
+}
+function alive(n) {
+	if (!custom.has(n.localName) || inTemplate(n._id)) return;
+	upgrade(n);
 	call(n, 'connectedCallback');
 }
-function call(n, f, ...a) { if (typeof n[f] === 'function') try { n[f](...a); } catch (e) { report(e); } }
+// (a callback only of an element whose constructor has run: not one in a <template>)
+function call(n, f, ...a) { if (typeof n[f] === 'function' && (n._up || !custom.has(n.localName))) try { n[f](...a); } catch (e) { report(e); } }
 const customElements = {
 	define(n, C) {
 		if (custom.has(n)) throw new DOMException(n + ' is defined already', 'NotSupportedError');
@@ -1495,8 +1534,9 @@ function due() {
 		if (t.every) t.at = M.now() + t.every; else timers = timers.filter(x => x !== t);
 		try { typeof t.f === 'function' ? t.f.apply(G, t.a) : (0, eval)(str(t.f)); } catch (e) { report(e); }
 	}
-	return timers.length ? Math.max(0, Math.min(...timers.map(t => t.at)) - M.now()) : -1;
+	return nextTimer();
 }
+const nextTimer = () => timers.length ? Math.max(0, Math.min(...timers.map(t => t.at)) - M.now()) : -1;	// ms to the nearest, -1 none
 
 // --- the network -----------------------------------------------------------------------------------------------------------
 const asked = new Map(); let lastAsk = 0;
@@ -1524,9 +1564,50 @@ function ask(method, url, headers, body, done) {
 }
 function answer(id, ...a) { const f = asked.get(id); asked.delete(id); if (f) try { f(...a); } catch (e) { report(e); } }
 class Response {
-	constructor(b, o = {}) { hide(this, '_b', b == null ? '' : str(b)); this.status = o.status ?? 200; this.statusText = o.statusText ?? ''; this.ok = this.status >= 200 && this.status < 300; this.headers = o.headers instanceof Headers ? o.headers : new Headers(o.headers); this.url = o.url ?? ''; this.redirected = false; this.type = 'basic'; this.bodyUsed = false; this.body = null; }
+	constructor(b, o = {}) { hide(this, '_b', b == null ? '' : str(b)); this.status = o.status ?? 200; this.statusText = o.statusText ?? ''; this.ok = this.status >= 200 && this.status < 300; this.headers = o.headers instanceof Headers ? o.headers : new Headers(o.headers); this.url = o.url ?? ''; this.redirected = false; this.type = 'basic'; this.bodyUsed = false; }
 	text() { this.bodyUsed = true; return Promise.resolve(this._b); } json() { return this.text().then(JSON.parse); } arrayBuffer() { return this.text().then(s => new TextEncoder().encode(s).buffer); } clone() { return new Response(this._b, this); }
 	blob() { return this.text().then(s => ({ size: s.length, type: this.headers.get('content-type') ?? '', text: () => Promise.resolve(s) })); }
+	get body() { if (this._s === undefined) hide(this, '_s', this._b === '' ? null : new ReadableStream({ start: c => { c.enqueue(new TextEncoder().encode(this._b)); c.close(); } })); return this._s; }
+}
+// a stream of chunks, enough for a reader loop and for `instanceof` checks; a fetch answer arrives whole, so its stream is one chunk
+class ReadableStream {
+	constructor(src = {}) {
+		hide(this, '_q', []); hide(this, '_src', src); hide(this, '_done', false); hide(this, '_err', undefined); hide(this, '_locked', false);
+		const c = { enqueue: x => { this._q.push(x); }, close: () => { this._done = true; }, error: e => { this._err = e; this._done = true; }, desiredSize: 1 };
+		hide(this, '_c', c);
+		if (src.start) try { const r = src.start(c); if (r && r.then) r.then(null, c.error); } catch (e) { c.error(e); }
+	}
+	get locked() { return this._locked; }
+	async _read() {
+		if (!this._q.length && !this._done && this._src.pull) await this._src.pull(this._c);
+		if (this._q.length) return { value: this._q.shift(), done: false };
+		if (this._err !== undefined) throw this._err;
+		return { value: undefined, done: true };
+	}
+	getReader() {
+		if (this._locked) throw new TypeError('ReadableStream is locked');
+		this._locked = true;
+		return { read: () => this._read(), releaseLock: () => { this._locked = false; }, cancel: r => this.cancel(r), closed: Promise.resolve() };
+	}
+	cancel(r) { this._done = true; this._q.length = 0; try { this._src.cancel?.(r); } catch (e) {} return Promise.resolve(); }
+	tee() { return [this, this]; }
+	async pipeTo(w) { const rd = this.getReader(), wr = w.getWriter?.(); for (;;) { const { value, done } = await rd.read(); if (done) break; await wr?.write(value); } await wr?.close?.(); }
+	pipeThrough(t) { this.pipeTo(t.writable); return t.readable; }
+	[Symbol.asyncIterator]() { const rd = this.getReader(); return { next: () => rd.read(), return: () => { rd.releaseLock(); return Promise.resolve({ value: undefined, done: true }); } }; }
+}
+class WritableStream {
+	constructor(sink = {}) { hide(this, '_s', sink); hide(this, '_locked', false); if (sink.start) sink.start({}); }
+	get locked() { return this._locked; }
+	getWriter() { this._locked = true; const s = this._s; return { write: x => Promise.resolve(s.write?.(x)), close: () => Promise.resolve(s.close?.()), abort: r => Promise.resolve(s.abort?.(r)), releaseLock: () => { this._locked = false; }, ready: Promise.resolve(), closed: Promise.resolve() }; }
+	abort(r) { return Promise.resolve(this._s.abort?.(r)); } close() { return Promise.resolve(this._s.close?.()); }
+}
+class TransformStream {
+	constructor(t = {}) {
+		this.readable = new ReadableStream({});
+		const out = { enqueue: x => this.readable._c.enqueue(x), error: e => this.readable._c.error(e), terminate: () => this.readable._c.close() };
+		this.writable = new WritableStream({ write: x => t.transform ? t.transform(x, out) : out.enqueue(x), close: () => { if (t.flush) t.flush(out); this.readable._c.close(); } });
+		if (t.start) t.start(out);
+	}
 }
 class Request { constructor(u, o = {}) { this.url = u instanceof Request ? u.url : absolute(u); this.method = (o.method ?? u.method ?? 'GET').toUpperCase(); this.headers = new Headers(o.headers ?? u.headers); this.body = o.body ?? u.body ?? null; this.signal = o.signal ?? null; this.credentials = o.credentials ?? 'same-origin'; } clone() { return new Request(this); } }
 const fetch = (u, o) => new Promise((ok, no) => {
@@ -1618,7 +1699,7 @@ function act(e) {
 
 // --- the window ---------------------------------------------------------------------------------------------------------------------
 Object.setPrototypeOf(G, EventTarget.prototype);
-const Audio = Others.HTMLAudioElement, Image = function (w, h) { const i = document.createElement('img'); if (w) i.width = w; if (h) i.height = h; return i; }, Option = function (t, v, d, s) { const o = document.createElement('option'); if (t) o.text = t; if (v !== undefined) o.value = v; if (s) o.selected = true; return o; };
+const Audio = function (src) { const a = document.createElement('audio'); if (src) a.src = src; return a; }, Image = function (w, h) { const i = document.createElement('img'); if (w) i.width = w; if (h) i.height = h; return i; }, Option = function (t, v, d, s) { const o = document.createElement('option'); if (t) o.text = t; if (v !== undefined) o.value = v; if (s) o.selected = true; return o; };
 // bytes, as a list of what they are made of
 class Blob {
 	constructor(parts = [], o = {}) {
@@ -1781,17 +1862,65 @@ def(Date.prototype, 'toLocaleString', { value: function (l, o) { return new Date
 def(Date.prototype, 'toLocaleDateString', { value: function (l, o) { return new DateTimeFormat(l, o).format(this); }, writable: true, configurable: true });
 def(Date.prototype, 'toLocaleTimeString', { value: function (l, o = {}) { return new DateTimeFormat(l, o.hour || o.minute || o.second || o.timeStyle ? o : { ...o, hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(this); }, writable: true, configurable: true });
 def(String.prototype, 'localeCompare', { value: function (b, l, o) { return new Collator(l, o).compare(str(this), str(b)); }, writable: true, configurable: true });
+// a MessageChannel: two ports, each handing what is posted to the other, in a task
+class MessagePort extends EventTarget {
+	constructor() { super(); this._q = []; this.onmessage = null; this.onmessageerror = null; }
+	postMessage(d) { const o = this._o; if (!o) return; setTimeout(() => { const e = new MessageEvent('message', { data: copyOf(d) }); e.origin = ''; e.ports = []; e.source = null; if (typeof o.onmessage === 'function') try { o.onmessage(e); } catch (x) { report(x); } fire(o, e); }, 0); }
+	start() {} close() { if (this._o) this._o._o = null; this._o = null; }
+}
+class MessageChannel { constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._o = this.port2; this.port2._o = this.port1; } }
+const Range = function () { return document.createRange(); };
+class PerformanceNavigation { get type() { return 0; } get redirectCount() { return 0; } }
+Object.assign(PerformanceNavigation, { TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 });
+class PerformanceTiming {}
+// no IndexedDB: the classes are there for the scripts that look, and every request
+// fails, in a task, as a browser's does when storage is refused
+class IDBRequest extends EventTarget { constructor() { super(); Object.assign(this, { readyState: 'pending', result: undefined, source: null, transaction: null, onsuccess: null, onerror: null, error: null }); } }
+class IDBOpenDBRequest extends IDBRequest { constructor() { super(); this.onupgradeneeded = null; this.onblocked = null; } }
+class IDBDatabase extends EventTarget {}
+class IDBTransaction extends EventTarget {}
+class IDBObjectStore {}
+class IDBIndex {}
+class IDBCursor {}
+class IDBCursorWithValue extends IDBCursor {}
+class IDBVersionChangeEvent extends Event { constructor(t, i = {}) { super(t, i); this.oldVersion = i.oldVersion ?? 0; this.newVersion = i.newVersion ?? null; } }
+class IDBKeyRange {
+	constructor(l, u, lo = false, uo = false) { this.lower = l; this.upper = u; this.lowerOpen = lo; this.upperOpen = uo; }
+	static only(v) { return new IDBKeyRange(v, v); }
+	static lowerBound(v, o) { return new IDBKeyRange(v, undefined, o); }
+	static upperBound(v, o) { return new IDBKeyRange(undefined, v, false, o); }
+	static bound(l, u, lo, uo) { return new IDBKeyRange(l, u, lo, uo); }
+	includes(v) { return (this.lower === undefined || (this.lowerOpen ? v > this.lower : v >= this.lower)) && (this.upper === undefined || (this.upperOpen ? v < this.upper : v <= this.upper)); }
+}
+function noIDB() {
+	const r = new IDBOpenDBRequest();
+	r.error = new DOMException('IndexedDB is not available here', 'NotSupportedError');
+	setTimeout(() => { r.readyState = 'done'; const e = new Event('error', { bubbles: true, cancelable: true }); if (typeof r.onerror === 'function') try { r.onerror(e); } catch (x) { report(x); } fire(r, e); }, 0);
+	return r;
+}
+class IDBFactory { open() { return noIDB(); } deleteDatabase() { return noIDB(); } databases() { return Promise.resolve([]); } cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; } }
+const indexedDB = new IDBFactory();
+class AnimationEvent extends Event { constructor(t, i = {}) { super(t, i); this.animationName = i.animationName ?? ''; this.elapsedTime = i.elapsedTime ?? 0; this.pseudoElement = i.pseudoElement ?? ''; } }
+class TransitionEvent extends Event { constructor(t, i = {}) { super(t, i); this.propertyName = i.propertyName ?? ''; this.elapsedTime = i.elapsedTime ?? 0; this.pseudoElement = i.pseudoElement ?? ''; } }
 const globals = { window: G, self: G, frames: G, top: G, parent: G, document, location, history, navigator, console, performance, crypto, customElements, fetch,
+	MessageChannel, MessagePort, CDATASection, ProcessingInstruction, Range, PerformanceNavigation, PerformanceTiming,
+	indexedDB, IDBFactory, IDBRequest, IDBOpenDBRequest, IDBDatabase, IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBKeyRange, IDBVersionChangeEvent,
+	AnimationEvent, TransitionEvent, WheelEvent, DragEvent, TouchEvent, CompositionEvent, ClipboardEvent, ErrorEvent, PromiseRejectionEvent, PopStateEvent, HashChangeEvent,
+	StorageEvent, BeforeUnloadEvent, PageTransitionEvent, ProgressEvent, CloseEvent, MessageEvent, SubmitEvent, FormDataEvent, ToggleEvent, SecurityPolicyViolationEvent,
 	localStorage: storage(), sessionStorage: storage(), Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, EventTarget, Node, NodeList, HTMLCollection: NodeList, Text, Comment, CharacterData, Element, HTMLElement, SVGElement, Document, HTMLDocument: Document, DocumentFragment, ShadowRoot: class ShadowRoot extends DocumentFragment {}, DOMTokenList, CSSStyleDeclaration, DOMException, DOMRect, Attr, Storage,
 	CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData, TextMetrics, OffscreenCanvas,
 	HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLSelectElement, HTMLOptionElement, HTMLFormElement, HTMLLabelElement, HTMLAnchorElement, HTMLImageElement, HTMLScriptElement, HTMLLinkElement, HTMLStyleElement, HTMLTemplateElement, HTMLDialogElement, HTMLMediaElement, HTMLCanvasElement, HTMLIFrameElement, HTMLTableElement, HTMLTableRowElement, HTMLDetailsElement, HTMLMetaElement, ...Others,
-	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, TreeWalker, NodeIterator, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
-	setTimeout, setInterval: (f, ms, ...a) => plan(f, ms, true, a), clearTimeout: clear, clearInterval: clear, requestAnimationFrame: f => plan(() => f(M.now()), 50, false, []), cancelAnimationFrame: clear, requestIdleCallback: f => plan(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, false, []), cancelIdleCallback: clear, setImmediate: (f, ...a) => plan(f, 0, false, a),
+	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, ReadableStream, WritableStream, TransformStream, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, TreeWalker, NodeIterator, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
+	setTimeout, setInterval: (f, ms, ...a) => plan(f, ms, true, a), clearTimeout: clear, clearInterval: clear, clearImmediate: clear, requestAnimationFrame: f => plan(() => f(M.now()), 50, false, []), cancelAnimationFrame: clear, requestIdleCallback: f => plan(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, false, []), cancelIdleCallback: clear, setImmediate: (f, ...a) => plan(f, 0, false, a),
 	reportError: e => report(e), structuredClone: v => copyOf(v), matchMedia: media, getComputedStyle: computed, getSelection: () => ({ rangeCount: 0, isCollapsed: true, removeAllRanges: quiet, addRange: quiet, toString: () => '', getRangeAt: () => document.createRange(), type: 'None', anchorNode: null }),
 	alert: s => { M.ask('a', str(s ?? '')); }, confirm: s => M.ask('c', str(s ?? '')), prompt: (s, d) => M.ask('p', str(s ?? ''), str(d ?? '')), open: u => { if (u) M.go(absolute(u), false); return null; }, close: quiet, print: quiet, stop: quiet, focus: quiet, blur: quiet, postMessage: d => { const e = new Event('message'); e.data = d; e.origin = here.origin; e.source = G; setTimeout(() => fire(G, e), 0); },
 	scroll: (x, y) => G.scrollTo(x, y), scrollTo: (x, y) => M.scroll(typeof x === 'object' ? x.top ?? 0 : y ?? 0), scrollBy: (x, y) => M.scroll(M.window()[2] + (typeof x === 'object' ? x.top ?? 0 : y ?? 0)),
 	NodeFilter: { SHOW_ALL: -1, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 }, CSS: { supports: () => false, escape: s => str(s).replace(/[^\w\u0080-\uffff-]|^\d/g, c => '\\' + c) }, isSecureContext: here.protocol === 'https:', origin: here.origin, name: '', closed: false, devicePixelRatio: 1, screenX: 0, screenY: 0, frameElement: null, opener: null, length: 0, event: undefined };
-for (const k in globals) hide(G, k, globals[k]);
+for (const k in globals) {
+	const v = globals[k];
+	if (typeof v === 'function' && v.name === '') Object.defineProperty(v, 'name', { value: k });	// (withFields's classes: named by their key)
+	hide(G, k, v);
+}
 for (const [k, f] of Object.entries({ innerWidth: () => M.window()[0], innerHeight: () => M.window()[1], outerWidth: () => M.window()[0], outerHeight: () => M.window()[1], pageYOffset: () => M.window()[2], scrollY: () => M.window()[2], pageXOffset: () => 0, scrollX: () => 0,
 	screen: () => { const [w, h] = M.window(); return { width: w, height: h, availWidth: w, availHeight: h, colorDepth: 24, pixelDepth: 24, orientation: { type: 'landscape-primary', angle: 0 } }; } })) def(G, k, { configurable: true, get: f, set(v) { hide(G, k, v); } });
 def(G, 'location', { configurable: false, get: () => location, set(v) { location.href = v; } });
@@ -1810,6 +1939,7 @@ return {
 	ready() { document.readyState = 'interactive'; fire(document, new Event('readystatechange')); fire(document, new Event('DOMContentLoaded', { bubbles: true })); },
 	loaded() { document.readyState = 'complete'; fire(document, new Event('readystatechange')); fire(G, new Event('load')); fire(G, new Event('pageshow')); },
 	timers: due,
+	nextTimer,				// (asked again after the microtasks a run leaves: they plan timers too)
 	answer,
 	odd: (k, id, root) => oddities[k](node(id), node(root)),
 	// a module script that was started, or an error instead
