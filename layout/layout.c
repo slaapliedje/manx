@@ -2267,11 +2267,27 @@ static int el_box(struct lay *L, nodeid id, const struct eattr *ea,
 	if (id == L->nobox) {
 		/* (a flex or grid item on its own page: its box is the item's,
 		 * drawn around the page; what it is stays) */
+		int pic = L->d->nodes[id].tag == TAG_IMG || L->d->nodes[id].tag == TAG_SVG;
+
 		if (L->d->nodes[id].tag == TAG_IMG && (b->set & CSS_B_H) && b->h.u != CSS_U_PCT
 			&& (b->set & CSS_B_W) && b->w.u == CSS_U_PCT) {
 			/* (a picture as high as said, as wide as its item) */
 			b->w.v = 1000;
 			b->set &= CSS_B_DISP | CSS_B_LH | CSS_B_W | CSS_B_H;
+			b->set2 &= CSS_B2_WS | CSS_B2_OFIT;
+		} else if (pic && (((b->set & CSS_B_H) && b->h.u != CSS_U_PCT)
+			|| ((b->set & CSS_B_W) && b->w.u != CSS_U_PCT && b->w.u != CSS_U_AUTO))) {
+			/* (a picture as high or as wide as said, the other side in
+			 * proportion, image_dims; a % of the item's width isn't known
+			 * here) */
+			b->set &= CSS_B_DISP | CSS_B_LH | CSS_B_W | CSS_B_H | CSS_B_MAXW
+				| CSS_B_MAXH | CSS_B_MINW | CSS_B_MINH;
+			if ((b->set & CSS_B_W) && b->w.u == CSS_U_PCT)
+				b->set &= ~CSS_B_W;
+			if ((b->set & CSS_B_MAXW) && b->maxw.u == CSS_U_PCT)
+				b->set &= ~CSS_B_MAXW;
+			if ((b->set & CSS_B_MINW) && b->minw.u == CSS_U_PCT)
+				b->set &= ~CSS_B_MINW;
 			b->set2 &= CSS_B2_WS | CSS_B2_OFIT;
 		} else {
 			b->set &= CSS_B_DISP | CSS_B_LH;

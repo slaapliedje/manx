@@ -1730,6 +1730,11 @@ int main(void)
 		0xff0000UL, 0, 120, 10, 0);
 	check_box("block-size from a sheet", "<style>.s{block-size:10px;inline-size:100px;background:#f00}</style><div class=s></div>",
 		0xff0000UL, 0, 100, 10, 0);
+	/* a picture that is a flex item keeps its own size rules: as high as
+	 * said, as wide in proportion (a column centring a logo) */
+	check_box("flex item picture by height", "<div style='display:flex;flex-direction:column;align-items:center'>"
+		"<img src=x style='height:50px;background:#f00'><p>t</p></div>",
+		0xff0000UL, -1, 10, 50, 0);	/* (the test's pictures are 20 x 100) */
 	printf("layout: %d/%d passed\n", runs - fails, runs);
 	return fails != 0;
 }

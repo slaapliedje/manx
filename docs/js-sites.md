@@ -24,7 +24,7 @@ can do there.
 | Discourse, meta.discourse.org | a Cloudflare challenge page, HTTP 403 | the challenge page | nothing | as Stack Overflow |
 | YouTube | yes | one giant menu icon | nothing | Polymer's element definitions never run, with a 90 s budget as with 15 s, so no element gets its shadow root and the first icon fills the page; a worker script |
 | Tailwind CSS, the home page | yes | the page, mostly | reading, the navigation | some decorative text the site hides shows; a few boxes misplaced (CSS) |
-| Shoelace, shoelace.style | yes | the sidebar and its components with their shadow styles; the Web Awesome dialog, a modal, laid out as a panel at the top | the links | the dialog's crown keeps the size it had before the sheet's `block-size` rule for it came (open: a slotted picture's late size) |
+| Shoelace, shoelace.style | yes | the sidebar and its components with their shadow styles; the Web Awesome dialog, a modal, laid out as a panel at the top, its crown at the size its rule says | the links | the page's main column is empty (open) |
 
 ## What the cycle fixed
 
@@ -79,7 +79,11 @@ The second pass, the same day, after the shadow DOM (§2.3):
   run, or after the load, ran then but what it changed was never shown
   until something else moved the page: a class a script set 1.5 s after
   the load, say, and all that followed from it (Shoelace's crown kept the
-  size it had before the sheet's rule for it arrived).
+  size it had before the sheet's rule for it arrived);
+- a picture that is a flex or grid item keeps its own width and height
+  rules, the other side in proportion: before, an item's box came from
+  the flex code alone and the picture inside was laid out at the item's
+  width (a column centring a logo of 4rem drew it at full width).
 
 ## Named gaps
 
