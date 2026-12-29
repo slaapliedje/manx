@@ -10,7 +10,9 @@
 
 /* a DER tag, its header's length and its value's; -1 when b doesn't hold
  * one */
-static int der_tl(const unsigned char *b, size_t len, unsigned *tag,
+/* a DER element's tag, header length and value length at b (len bytes):
+ * -1 for a header that isn't one (the value may run past len) */
+static int der_hdr(const unsigned char *b, size_t len, unsigned *tag,
 	size_t *hl, size_t *vl)
 {
 	if (len < 2)
@@ -29,6 +31,15 @@ static int der_tl(const unsigned char *b, size_t len, unsigned *tag,
 			*vl = (*vl << 8) | b[2 + i];
 		*hl = 2 + k;
 	}
+	return 0;
+}
+
+/* ... and whole within len */
+static int der_tl(const unsigned char *b, size_t len, unsigned *tag,
+	size_t *hl, size_t *vl)
+{
+	if (der_hdr(b, len, tag, hl, vl) < 0)
+		return -1;
 	return *hl + *vl > len ? -1 : 0;
 }
 
@@ -75,10 +86,11 @@ void certinfo_dn(const unsigned char *dn, size_t len, char *out, size_t n)
 	if (n == 0)
 		return;
 	out[0] = '\0';
-	if (der_tl(dn, len, &tag, &hl, &vl) < 0 || tag != 0x30)
+	if (der_hdr(dn, len, &tag, &hl, &vl) < 0 || tag != 0x30)
 		return;
 	p = dn + hl;
-	end = p + vl;
+	/* (a name cut short: the relative names that are whole) */
+	end = vl <= len - hl ? p + vl : dn + len;
 	while (p < end) {
 		const unsigned char *q, *qend;
 
