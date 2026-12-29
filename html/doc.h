@@ -65,8 +65,14 @@ struct doc {
 };
 
 /* An empty document with its root node; byte_cap bounds the memory it
- * may take (0: DOC_DEFAULT_CAP). 0 or -1 (out of memory). */
+ * may take (0: DOC_DEFAULT_CAP). 0 or -1 (out of memory). The default
+ * holds the web's long articles whole on the big builds (a 2 MB Wikipedia
+ * article takes 3 MB here), and is what the small machines can give. */
+#ifdef MANX_BIG
+#define DOC_DEFAULT_CAP	(4096UL * 1024)
+#else
 #define DOC_DEFAULT_CAP	(1200UL * 1024)
+#endif
 int doc_init(struct doc *d, size_t byte_cap);
 void doc_free(struct doc *d);
 

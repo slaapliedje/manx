@@ -138,11 +138,18 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
 
 ## Round 3: text and content (all targets unless said)
 
-- [ ] **3.1 The 8-bit character sets.** ISO-8859-2 to 16, KOI8-R and
+- [x] **3.1 The 8-bit character sets.** ISO-8859-2 to 16, KOI8-R and
   KOI8-U, windows-1250 to 1258, Mac Roman: 128-entry tables beside the
   windows-1252 one in text/utf8.c, chosen by the header, the meta tag
   or the `charset` setting. S. Done when each table round-trips in a
-  test.
+  test. (Done 2026-12-28: all 28 single-byte sets of the WHATWG Encoding
+  Standard and its labels, generated into text/cstab.c by
+  tools/mkcstab.py from Python's codecs with the Standard's differences
+  put in; a new `default_charset` setting for the page that says
+  nothing, since the terminal's `charset` is another thing; forms go
+  back in the page's set with `&#N;` for what it lacks; the Latin-1
+  screens get Cyrillic, Greek, Vietnamese and Latin Extended-B
+  transliterated. tests/test_charset.c reads every table back.)
 - [ ] **3.2 CJK.** Shift_JIS, EUC-JP, EUC-KR, GBK, Big5: tables of
   hundreds of KB, fast targets only, plus a CJK font per TrueType front
   end. M. Later.
@@ -150,7 +157,18 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   joining forms. L. When wanted.
 - [ ] **3.4 The document cap.** doc.h's 16-bit node ids (65,535 nodes)
   and the 1.2 MB pools are the limits; measure how often real pages hit
-  them, then consider 32-bit ids under MANX_BIG. L. Later.
+  them, then consider 32-bit ids under MANX_BIG. L. Later. (Measured
+  2026-12-28 with uparse, one load each: of twelve pages, nine fit with
+  room (YouTube 29 KB, Reddit 71 KB, Hacker News 88 KB, lichess 60 KB,
+  MDN 192 KB, Ars Technica 192 KB, GitHub 368 KB, BBC News 368 KB,
+  opennet.ru 160 KB; none over 3,600 nodes); three hit the cap. With the
+  cap lifted: Wikipedia's World War II article is whole at 3,072 KB and
+  29,863 nodes; its List of Unicode characters and the single-page HTML
+  Standard run out of node ids at 65,535, at 3.8 and 3.5 MB. So the pool
+  was the limit for long articles and the ids only for the longest
+  pages. Done the same day: the big builds' default cap is 4 MB, which
+  holds the long articles; the 32-bit ids stay later, for the two pages
+  in twelve that need them.)
 
 ## Round 4: the chrome and the network
 
