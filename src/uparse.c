@@ -8,7 +8,8 @@
  *   -t   the text, one line per block-ish run
  *   -s   statistics (the default when nothing else is asked)
  *   -c   feed the parser N bytes at a time (default: as read)
- *   -m   cap for the document's memory, in KB (default 1200)
+ *   -m   cap for the document's memory, in KB (default: the build's,
+ *        1200, or 4096 on the big builds)
  *   -C   the charset, as an HTTP header would give it
  *   -w   lay the page out N columns wide and print it (-u: for a UTF-8
  *        terminal, -a: ASCII; default Latin-1); -r repeats the layout
@@ -404,7 +405,7 @@ int main(int argc, char **argv)
 	if (stats) {
 		printf("bytes %lu  charset %s (%s)  nodes %lu  text %lu  attr %lu  "
 			"doc %lu KB%s\n", g_load.bytes_in,
-			g_load.cs == CS_UTF8 ? "utf-8" : "windows-1252",
+			charset_name(g_load.cs),
 			csfrom[g_load.cs_from], g_doc.nnodes, g_doc.text_len,
 			g_doc.attr_len, (unsigned long)doc_bytes(&g_doc) / 1024,
 			g_doc.truncated ? "  TRUNCATED" : "");

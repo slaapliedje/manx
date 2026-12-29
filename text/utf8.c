@@ -5,30 +5,19 @@
 #include <ctype.h>
 #include "utf8.h"
 
-/* windows-1252 0x80..0x9F (the rest of the high half is Latin-1) */
-static const unsigned short cp1252[32] = {
-	0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-	0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
-};
-
 static int label_is(const char *a, const char *b)
 {
-	for (; *a && *b; a++, b++)
+	for (; *a && *b && *b != ' '; a++, b++)
 		if (tolower((unsigned char)*a) != *b)
 			return 0;
-	return *a == '\0' && *b == '\0';
+	return *a == '\0' && (*b == '\0' || *b == ' ');
 }
 
 enum charset charset_from_label(const char *label)
 {
-	static const char *const utf8[] = { "utf-8", "utf8", "unicode-1-1-utf-8", 0 };
-	static const char *const w1252[] = { "windows-1252", "iso-8859-1",
-		"iso8859-1", "latin1", "l1", "us-ascii", "ascii", "cp1252",
-		"iso_8859-1", "x-cp1252", "cp819", "ibm819", "iso-ir-100", 0 };
 	char buf[32];
-	size_t i, n;
+	size_t n;
+	int cs;
 
 	/* trim white space */
 	while (*label == ' ' || *label == '\t' || *label == '\n' || *label == '\r')
@@ -38,13 +27,41 @@ enum charset charset_from_label(const char *label)
 		&& label[n] != '"' && label[n] != '\'' && n < sizeof buf - 1; n++)
 		buf[n] = label[n];
 	buf[n] = '\0';
-	for (i = 0; utf8[i]; i++)
-		if (label_is(buf, utf8[i]))
-			return CS_UTF8;
-	for (i = 0; w1252[i]; i++)
-		if (label_is(buf, w1252[i]))
-			return CS_WIN1252;
+	if (n == 0)
+		return CS_UNKNOWN;
+	for (cs = 0; cs < CS_COUNT; cs++) {
+		const char *l = cs_infos[cs].labels;
+
+		while (*l) {
+			if (label_is(buf, l))
+				return (enum charset)cs;
+			while (*l && *l != ' ')
+				l++;
+			while (*l == ' ')
+				l++;
+		}
+	}
 	return CS_UNKNOWN;
+}
+
+const char *charset_name(enum charset cs)
+{
+	return cs >= 0 && cs < CS_COUNT && cs != CS_UNKNOWN ? cs_infos[cs].name : "";
+}
+
+int charset_byte(enum charset cs, unsigned long cp)
+{
+	const unsigned short *t;
+	int i;
+
+	if (cp < 0x80)
+		return (int)cp;
+	if (cs < 0 || cs >= CS_COUNT || (t = cs_infos[cs].table) == NULL)
+		return -1;
+	for (i = 0; i < 128; i++)
+		if (t[i] == cp)
+			return 0x80 + i;
+	return -1;
 }
 
 int utf8_put(char *o, unsigned long cp)
@@ -76,7 +93,8 @@ int utf8_put(char *o, unsigned long cp)
 void decoder_init(struct decoder *d, enum charset cs)
 {
 	memset(d, 0, sizeof *d);
-	d->cs = cs == CS_UNKNOWN ? CS_WIN1252 : cs;
+	d->cs = cs == CS_UTF8 || (cs > CS_UNKNOWN && cs < CS_COUNT) || cs == CS_WIN1252
+		? cs : CS_WIN1252;
 }
 
 /* expected length of a UTF-8 sequence from its lead byte (0: invalid) */
@@ -94,7 +112,9 @@ size_t decoder_run(struct decoder *d, const unsigned char *in, size_t n,
 {
 	size_t o = 0, i = 0;
 
-	if (d->cs == CS_WIN1252) {
+	if (d->cs != CS_UTF8) {
+		const unsigned short *t = cs_infos[d->cs].table;
+
 		for (; i < n; i++) {
 			unsigned char c = in[i];
 
@@ -102,10 +122,9 @@ size_t decoder_run(struct decoder *d, const unsigned char *in, size_t n,
 				o += (size_t)utf8_put(out + o, UCS_REPLACEMENT);
 			else if (c < 0x80)
 				out[o++] = (char)c;
-			else if (c < 0xA0)
-				o += (size_t)utf8_put(out + o, cp1252[c - 0x80]);
 			else
-				o += (size_t)utf8_put(out + o, c);
+				o += (size_t)utf8_put(out + o, t[c - 0x80]
+					? t[c - 0x80] : UCS_REPLACEMENT);
 		}
 		return o;
 	}
@@ -225,13 +244,41 @@ struct tl {
 	char s[5];
 };
 
+/* Cyrillic U+0400..U+045F as Latin letters (BGN/PCGN, near enough) */
+static const char *const cyrillic[96] = {
+	"E", "Yo", "Dj", "Gj", "Ye", "Dz", "I", "Yi", "J", "Lj", "Nj", "Tj", "Kj", "I", "U", "Dzh",
+	"A", "B", "V", "G", "D", "E", "Zh", "Z", "I", "Y", "K", "L", "M", "N", "O", "P",
+	"R", "S", "T", "U", "F", "Kh", "Ts", "Ch", "Sh", "Shch", "\"", "Y", "'", "E", "Yu", "Ya",
+	"a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+	"r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "\"", "y", "'", "e", "yu", "ya",
+	"e", "yo", "dj", "gj", "ye", "dz", "i", "yi", "j", "lj", "nj", "tj", "kj", "i", "u", "dzh"
+};
+
+/* Greek U+0386..U+03CE as Latin letters */
+static const char *const greek[73] = {
+	"A", ".", "E", "I", "I", "?", "O", "?", "Y", "O", "i",
+	"A", "B", "G", "D", "E", "Z", "I", "Th", "I", "K", "L", "M", "N", "X", "O", "P", "R",
+	"?", "S", "T", "Y", "F", "Ch", "Ps", "O", "I", "Y", "a", "e", "i", "i", "y",
+	"a", "b", "g", "d", "e", "z", "i", "th", "i", "k", "l", "m", "n", "x", "o", "p", "r",
+	"s", "s", "t", "y", "f", "ch", "ps", "o", "i", "y", "o", "y", "o"
+};
+
+/* Vietnamese letters U+1EA0..U+1EF9: their base letter (from Unicode NFD) */
+static const char vietnamese[] =
+	"AaAaAaAaAaAaAaAaAaAaAaAaEeEeEeEeEeEeEeEeIiIiOoOoOoOoOoOoOoOoOoOoOoOoUuUuUuUuUuUuUuYyYyYyYy";
+
+/* Latin Extended-B letters with a base letter, U+01A0..U+0233 (from NFD; '?'
+ * where there is none) */
+static const char latin_b[] =
+	"Oo?????????????Uu????????????????????????????AaIiOoUuUuUuUuUu?AaAa????"
+	"GgKkOoOo??j???Gg??NnAa????AaAaEeEeIiIiOoOoRrRrUuUuSsTt??Hh??????AaEeOoOoOoOoYy";
+
 /* punctuation and symbols that web pages use a lot, sorted */
 static const struct tl others[] = {
 	{ 0x0131, "i" }, { 0x0152, "OE" }, { 0x0153, "oe" }, { 0x0160, "S" },
 	{ 0x0161, "s" }, { 0x0178, "Y" }, { 0x017D, "Z" }, { 0x017E, "z" },
-	{ 0x0192, "f" }, { 0x02C6, "^" }, { 0x02DC, "~" }, { 0x0391, "A" },
-	{ 0x03B1, "a" }, { 0x03B2, "b" }, { 0x03BC, "u" }, { 0x03C0, "pi" },
-	{ 0x2002, " " }, { 0x2003, " " }, { 0x2009, " " }, { 0x200A, " " },
+	{ 0x0192, "f" }, { 0x02C6, "^" }, { 0x02DC, "~" }, { 0x0490, "G" },
+	{ 0x0491, "g" }, { 0x2002, " " }, { 0x2003, " " }, { 0x2009, " " }, { 0x200A, " " },
 	{ 0x2010, "-" }, { 0x2011, "-" }, { 0x2012, "-" }, { 0x2013, "-" },
 	{ 0x2014, "--" }, { 0x2015, "--" }, { 0x2018, "'" }, { 0x2019, "'" },
 	{ 0x201A, "," }, { 0x201C, "\"" }, { 0x201D, "\"" }, { 0x201E, "\"" },
@@ -281,6 +328,17 @@ int translit(unsigned long cp, int latin1, char *out)
 			else
 				hi = mid;
 		}
+		if (s == NULL && cp >= 0x400 && cp <= 0x45F)
+			s = cyrillic[cp - 0x400];
+		else if (s == NULL && cp >= 0x386 && cp <= 0x3CE)
+			s = greek[cp - 0x386];
+		else if (s == NULL && cp >= 0x1EA0 && cp <= 0x1EF9) {
+			out[0] = vietnamese[cp - 0x1EA0];
+			return 1;
+		} else if (s == NULL && cp >= 0x1A0 && cp <= 0x233) {
+			out[0] = latin_b[cp - 0x1A0];
+			return 1;
+		}
 		/* accented Latin Extended-A letters: their base letter */
 		if (s == NULL && cp >= 0x100 && cp <= 0x17F) {
 			/* generated from Unicode NFD base letters */
@@ -329,16 +387,4 @@ int ucs_width(unsigned long cp)
 		|| (cp >= 0x20000 && cp <= 0x3FFFD))
 		return 2;
 	return 1;
-}
-
-int win1252_byte(unsigned long cp)
-{
-	int i;
-
-	if (cp < 0x80 || (cp >= 0xA0 && cp <= 0xFF))
-		return (int)cp;
-	for (i = 0; i < 32; i++)
-		if (cp1252[i] == cp && cp1252[i] >= 0x100)
-			return 0x80 + i;
-	return -1;
 }

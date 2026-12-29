@@ -43,8 +43,13 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   1.2 MB cap). Lists, `<pre>`, tables as grids, spans and tables in
   tables included; tables framing a page (a column of links beside the
   news) side by side from 96 columns wide (xmanx: a wide window, or
-  `Z`), one after another when narrower. Form fields, anchors. UTF-8,
-  windows-1252 and Latin-1 pages.
+  `Z`), one after another when narrower. Form fields, anchors. UTF-8
+  pages, and every single-byte character set of the web (windows-1250 to
+  1258, ISO-8859-2 to 16, KOI8-R and KOI8-U, Mac Roman and Cyrillic, DOS
+  Cyrillic, Thai), by the header, the meta tag or the `default_charset`
+  setting; forms go back in the page's set. Not the East Asian sets, and
+  no right-to-left text. A screen with Latin-1 fonts (a terminal, X11's
+  bitmap fonts) gets Cyrillic, Greek and Vietnamese transliterated.
 - What style sheets hide (`display:none`, `visibility:hidden`,
   `list-style:none`), and how they want text to look: colours (names,
   `#hex`, `rgb()`, `hsl()`, `var()` from `:root`), bold, italics,
@@ -302,6 +307,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `start` | the page a run starts on (the home page) |
 | `search` | where words typed at `g` go (DuckDuckGo Lite) |
 | `charset` | the terminal's: `utf-8`, `latin1`, `ascii` (otherwise the terminal is asked) |
+| `default_charset` | what a page that says nothing and isn't UTF-8 is read as (`windows-1252`; `koi8-r`, `windows-1251`, `iso-8859-7`, ...) |
 | `color`, `link_color` | `off` for none; the links' colour (cyan on a terminal, blue in a window) |
 | `font` | `xmanx`'s font for its title and status lines, a fixed-width X font (`fixed`) |
 | `proportional` | `off`: `xmanx` shows the page in that font too, as on a terminal |

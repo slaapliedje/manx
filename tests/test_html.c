@@ -168,7 +168,8 @@ static void charsets(void)
 	}
 	if (charset_from_label(" ISO-8859-1") != CS_WIN1252
 		|| charset_from_label("UTF-8") != CS_UTF8
-		|| charset_from_label("koi8-r") != CS_UNKNOWN) {
+		|| charset_from_label("koi8-r") != CS_KOI8R
+		|| charset_from_label("big5") != CS_UNKNOWN) {
 		printf("FAIL charset labels\n");
 		fails++;
 	}

@@ -116,7 +116,7 @@ static enum charset sniff(const unsigned char *s, size_t n, int complete,
 	}
 	*from = CS_FROM_GUESS;
 	if (!looks_utf8(s, n, complete, &high))
-		return CS_WIN1252;
+		return html_default_cs;
 	return CS_UTF8;
 }
 
@@ -141,6 +141,7 @@ static void run(struct html_load *l, const unsigned char *s, size_t n)
 }
 
 int html_stylesheets = 1;
+enum charset html_default_cs = CS_WIN1252;
 
 void html_load_begin_in(struct html_load *l, struct doc *d, nodeid root,
 	const char *http_charset, int plain_text)

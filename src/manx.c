@@ -1574,6 +1574,8 @@ static const char help_html[] =
 	"                       (~/.manx/block lists more, a host a line)\n"
 	"agent = STRING         the User-Agent sent (Manx/VERSION (PLATFORM))\n"
 	"gpc = off              don't send Sec-GPC: 1, the do-not-sell signal\n"
+	"default_charset = X    a page that says nothing and isn't UTF-8 is read as X\n"
+	"                       (windows-1252; koi8-r, windows-1251, iso-8859-7, ...)\n"
 	"hide = off             show the cookie bars and ad boxes the hide list\n"
 	"                       hides (~/.manx/hide lists more, EasyList's ##)\n"
 	"geometry = 120x40+0+0  xmanx: the window's columns, rows (and place;\n"
@@ -1944,8 +1946,7 @@ static void cache_finish(int ok, const char *final_url)
 	snprintf(m.location, sizeof m.location, "%.*s",
 		(int)strcspn(final_url, "#"), final_url);
 	snprintf(m.type, sizeof m.type, "%s", g_ctype);
-	snprintf(m.charset, sizeof m.charset, "%s", g_load.cs == CS_UTF8 ?
-		"utf-8" : "windows-1252");
+	snprintf(m.charset, sizeof m.charset, "%s", charset_name(g_load.cs));
 	m.stored = now;
 	snprintf(m.etag, sizeof m.etag, "%s", h_etag);
 	snprintf(m.last_modified, sizeof m.last_modified, "%s", h_lastmod);
@@ -2870,7 +2871,7 @@ static void submit_now(nodeid form, nodeid submitter)
 	const char *why = "";
 
 	if (forms_submit(&g_forms, form, submitter, &g_base,
-		g_load.cs == CS_WIN1252, &sub, &why) < 0) {
+		g_load.cs, &sub, &why) < 0) {
 		message("Can't send the form: %s.", why);
 		return;
 	}
@@ -5210,6 +5211,13 @@ int main(int argc, char **argv)
 	pimg_limit((unsigned long)config_long("image_kb", 8192) * 1024UL);
 	html_stylesheets = config_bool("stylesheets", 1);
 	pagejs_on = config_bool("javascript", 0);
+	{
+		const char *dc = config_str("default_charset", NULL);
+		enum charset cs = dc && *dc ? charset_from_label(dc) : CS_UNKNOWN;
+
+		if (cs != CS_UNKNOWN && cs != CS_UTF8)
+			html_default_cs = cs;
+	}
 	if (config_str("javascript_max_kb", NULL))
 		pagejs_max_kb = atol(config_str("javascript_max_kb", "16384"));
 	if (config_str("javascript_ms", NULL) && atol(config_str("javascript_ms", "15000")) > 0)

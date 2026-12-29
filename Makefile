@@ -285,7 +285,7 @@ $(B)/xmanxmail: $(B)/src/manxmail.o $(X11_OBJ) $(HTML_OBJ) $(B)/image/pixels.o $
 # the mail library, for any front end: mail/manxmail.h, and this archive
 # alone to link (the network, TLS and BearSSL are in it)
 MAILLIB := $(B)/libmanxmail.a
-$(MAILLIB): $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(B)/text/utf8.o $(BR_OBJ)
+$(MAILLIB): $(MAIL_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(B)/text/utf8.o $(B)/text/cstab.o $(BR_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $^
 

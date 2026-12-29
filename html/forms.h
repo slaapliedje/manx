@@ -69,7 +69,8 @@ int forms_has_submit(const struct forms *fs, nodeid form);
  * The submission of form by submitter (a button's node, or 0): the
  * method ("GET" or "POST"), the URL to fetch (for GET, with the data as
  * its query), and for POST the body (malloc'd, xfree it) and its type.
- * win1252: the page came in windows-1252, so the data goes back in it.
+ * cs: the charset the page came in (text/utf8.h), so the data goes back
+ * in it; what it lacks goes as &#N;.
  * 0, or -1 with *why set.
  */
 struct submission {
@@ -81,7 +82,7 @@ struct submission {
 };
 
 int forms_submit(const struct forms *fs, nodeid form, nodeid submitter,
-	const struct url *base, int win1252, struct submission *out,
+	const struct url *base, int cs, struct submission *out,
 	const char **why);
 
 #endif /* MANX_FORMS_H */

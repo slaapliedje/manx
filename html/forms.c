@@ -400,21 +400,21 @@ static void puts_(struct buf *b, const char *s)
 	put(b, s, strlen(s));
 }
 
-/* the bytes a value is sent as: UTF-8, or windows-1252 with &#N; for
- * what it lacks (as browsers do) */
-static void charset_bytes(struct buf *b, const char *s, int win1252)
+/* the bytes a value is sent as: UTF-8, or the page's single-byte set with
+ * &#N; for what it lacks (as browsers do) */
+static void charset_bytes(struct buf *b, const char *s, int cs)
 {
 	while (*s) {
 		unsigned long cp;
 		int w;
 
-		if ((unsigned char)*s < 0x80 || !win1252) {
+		if ((unsigned char)*s < 0x80 || cs == CS_UTF8) {
 			put(b, s, 1);
 			s++;
 			continue;
 		}
 		cp = utf8_get(&s);
-		if ((w = win1252_byte(cp)) >= 0) {
+		if ((w = charset_byte((enum charset)cs, cp)) >= 0) {
 			char c = (char)w;
 
 			put(b, &c, 1);
@@ -478,14 +478,14 @@ static char *crlf(const char *s)
 enum { ENC_URL, ENC_MULTIPART, ENC_PLAIN };
 
 static void add_pair(struct buf *b, int enc, const char *boundary,
-	const char *name, const char *value, int win1252)
+	const char *name, const char *value, int cs)
 {
 	struct buf nb, vb;
 
 	memset(&nb, 0, sizeof nb);
 	memset(&vb, 0, sizeof vb);
-	charset_bytes(&nb, name, win1252);
-	charset_bytes(&vb, value, win1252);
+	charset_bytes(&nb, name, cs);
+	charset_bytes(&vb, value, cs);
 	switch (enc) {
 	case ENC_URL:
 		if (b->len)
@@ -529,7 +529,7 @@ static void add_pair(struct buf *b, int enc, const char *boundary,
 }
 
 int forms_submit(const struct forms *fs, nodeid form, nodeid submitter,
-	const struct url *base, int win1252, struct submission *out,
+	const struct url *base, int cs, struct submission *out,
 	const char **why)
 {
 	const struct doc *d = fs->d;
@@ -586,9 +586,9 @@ int forms_submit(const struct forms *fs, nodeid form, nodeid submitter,
 
 			snprintf(k, sizeof k, "%s%sx", name ? name : "",
 				name && *name ? "." : "");
-			add_pair(&b, enc, boundary, k, "0", win1252);
+			add_pair(&b, enc, boundary, k, "0", cs);
 			k[strlen(k) - 1] = 'y';
-			add_pair(&b, enc, boundary, k, "0", win1252);
+			add_pair(&b, enc, boundary, k, "0", cs);
 			continue;
 		}
 		if (name == NULL || !*name)
@@ -602,34 +602,34 @@ int forms_submit(const struct forms *fs, nodeid form, nodeid submitter,
 			if (!f->checked)
 				continue;
 			v = doc_attr(d, f->node, ATTR_VALUE);
-			add_pair(&b, enc, boundary, name, v ? v : "on", win1252);
+			add_pair(&b, enc, boundary, name, v ? v : "on", cs);
 			break;
 		case FT_SELECT:
 			if (!f->selected)
 				continue;
 			v = doc_attr(d, f->selected, ATTR_VALUE);
 			if (v)
-				add_pair(&b, enc, boundary, name, v, win1252);
+				add_pair(&b, enc, boundary, name, v, cs);
 			else {
 				char t[1024];
 
 				inner_text(d, f->selected, t, sizeof t, 1);
-				add_pair(&b, enc, boundary, name, t, win1252);
+				add_pair(&b, enc, boundary, name, t, cs);
 			}
 			break;
 		case FT_TEXTAREA: {
 			char *c = crlf(f->value ? f->value : "");
 
-			add_pair(&b, enc, boundary, name, c ? c : "", win1252);
+			add_pair(&b, enc, boundary, name, c ? c : "", cs);
 			xfree(c);
 			break;
 		}
 		case FT_FILE:
-			add_pair(&b, enc, boundary, name, "", win1252);
+			add_pair(&b, enc, boundary, name, "", cs);
 			break;
 		default:
 			add_pair(&b, enc, boundary, name,
-				f->value ? f->value : "", win1252);
+				f->value ? f->value : "", cs);
 		}
 	}
 	if (enc == ENC_MULTIPART) {

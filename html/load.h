@@ -15,6 +15,10 @@
 
 enum { CS_FROM_DEFAULT, CS_FROM_HTTP, CS_FROM_BOM, CS_FROM_META, CS_FROM_GUESS };
 
+/* what a page gets that says nothing and isn't UTF-8 (the `default_charset`
+ * setting; windows-1252 unless set) */
+extern enum charset html_default_cs;
+
 struct html_load {
 	struct doc *d;
 	struct tree tree;
