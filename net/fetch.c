@@ -75,6 +75,11 @@ static const char *agent_for(const char *host)
 	return dflt;
 }
 
+const char *fetch_user_agent(const char *host)
+{
+	return agent_for(host);
+}
+
 /* a page's picture or sheet on another site: its cookies stay out of
  * it, both ways (unless the setting lets third parties have them) */
 static int third_party(const struct url *u, const struct fetch_opts *o)

@@ -1943,6 +1943,64 @@ F(m_request)
 	return JS_NewBool(c, ok);
 }
 
+F(m_ws_open)
+{
+	struct js_page *p = PAGE(c);
+	const char *url = JS_ToCString(c, a[1]), *protocols = JS_ToCString(c, a[2]);
+	int32_t id = 0;
+	int ok = 0;
+
+	JS_ToInt32(c, &id, a[0]);
+	if (url && protocols && p->h.ws_open)
+		ok = p->h.ws_open(p->h.ctx, id, url, protocols) == 0;
+	JS_FreeCString(c, url);
+	JS_FreeCString(c, protocols);
+	return JS_NewBool(c, ok);
+}
+
+F(m_ws_send)
+{
+	struct js_page *p = PAGE(c);
+	int32_t id = 0, binary = 0;
+	int ok = 0;
+
+	JS_ToInt32(c, &id, a[0]);
+	JS_ToInt32(c, &binary, a[1]);
+	if (p->h.ws_send == NULL)
+		return JS_FALSE;
+	if (binary) {
+		size_t n = 0;
+		uint8_t *b = JS_GetArrayBuffer(c, &n, a[2]);
+
+		if (b == NULL)
+			return JS_EXCEPTION;
+		ok = p->h.ws_send(p->h.ctx, id, 1, b, n) == 0;
+	} else {
+		size_t n = 0;
+		const char *t = JS_ToCStringLen(c, &n, a[2]);
+
+		if (t == NULL)
+			return JS_EXCEPTION;
+		ok = p->h.ws_send(p->h.ctx, id, 0, t, n) == 0;
+		JS_FreeCString(c, t);
+	}
+	return JS_NewBool(c, ok);
+}
+
+F(m_ws_close)
+{
+	struct js_page *p = PAGE(c);
+	const char *reason = JS_ToCString(c, a[2]);
+	int32_t id = 0, code = 0;
+
+	JS_ToInt32(c, &id, a[0]);
+	JS_ToInt32(c, &code, a[1]);
+	if (reason && p->h.ws_close)
+		p->h.ws_close(p->h.ctx, id, code, reason);
+	JS_FreeCString(c, reason);
+	return JS_UNDEFINED;
+}
+
 F(m_random)
 {
 	struct js_page *p = PAGE(c);
@@ -2800,6 +2858,7 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "field", m_field, 2 }, { "window", m_window, 0 }, { "box", m_box, 1 },
 		{ "scroll", m_scroll, 1 }, { "focus", m_focus, 1 }, { "listen", m_listen, 2 },
 		{ "request", m_request, 5 }, { "shadow", m_shadow, 1 },
+		{ "wsOpen", m_ws_open, 3 }, { "wsSend", m_ws_send, 3 }, { "wsClose", m_ws_close, 3 },
 		{ "shadowOf", m_shadow_of, 1 }, { "slotOf", m_slot_of, 1 }, { "assigned", m_assigned, 1 },
 		{ "used", m_used, 0 }, { "loose", m_loose, 0 }, { "top", m_top, 1 }, { "gc", m_gc, 0 },
 		{ "forget", m_forget, 1 },
@@ -3071,6 +3130,42 @@ void js_page_answer(struct js_page *p, int id, int status, const char *url,
 	v[3] = JS_NewString(p->c, headers ? headers : "");
 	v[4] = body ? JS_NewStringLen(p->c, body, len) : JS_NewString(p->c, "");
 	JS_FreeValue(p->c, call(p, "answer", 5, v));
+	end(p, was);
+}
+
+void js_page_ws_opened(struct js_page *p, int id, const char *protocol)
+{
+	unsigned was = begin(p);
+	JSValue v[2];
+
+	v[0] = JS_NewInt32(p->c, id);
+	v[1] = JS_NewString(p->c, protocol ? protocol : "");
+	JS_FreeValue(p->c, call(p, "wsOpened", 2, v));
+	end(p, was);
+}
+
+void js_page_ws_message(struct js_page *p, int id, int binary, const unsigned char *data,
+	size_t n)
+{
+	unsigned was = begin(p);
+	JSValue v[2];
+
+	v[0] = JS_NewInt32(p->c, id);
+	v[1] = binary ? JS_NewArrayBufferCopy(p->c, data, n)
+		: JS_NewStringLen(p->c, (const char *)data, n);
+	JS_FreeValue(p->c, call(p, "wsMessage", 2, v));
+	end(p, was);
+}
+
+void js_page_ws_closed(struct js_page *p, int id, int code, const char *reason)
+{
+	unsigned was = begin(p);
+	JSValue v[3];
+
+	v[0] = JS_NewInt32(p->c, id);
+	v[1] = JS_NewInt32(p->c, code);
+	v[2] = JS_NewString(p->c, reason ? reason : "");
+	JS_FreeValue(p->c, call(p, "wsClosed", 3, v));
 	end(p, was);
 }
 

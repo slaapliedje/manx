@@ -100,7 +100,8 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
 - JavaScript, in the Windows and TOS/x86 programs, off unless
   `javascript = on` is in the settings: [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
   runs a page's scripts and modules, which see and change the page, answer
-  clicks and forms, fetch more, and draw (`<canvas>`, 2D). Custom elements
+  clicks and forms, fetch more, keep a WebSocket open (`ws:` and `wss:`,
+  looked at between keys), and draw (`<canvas>`, 2D). Custom elements
   with shadow roots, declared in the HTML or made by a script, show as
   meant: their own styles, their slots, their events. GitHub's file and
   issue lists, DuckDuckGo's full page, Mastodon's and Reddit's fronts and

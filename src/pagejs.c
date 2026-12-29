@@ -12,6 +12,8 @@
 #include "fetch.h"
 #include "cache.h"
 #include "cookie.h"
+#include "block.h"
+#include "ws.h"
 #include "entropy.h"
 #include "pagejs.h"
 #include "pageimg.h"
@@ -22,6 +24,9 @@ long pagejs_run_ms = 15000;		/* no script goes on longer than this at once */
 
 #define ANSWER_MAX	(2UL * 1024 * 1024)
 #define REQ_MAX		32		/* requests waiting at once */
+#define WS_MAX		8		/* a page's WebSockets at once */
+#define WS_BURST	16		/* messages taken from one at a step */
+#define WS_POLL_MS	100		/* how often an open one is looked at */
 
 static struct js_page *g_p;
 static struct doc *g_d;
@@ -39,6 +44,17 @@ static int g_timed;
 static int (*g_poll)(void *ctx, int shown);
 static void *g_poll_ctx;
 static unsigned long g_polled;
+
+/* a page's WebSockets: opened in a step (the handshake waits, as a request
+ * does), then looked at between keys for what came */
+static struct sock {
+	int id;
+	struct ws *w;			/* NULL: to be opened */
+	char *url, *protocols;
+	int cancelled;			/* closed by the script before it opened */
+} g_ws[WS_MAX];
+static int g_nws, g_ws_pending;		/* (how many are to be opened) */
+static unsigned long g_ws_polled;
 
 static struct req {
 	int id;
@@ -578,6 +594,172 @@ static int request(void)
 	return PJS_RAN;
 }
 
+/* --- WebSockets ---------------------------------------------------------------------- */
+
+static void say(const char *fmt, const char *a, const char *b)
+{
+	static char line[700];
+
+	if (g_host.log == NULL)
+		return;
+	snprintf(line, sizeof line, fmt, a, b);
+	g_host.log(g_host.ctx, line);
+}
+
+static struct sock *sock_find(int id)
+{
+	int i;
+
+	for (i = 0; i < g_nws; i++)
+		if (g_ws[i].id == id)
+			return &g_ws[i];
+	return NULL;
+}
+
+static void sock_remove(int i)
+{
+	struct sock *s = &g_ws[i];
+
+	xfree(s->url);
+	xfree(s->protocols);
+	ws_free(s->w);
+	memmove(g_ws + i, g_ws + i + 1, (size_t)(g_nws - i - 1) * sizeof *g_ws);
+	g_nws--;
+	memset(&g_ws[g_nws], 0, sizeof *g_ws);
+}
+
+/* the page is going: a word to each, and let go */
+static void ws_drop_all(void)
+{
+	while (g_nws > 0) {
+		if (g_ws[0].w)
+			ws_close(g_ws[0].w, 1001, "going away");
+		sock_remove(0);
+	}
+	g_ws_pending = 0;
+}
+
+static int h_ws_open(void *ctx, int id, const char *url, const char *protocols)
+{
+	struct url u;
+	struct sock *s;
+
+	if (g_nws == WS_MAX || url_parse(url, &u) != URL_OK || !u.host[0]
+		|| (strcmp(u.scheme, "ws") != 0 && strcmp(u.scheme, "wss") != 0))
+		return -1;
+	if (strcmp(u.scheme, "ws") == 0 && strcmp(g_page.scheme, "https") == 0) {
+		say("%.400s: a ws: socket from an https: page%s", url, "");
+		return -1;
+	}
+	if (block_enabled && block_host(u.host)) {
+		say("%.400s: blocked%s", url, "");
+		return -1;
+	}
+	s = &g_ws[g_nws];
+	memset(s, 0, sizeof *s);
+	s->id = id;
+	s->url = xstrdup(url);
+	s->protocols = xstrdup(protocols);
+	if (s->url == NULL || s->protocols == NULL) {
+		xfree(s->url);
+		xfree(s->protocols);
+		return -1;
+	}
+	g_nws++;
+	g_ws_pending++;
+	return 0;
+}
+
+static int h_ws_send(void *ctx, int id, int binary, const void *data, size_t n)
+{
+	struct sock *s = sock_find(id);
+
+	if (s == NULL || s->w == NULL)
+		return -1;
+	return ws_send(s->w, binary, data, n);
+}
+
+static void h_ws_close(void *ctx, int id, int code, const char *reason)
+{
+	struct sock *s = sock_find(id);
+
+	if (s == NULL)
+		return;
+	if (s->w == NULL)
+		s->cancelled = 1;
+	else
+		ws_close(s->w, code, reason);
+}
+
+/* open what is to be opened, take what came: 1 when anything happened */
+static int ws_step(void)
+{
+	static char err[200], cookies[4096], origin[300], reason[128];
+	int i, k, did = 0;
+
+	g_ws_polled = os_msec();
+	for (i = 0; i < g_nws; i++) {
+		struct sock *s = &g_ws[i];
+		int id = s->id;
+
+		if (s->w == NULL) {
+			struct url u, cu;
+
+			g_ws_pending--;
+			if (s->cancelled || url_parse(s->url, &u) != URL_OK) {
+				sock_remove(i--);
+				js_page_ws_closed(g_p, id, 1006, "closed before it opened");
+				did = 1;
+				continue;
+			}
+			/* cookies as for a request to the http(s) host: the page's
+			 * own site's, unless the setting lets third parties have them */
+			cu = u;
+			strcpy(cu.scheme, strcmp(u.scheme, "wss") == 0 ? "https" : "http");
+			cookies[0] = '\0';
+			if (cookie_third_party || url_same_site(u.host, g_page.host))
+				cookie_header(&cu, (long)time(NULL), cookies, sizeof cookies);
+			make_origin(origin, sizeof origin);
+			err[0] = '\0';
+			s->w = ws_open(&u, origin, cookies, s->protocols, g_url, err, sizeof err);
+			if (s->w == NULL) {
+				say("%.400s: WebSocket: %s", s->url, err);
+				sock_remove(i--);
+				js_page_ws_closed(g_p, id, 1006, err);
+				did = 1;
+				continue;
+			}
+			say("%.400s: WebSocket open%s", s->url, "");
+			js_page_ws_opened(g_p, id, ws_protocol(s->w));
+			did = 1;
+			continue;
+		}
+		for (k = 0; k < WS_BURST; k++) {
+			const unsigned char *d;
+			size_t n;
+			int binary, r;
+
+			r = ws_recv(s->w, &binary, &d, &n);
+			if (r == 0)
+				break;
+			did = 1;
+			if (r < 0) {
+				int code = ws_code(s->w);
+
+				snprintf(reason, sizeof reason, "%s", ws_reason(s->w));
+				snprintf(err, sizeof err, "closed (%d%s%.100s)", code,
+					reason[0] ? ": " : "", reason);
+				say("%.400s: WebSocket %s", s->url, err);
+				sock_remove(i--);
+				js_page_ws_closed(g_p, id, code, reason);
+				break;
+			}
+			js_page_ws_message(g_p, id, binary, d, n);
+		}
+	}
+	return did;
+}
+
 /* --- the rest of the browser's side ------------------------------------------------- */
 
 static void h_cookies(void *ctx, char *b, size_t n)
@@ -726,6 +908,10 @@ void pagejs_begin(struct doc *d, const struct url *base, const char *page_url,
 		memset(&g_page, 0, sizeof g_page);
 	g_local = strncmp(page_url, "file:", 5) == 0;
 	h.request = h_request;
+	h.ws_open = h_ws_open;
+	h.ws_send = h_ws_send;
+	h.ws_close = h_ws_close;
+	ws_set_random(h_random, NULL);
 	h.cookies = h_cookies;
 	h.cookie = h_cookie;
 	h.random = h_random;
@@ -757,6 +943,7 @@ void pagejs_end(void)
 
 	if (dump && *dump && g_p)
 		js_page_html(g_p, dump);	/* (a developer's look at what the scripts made) */
+	ws_drop_all();
 	js_page_close(g_p);
 	g_p = NULL;
 	while (g_nr > 0)
@@ -872,6 +1059,11 @@ int pagejs_step(int pictures, int (*poll)(void *ctx, int shown), void *ctx)
 		if (was > 0 || js_page_dirty(g_p))
 			return PJS_RAN;
 	}
+	if (g_nws > 0 && (g_ws_pending || (long)(os_msec() - g_ws_polled) >= WS_POLL_MS)
+		&& ws_step()) {
+		g_timed = 0;
+		return PJS_RAN;
+	}
 	if (g_nr > 0)
 		return request();
 	return PJS_IDLE;
@@ -885,10 +1077,19 @@ long pagejs_wait(void)
 		return -1;
 	if (g_next || g_nr || g_state == ST_SCRIPTS || g_timed == 0 || js_page_busy(g_p))
 		return 0;
-	if (g_timed < 0)
-		return -1;
-	ms = (long)(g_due - os_msec());
-	return ms < 0 ? 0 : ms;
+	ms = g_timed < 0 ? -1 : (long)(g_due - os_msec());
+	if (ms < 0 && g_timed > 0)
+		ms = 0;
+	if (g_nws > 0) {
+		/* an open socket is looked at now and then; one to open, now */
+		long w = g_ws_pending ? 0 : WS_POLL_MS - (long)(os_msec() - g_ws_polled);
+
+		if (w < 0)
+			w = 0;
+		if (ms < 0 || w < ms)
+			ms = w;
+	}
+	return ms;
 }
 
 int pagejs_event(nodeid id, const char *type, const char *arg)
@@ -940,5 +1141,6 @@ void pagejs_count(int *total, int *done)
 
 void pagejs_cancel(void)
 {
+	ws_drop_all();
 	g_state = ST_OFF;
 }

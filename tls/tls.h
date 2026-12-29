@@ -115,6 +115,8 @@ int tls_connect(struct tls_conn *c, int fd, const char *host, unsigned port,
 int tls_verify(struct tls_conn *c);
 
 int tls_read(struct tls_conn *c, void *buf, size_t len);	/* >0, 0 eof, -1 */
+/* Are decrypted bytes waiting, or is it over (a read then says so)? */
+int tls_pending(struct tls_conn *c);
 int tls_write(struct tls_conn *c, const void *buf, size_t len); /* 0 / -1 */
 void tls_close(struct tls_conn *c);	/* sends close_notify; not the fd */
 

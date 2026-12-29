@@ -891,6 +891,21 @@ int tls_read(struct tls_conn *c, void *buf, size_t len)
 	return n;
 }
 
+int tls_pending(struct tls_conn *c)
+{
+	size_t len;
+
+	if (!c->open)
+		return 1;
+	if (c->verify_pending)
+		return 0;
+#ifdef MANX_TLS13
+	if (c->info.profile == TLS_13)
+		return c->t13.rec_len > 0;
+#endif
+	return br_ssl_engine_recvapp_buf(&c->sc.eng, &len) != NULL;
+}
+
 int tls_write(struct tls_conn *c, const void *buf, size_t len)
 {
 	if (!c->open)

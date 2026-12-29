@@ -1709,6 +1709,55 @@ handlers(XMLHttpRequest.prototype, ['readystatechange', 'load', 'error', 'abort'
 class AbortSignal extends EventTarget { constructor() { super(); this.aborted = false; this.reason = undefined; } throwIfAborted() { if (this.aborted) throw this.reason; } static timeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; } }
 handlers(AbortSignal.prototype, ['abort']);
 class AbortController { constructor() { this.signal = new AbortSignal(); } abort(r = new DOMException('aborted', 'AbortError')) { if (this.signal.aborted) return; this.signal.aborted = true; this.signal.reason = r; fire(this.signal, new Event('abort')); } }
+// --- WebSocket: the browser holds the connection (net/ws.c); M.wsOpen/wsSend/wsClose go out, wsOpened/wsMessage/wsClosed come back --------------
+const sockets = new Map(); let lastSock = 0;
+class WebSocket extends EventTarget {
+	constructor(url, protocols = []) {
+		super();
+		let u = absolute(url);
+		if (/^https?:/i.test(u)) u = u.replace(/^http/i, 'ws');
+		if (!/^wss?:\/\//i.test(u)) throw new DOMException('not a WebSocket URL: ' + u, 'SyntaxError');
+		if (u.includes('#')) throw new DOMException('a fragment in a WebSocket URL', 'SyntaxError');
+		const list = typeof protocols === 'string' ? [protocols] : [...protocols].map(str);
+		if (new Set(list).size !== list.length || list.some(p => !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p))) throw new DOMException('bad subprotocol', 'SyntaxError');
+		this.url = u; this.readyState = 0; this.protocol = ''; this.extensions = ''; this.bufferedAmount = 0; this.binaryType = 'blob';
+		hide(this, '_id', ++lastSock);
+		sockets.set(this._id, this);
+		if (!M.wsOpen(this._id, u, list.join(', '))) setTimeout(() => wsClosed(this._id, 1006, 'refused'), 0);
+	}
+	send(d) {
+		if (this.readyState === 0) throw new DOMException('still connecting', 'InvalidStateError');
+		if (this.readyState !== 1) return;
+		if (d instanceof Blob) M.wsSend(this._id, 1, d._u.slice().buffer);
+		else if (d instanceof ArrayBuffer) M.wsSend(this._id, 1, d);
+		else if (ArrayBuffer.isView(d)) M.wsSend(this._id, 1, d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+		else M.wsSend(this._id, 0, str(d));
+	}
+	close(code, reason) {
+		if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new DOMException('a close code is 1000 or 3000 to 4999', 'InvalidAccessError');
+		reason = reason === undefined ? '' : str(reason);
+		if (new TextEncoder().encode(reason).length > 123) throw new DOMException('a close reason is 123 bytes at most', 'SyntaxError');
+		if (this.readyState >= 2) return;
+		this.readyState = 2;
+		M.wsClose(this._id, code ?? 0, reason);
+	}
+}
+handlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
+['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach((k, i) => { WebSocket[k] = WebSocket.prototype[k] = i; });
+function wsOpened(id, protocol) { const s = sockets.get(id); if (!s || s.readyState !== 0) return; s.readyState = 1; s.protocol = protocol; fire(s, new Event('open')); }
+function wsMessage(id, data) {
+	const s = sockets.get(id); if (!s || s.readyState !== 1) return;
+	if (data instanceof ArrayBuffer && s.binaryType !== 'arraybuffer') data = new Blob([data]);
+	const e = new MessageEvent('message', { data }); e.origin = s.url.replace(/^(wss?:\/\/[^\/?#]*).*$/, '$1'); e.isTrusted = true;
+	fire(s, e);
+}
+function wsClosed(id, code, reason) {
+	const s = sockets.get(id); if (!s) return;
+	sockets.delete(id);
+	const was = s.readyState; s.readyState = 3;
+	if (was === 0 || code === 1006) fire(s, new Event('error'));
+	fire(s, new CloseEvent('close', { wasClean: code !== 1006, code, reason }));
+}
 
 // --- odds and ends -------------------------------------------------------------------------------------------------------------
 class TextEncoder { get encoding() { return 'utf-8'; } encode(s = '') { const u = unescape(encodeURIComponent(str(s).toWellFormed())), a = new Uint8Array(u.length); for (let i = 0; i < u.length; i++) a[i] = u.charCodeAt(i); return a; } }
@@ -1987,7 +2036,7 @@ const globals = { window: G, self: G, frames: G, top: G, parent: G, document, lo
 	localStorage: storage(), sessionStorage: storage(), Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, EventTarget, Node, NodeList, HTMLCollection: NodeList, Text, Comment, CharacterData, Element, HTMLElement, SVGElement, Document, HTMLDocument: Document, DocumentFragment, ShadowRoot: class ShadowRoot extends DocumentFragment {}, DOMTokenList, CSSStyleDeclaration, DOMException, DOMRect, Attr, Storage,
 	CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData, TextMetrics, OffscreenCanvas,
 	ShadowRoot, HTMLSlotElement, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLSelectElement, HTMLOptionElement, HTMLFormElement, HTMLLabelElement, HTMLAnchorElement, HTMLImageElement, HTMLScriptElement, HTMLLinkElement, HTMLStyleElement, HTMLTemplateElement, HTMLDialogElement, HTMLMediaElement, HTMLCanvasElement, HTMLIFrameElement, HTMLTableElement, HTMLTableRowElement, HTMLDetailsElement, HTMLMetaElement, ...Others,
-	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, ReadableStream, WritableStream, TransformStream, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, TreeWalker, NodeIterator, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
+	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, WebSocket, ReadableStream, WritableStream, TransformStream, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, TreeWalker, NodeIterator, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
 	setTimeout, setInterval: (f, ms, ...a) => plan(f, ms, true, a), clearTimeout: clear, clearInterval: clear, clearImmediate: clear, requestAnimationFrame: f => plan(() => f(M.now()), 50, false, []), cancelAnimationFrame: clear, requestIdleCallback: f => plan(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, false, []), cancelIdleCallback: clear, setImmediate: (f, ...a) => plan(f, 0, false, a),
 	reportError: e => report(e), structuredClone: v => copyOf(v), matchMedia: media, getComputedStyle: computed, getSelection: () => ({ rangeCount: 0, isCollapsed: true, removeAllRanges: quiet, addRange: quiet, toString: () => '', getRangeAt: () => document.createRange(), type: 'None', anchorNode: null }),
 	alert: s => { M.ask('a', str(s ?? '')); }, confirm: s => M.ask('c', str(s ?? '')), prompt: (s, d) => M.ask('p', str(s ?? ''), str(d ?? '')), open: u => { if (u) M.go(absolute(u), false); return null; }, close: quiet, print: quiet, stop: quiet, focus: quiet, blur: quiet, postMessage: d => { const e = new Event('message'); e.data = d; e.origin = here.origin; e.source = G; setTimeout(() => fire(G, e), 0); },
@@ -2017,7 +2066,7 @@ return {
 	loaded() { document.readyState = 'complete'; fire(document, new Event('readystatechange')); fire(G, new Event('load')); fire(G, new Event('pageshow')); },
 	timers: due,
 	nextTimer,				// (asked again after the microtasks a run leaves: they plan timers too)
-	answer,
+	answer, wsOpened, wsMessage, wsClosed,
 	odd: (k, id, root) => oddities[k](node(id), node(root)),
 	// a module script that was started, or an error instead
 	module(id, p, bad) {

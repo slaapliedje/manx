@@ -4883,7 +4883,8 @@ static int h_stop(void *ctx)
 static void js_begin(void)
 {
 	static const struct js_host h = { NULL, h_log, h_go, h_submit, NULL, h_ask, NULL, NULL,
-		h_field, h_set_field, h_window, h_box, h_scroll, h_focus, NULL, NULL, NULL, NULL, h_stop, 0 };
+		h_field, h_set_field, h_window, h_box, h_scroll, h_focus, NULL, NULL, NULL, NULL, NULL,
+		NULL, NULL, h_stop, 0 };
 
 	g_js_asks = 0;
 	if (g_doc.scripts)

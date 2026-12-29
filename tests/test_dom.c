@@ -177,7 +177,8 @@ static int modules(const char *name)
 static int one(const char *name)
 {
 	static const struct js_host h = { NULL, h_log, h_go, h_submit, h_title, h_ask, h_cookies, h_cookie,
-		h_field, h_set, NULL, NULL, NULL, NULL, h_request, h_random, code_get, code_put, NULL, 3000 };
+		h_field, h_set, NULL, NULL, NULL, NULL, h_request, h_random, NULL, NULL, NULL,
+		code_get, code_put, NULL, 3000 };
 	static struct html_load l;
 	char exp[300], url[400];
 	size_t n, en = 0;

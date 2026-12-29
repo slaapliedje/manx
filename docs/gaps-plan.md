@@ -114,9 +114,19 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   and `postMessage`, and nothing measured wants it yet.) An `<iframe>`
   loads as a nested document with its own origin, scripts and sheets,
   laid out in its box. L. After 2.2.
-- [ ] **2.5 WebSocket.** net/: the upgrade on a pooled connection,
+- [x] **2.5 WebSocket.** net/: the upgrade on a pooled connection,
   frames, masking, ping; js/: the class and its events. M. When a wanted
-  site needs it (chat, live feeds).
+  site needs it (chat, live feeds). (Done 2026-12-28: net/ws.c does the
+  handshake on a conn.h connection, so `wss:` has the page's TLS and
+  validation; frames go out masked, pings are answered, the close is
+  exchanged, and nothing waits for the server but the handshake: the
+  browser looks at open sockets between keys, every 100 ms. The class
+  in dom.js has the events, `binaryType`, subprotocols and the close
+  codes; a `ws:` socket from an `https:` page, and a blocked host, are
+  refused. Cookies go as for a request to the host, first-party by
+  default. No extensions, so nothing is compressed; eight sockets a
+  page, a message 1 MB at most (128 KB on the small builds). Checked on
+  a local echo server and on echo.websocket.org over TLS.)
 - [ ] **2.6 Workers.** A second QuickJS runtime; a thread on Windows
   and the host, cooperative on TOS/x86. M. Later.
 - WebAssembly is not planned. If it ever is, wasm3 (MIT) is the only

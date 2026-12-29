@@ -45,6 +45,9 @@ const char *conn_error(struct conn *c);
 /* >0 bytes, 0 end of stream, -1 error/timeout */
 int conn_read(struct conn *c, void *buf, size_t len);
 
+/* Would a read return at once (bytes waiting, or the end)? */
+int conn_readable(struct conn *c);
+
 /* Put bytes back, to be read first next time (at most sizeof pend). */
 void conn_unread(struct conn *c, const void *buf, size_t len);
 

@@ -58,6 +58,8 @@ extern int fetch_keep_alive;
 /* The User-Agent sent: NULL for Manx/VERSION (PLATFORM). A site's own
  * from the sites file comes first either way. */
 extern const char *fetch_agent;
+/* the User-Agent a request to host carries: the site's own, the setting, Manx's */
+const char *fetch_user_agent(const char *host);
 
 /*
  * HTTP Basic authentication. A name and password for the pages under

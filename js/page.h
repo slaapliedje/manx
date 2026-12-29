@@ -40,6 +40,12 @@ struct js_host {
 	int (*request)(void *ctx, int id, const char *method, const char *url,
 		const char *headers, const char *body, size_t len);
 	void (*random)(void *ctx, unsigned char *b, size_t n);
+	/* a WebSocket (id) to url with subprotocols (comma-separated, ""): 0 it is
+	 * being opened (js_page_ws_opened/closed tell); send on it; say close
+	 * (code 0: none) */
+	int (*ws_open)(void *ctx, int id, const char *url, const char *protocols);
+	int (*ws_send)(void *ctx, int id, int binary, const void *data, size_t n);
+	void (*ws_close)(void *ctx, int id, int code, const char *reason);
 	/* A script read before, as the engine keeps it: got (xmalloc'd, its length to
 	 * *n, or NULL) and put by a key of its URL (url) and its text. What is got is
 	 * believed: it must come from nowhere but put. */
@@ -97,6 +103,13 @@ long js_page_timers(struct js_page *p);
 
 /* The browser has taken in what changed (its fields are the page's again). */
 void js_page_synced(struct js_page *p);
+
+/* WebSocket id: it is open (with the subprotocol the server chose, ""); a
+ * message came; it is closed (code 1006: it broke, or never opened). */
+void js_page_ws_opened(struct js_page *p, int id, const char *protocol);
+void js_page_ws_message(struct js_page *p, int id, int binary, const unsigned char *data,
+	size_t n);
+void js_page_ws_closed(struct js_page *p, int id, int code, const char *reason);
 
 /* Request id's answer. status 0: it failed. */
 void js_page_answer(struct js_page *p, int id, int status, const char *url,

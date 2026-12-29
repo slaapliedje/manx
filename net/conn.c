@@ -200,6 +200,18 @@ int conn_read(struct conn *c, void *buf, size_t len)
 	return tcp_read(c->fd, buf, len, READ_TIMEOUT_MS);
 }
 
+int conn_readable(struct conn *c)
+{
+	struct pollfd pfd;
+
+	if (c->pend_len > 0 || (c->is_tls && tls_pending(c->tls)))
+		return 1;
+	pfd.fd = c->fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	return sock_poll(&pfd, 1, 0) != 0;
+}
+
 void conn_unread(struct conn *c, const void *buf, size_t len)
 {
 	if (len > sizeof c->pend - c->pend_len)

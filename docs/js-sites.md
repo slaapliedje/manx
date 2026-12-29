@@ -98,6 +98,17 @@ deep, an inline one (`srcdoc`), a hidden one (not fetched), another
 site's (no cookies), plain text, a picture, and one on a blocked host
 (its link stays).
 
+After §2.5 (WebSocket), one site that lives on one: lichess.org, loaded
+once, 25 s. Its scripts opened the lobby socket (`wss://socket4.lichess.org/
+lobby/socket/v5`) through the page's TLS, and the header's player count
+changed from the server's 51,939 to the socket's 52,030 within the run,
+which is the socket's first message reaching the page. The page itself is
+far from right: the menus come out as one column of links, and the lobby,
+the pools and the TV board aren't drawn (its layout, not its scripts; a
+`TypeError` from lib.js and an `AudioContext` rejection are logged and
+harmless). Not fixed here: it is a layout measurement for round 1's kind of
+work, not a script one.
+
 ## Named gaps
 
 - **Comment nodes** aren't kept by the parser. Lit's server-side
