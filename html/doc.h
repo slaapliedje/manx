@@ -27,7 +27,8 @@ struct node {
 #define NF_OPENED	8	/* an <svg>'s insides are nodes, too */
 #define NF_REDRAW	16	/* ... and changed: its picture is made again */
 #define NF_AGAIN	32	/* its number was another's before (forms_sync) */
-#define NF_SHADOW	4	/* styles in it are for it alone (not read) */
+#define NF_SHADOW	4	/* a shadow root (TAG_SHADOW) */
+#define NF_HOST		64	/* has a shadow root among its children */
 
 #define DOC_MAX_NODES	65535U
 
@@ -167,6 +168,19 @@ const char *doc_name(const struct doc *d, nodeid id);
 #define DOC_NODE(d, id)	(&(d)->nodes[id])
 const char *doc_text(const struct doc *d, nodeid id);
 const char *doc_attr(const struct doc *d, nodeid id, int attr);
+
+/* Shadow trees: a TAG_SHADOW element (NF_SHADOW), first among its host's
+ * children (the host NF_HOST), holds what the host shows instead of its own
+ * children; a <slot> in it shows those of the host's children whose slot=
+ * names it (text, and elements without one, the slot without a name), or
+ * what it holds itself when none does. What is drawn walks this flat tree:
+ * flat_first, flat_next, flat_parent. */
+nodeid doc_shadow(const struct doc *d, nodeid host);	/* its shadow root; 0 none */
+nodeid doc_root_of(const struct doc *d, nodeid id);	/* the shadow root id is in; 0: the page */
+nodeid doc_slot_of(const struct doc *d, nodeid id);	/* the <slot> a host's child shows in; 0 */
+nodeid doc_flat_first(const struct doc *d, nodeid id);
+nodeid doc_flat_next(const struct doc *d, nodeid id);
+nodeid doc_flat_parent(const struct doc *d, nodeid id);
 size_t doc_bytes(const struct doc *d);
 
 /* The text of the first <title>, white space collapsed (static buffer). */

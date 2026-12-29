@@ -90,6 +90,10 @@ struct cmp {
 	unsigned char pseudo;		/* (the subject's) ::before 1, ::after 2 */
 	unsigned char nth;		/* NTH_*: its place among its siblings */
 	unsigned char state;		/* ST_*: :hover, :checked */
+	unsigned char host;		/* :host: the host of the shadow tree the
+					 * rule's sheet is in (rule_match) */
+	unsigned char slotted;		/* ::slotted(): a host's child shown in a
+					 * slot of that tree */
 	short na, nb;			/* :nth-child(an+b) */
 #ifdef MANX_BIG
 	/* :not(.a), :not([b]) */
@@ -134,6 +138,8 @@ struct rule {
 	unsigned long cont;		/* content: s->cpool + cont - 1; 0: none */
 	unsigned char cont_imp;
 	unsigned char pseudo;		/* about its ::before (1), ::after (2) */
+	nodeid scope;			/* the shadow root its sheet is in; 0: the
+					 * page's (css_scope) */
 };
 
 #ifdef MANX_BIG
@@ -295,6 +301,9 @@ struct css_sheet {
 	/* the last element sibling found before one (sib_at, a child of
 	 * sib_par): sib_prev, 0 for none */
 	nodeid sib_par, sib_at, sib_prev;
+	nodeid scope;			/* css_scope's, for the rules being read */
+	nodeid root;			/* the shadow root the element being matched
+					 * is in (set_path); 0: the page */
 	/* what was said of each node, M_* below; 0: not asked */
 	unsigned long *memo;
 	unsigned long memo_n;
@@ -1769,6 +1778,72 @@ static int nth_parse(const char **pp, const char *e, short *a, short *b)
 	return 1;
 }
 
+/* p at a '(': the ')' that closes it, NULL if none before e */
+static const char *paren_end(const char *p, const char *e)
+{
+	int depth = 0;
+
+	for (; p < e; p++) {
+		if (*p == '(')
+			depth++;
+		else if (*p == ')' && --depth == 0)
+			return p;
+	}
+	return NULL;
+}
+
+/* b's tests onto a's (:host(b)): 0 when they can't both hold */
+static int merge(struct cmp *a, const struct cmp *b)
+{
+	int i;
+
+	if (b->tag) {
+		if (a->tag && a->tag != b->tag)
+			return 0;
+		a->tag = b->tag;
+	}
+	if (b->id) {
+		if (a->id && a->id != b->id)
+			return 0;
+		a->id = b->id;
+	}
+	for (i = 0; i < b->ncls; i++) {
+		if (a->ncls == 3)
+			return 0;
+		a->cls[a->ncls++] = b->cls[i];
+	}
+	for (i = 0; i < b->nattr; i++) {
+		if (a->nattr == 2)
+			return 0;
+		a->attr[a->nattr] = b->attr[i];
+		a->aop[a->nattr] = b->aop[i];
+		a->aval[a->nattr++] = b->aval[i];
+	}
+	a->state |= b->state;
+	if (b->nth) {
+		if (a->nth & NTH_N)
+			return 0;
+		a->nth |= b->nth;
+		a->na = b->na;
+		a->nb = b->nb;
+	}
+#ifdef MANX_BIG
+	for (i = 0; i < b->nnot; i++) {
+		if (a->nnot == 2)
+			return 0;
+		a->not[a->nnot++] = b->not[i];
+	}
+	if (b->notattr) {
+		if (a->notattr)
+			return 0;
+		a->notattr = b->notattr;
+		a->notop = b->notop;
+		a->notval = b->notval;
+	}
+#endif
+	return 1;
+}
+
 static int compile(const char *p, const char *e, struct cmp *out, unsigned long *spec)
 {
 	struct cmp left[SEL_CMPS];
@@ -1836,6 +1911,25 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 				cur.pseudo = name[0] == 'b' ? 1 : 2;
 				*spec += 1;
 				have = 1;
+				continue;
+			}
+			if (two && strcmp(name, "slotted") == 0 && p < e && *p == '(') {
+				/* ::slotted(x): the subject is x, a host's child shown
+				 * in a slot of the sheet's shadow tree (what names
+				 * the slot before it isn't held to) */
+				struct cmp in[SEL_CMPS];
+				unsigned long sp;
+				const char *q = paren_end(p, e);
+				unsigned char comb = cur.comb;
+
+				if (q == NULL || compile(p + 1, q, in, &sp) != 1 || in[0].pseudo)
+					return 0;
+				cur = in[0];
+				cur.comb = comb;
+				cur.slotted = 1;
+				*spec += sp + 1;
+				have = 1;
+				p = q + 1;
 				continue;
 			}
 			if (two)
@@ -1912,6 +2006,21 @@ static int compile(const char *p, const char *e, struct cmp *out, unsigned long 
 				if (strstr(name, "of-type"))
 					cur.nth |= NTH_TYPE;
 				p = q;
+			} else if (strcmp(name, "host") == 0) {
+				/* :host, :host(x): the host of the sheet's shadow
+				 * tree (rule_match), x holding of it too */
+				cur.host = 1;
+				if (p < e && *p == '(') {
+					struct cmp in[SEL_CMPS];
+					unsigned long sp;
+					const char *q = paren_end(p, e);
+
+					if (q == NULL || compile(p + 1, q, in, &sp) != 1
+						|| in[0].pseudo || !merge(&cur, &in[0]))
+						return 0;
+					*spec += sp;
+					p = q + 1;
+				}
 			} else if (strcmp(name, "hover") == 0) {
 				cur.state |= ST_HOVER;
 			} else if (strcmp(name, "checked") == 0) {
@@ -2540,6 +2649,8 @@ static int box_mentions(const char *d, int n)
 				|| starts(d + i, (size_t)(n - i), "background")
 				|| starts(d + i, (size_t)(n - i), "width")
 				|| starts(d + i, (size_t)(n - i), "height")
+				|| starts(d + i, (size_t)(n - i), "inline-size")
+				|| starts(d + i, (size_t)(n - i), "block-size")
 				|| starts(d + i, (size_t)(n - i), "float")
 				|| starts(d + i, (size_t)(n - i), "font")
 				|| starts(d + i, (size_t)(n - i), "clear")
@@ -3938,6 +4049,21 @@ static unsigned long box_decl(const char *p, size_t pn, const char *v,
 		}
 		return CSS_B_LH;
 	}
+	/* (the logical sizes, in horizontal writing: inline is width, block
+	 * height) */
+	if (pn == 11 && starts(p, pn, "inline-size")) {
+		p = "width";
+		pn = 5;
+	} else if (pn == 10 && starts(p, pn, "block-size")) {
+		p = "height";
+		pn = 6;
+	} else if (pn == 15 && (starts(p, pn, "min-inline-size") || starts(p, pn, "max-inline-size"))) {
+		p = p[1] == 'i' ? "min-width" : "max-width";
+		pn = 9;
+	} else if (pn == 14 && (starts(p, pn, "min-block-size") || starts(p, pn, "max-block-size"))) {
+		p = p[1] == 'i' ? "min-height" : "max-height";
+		pn = 10;
+	}
 	if (pn == 5 && starts(p, pn, "width")) {
 		if (!parse_len(v, vn, &l[0]) || l[0].v < 0)
 			return 0;
@@ -5084,6 +5210,7 @@ static void end_rule(struct css_sheet *s)
 		r->cont = cont;
 		r->cont_imp = (unsigned char)cont_imp;
 		r->pseudo = sel[0].pseudo;
+		r->scope = s->scope;
 		if (disp || vis) {
 			int j;
 
@@ -5391,6 +5518,12 @@ void css_base(struct css_sheet *s, const char *url)
 	s->url_at = i + 1;
 }
 
+void css_scope(struct css_sheet *s, nodeid root)
+{
+	if (s)
+		s->scope = root;
+}
+
 void css_begin(struct css_sheet *s, const char *media, nodeid pos)
 {
 	unsigned short m = 0;
@@ -5398,6 +5531,7 @@ void css_begin(struct css_sheet *s, const char *media, nodeid pos)
 	if (s == NULL)
 		return;
 	s->on = 1;
+	s->scope = 0;
 	s->url_at = 0;
 	s->order = (unsigned long)pos << 16;
 	s->state = P_PRELUDE;
@@ -5649,7 +5783,7 @@ static int cmp_match(const struct css_sheet *s, const struct cmp *c, const struc
 		int idx = 0, cnt = 0;
 
 		for (b = DOC_NODE(d, DOC_NODE(d, e->node)->parent)->first; b; b = DOC_NODE(d, b)->next) {
-			if (DOC_NODE(d, b)->type != NODE_ELEM)
+			if (DOC_NODE(d, b)->type != NODE_ELEM || DOC_NODE(d, b)->tag == TAG_SHADOW)
 				continue;
 			if ((c->nth & NTH_TYPE) && DOC_NODE(d, b)->tag != DOC_NODE(d, e->node)->tag)
 				continue;
@@ -5691,7 +5825,7 @@ static nodeid prev_elem(struct css_sheet *s, const struct doc *d, nodeid n)
 	}
 	for (;;) {
 		while (c && c != n) {
-			if (DOC_NODE(d, c)->type == NODE_ELEM)
+			if (DOC_NODE(d, c)->type == NODE_ELEM && DOC_NODE(d, c)->tag != TAG_SHADOW)
 				last = c;
 			c = DOC_NODE(d, c)->next;
 		}
@@ -5718,6 +5852,18 @@ static int match_from(struct css_sheet *s, const struct cmp *c, int k,
 
 	if (k == n_cmp)
 		return 1;
+	if (c[k].host) {
+		/* :host before the rest: the host of the shadow tree the element
+		 * is in (the rule's, rule_match); nothing is beyond it */
+		struct elinfo h;
+		nodeid hn;
+
+		if (s->root == 0 || (hn = DOC_NODE(d, s->root)->parent) == 0
+			|| (c[k - 1].comb == '>' && top != 0))
+			return 0;
+		el_info(d, hn, doc_attr(d, hn, ATTR_ID), doc_attr(d, hn, ATTR_CLASS), &h);
+		return k + 1 == n_cmp && cmp_match(s, &c[k], d, &h);
+	}
 	if (c[k - 1].comb == '+') {
 		struct elinfo e;
 		nodeid b = prev_elem(s, d, el);
@@ -5735,7 +5881,7 @@ static int match_from(struct css_sheet *s, const struct cmp *c, int k,
 			b = DOC_NODE(d, b)->next) {
 			struct elinfo e;
 
-			if (DOC_NODE(d, b)->type != NODE_ELEM)
+			if (DOC_NODE(d, b)->type != NODE_ELEM || DOC_NODE(d, b)->tag == TAG_SHADOW)
 				continue;
 			el_info(d, b, doc_attr(d, b, ATTR_ID), doc_attr(d, b, ATTR_CLASS), &e);
 			if (cmp_match(s, &c[k], d, &e) && match_from(s, c, k + 1, n_cmp, d, b, top))
@@ -5759,6 +5905,19 @@ static int rule_match(struct css_sheet *s, const struct rule *r,
 {
 	const struct cmp *c = &s->cmps[r->cmp];
 
+	/* a sheet in a shadow tree is for that tree's elements, its :host for
+	 * the tree's host, its ::slotted() for the host's children shown in its
+	 * slots; the page's sheets are for the page's (doc.h) */
+	if (c[0].host) {
+		if (r->scope == 0 || doc_shadow(d, e->node) != r->scope)
+			return 0;
+	} else if (c[0].slotted) {
+		nodeid sl = doc_slot_of(d, e->node);
+
+		if (sl == 0 || doc_root_of(d, sl) != r->scope)
+			return 0;
+	} else if (r->scope != s->root)
+		return 0;
 	return cmp_match(s, &c[0], d, e) && match_from(s, c, 1, r->ncmp, d, e->node, top);
 }
 
@@ -5860,9 +6019,16 @@ static int set_path(struct css_sheet *s, const struct doc *d, nodeid node)
 		;
 	if (k >= 0)
 		return s->npath = k + 1;
-	/* not there: up the tree from the parent */
-	for (; p > 1 && n < PATH_DEPTH; p = DOC_NODE(d, p)->parent)
+	/* not there: up the tree from the parent, to the shadow root the
+	 * element is in if any (s->root, doc.h): nothing beyond it is its */
+	for (; p > 1 && n < PATH_DEPTH; p = DOC_NODE(d, p)->parent) {
+		if (DOC_NODE(d, p)->type == NODE_ELEM && DOC_NODE(d, p)->tag == TAG_SHADOW)
+			break;
 		chain[n++] = p;
+	}
+	while (p > 1 && !(DOC_NODE(d, p)->type == NODE_ELEM && DOC_NODE(d, p)->tag == TAG_SHADOW))
+		p = DOC_NODE(d, p)->parent;
+	s->root = p > 1 ? p : 0;
 	for (k = 0; k < n; k++) {
 		nodeid a = chain[n - 1 - k];
 

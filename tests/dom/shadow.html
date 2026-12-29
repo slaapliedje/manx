@@ -1,0 +1,31 @@
+<title>Shadow</title>
+<div id=h><b slot=x>X</b>light <i>I</i></div><p id=p>outside</p>
+<script>
+const L = (...a) => console.log(...a), h = document.getElementById('h');
+const r = h.attachShadow({ mode: 'open' });
+L('root', r instanceof ShadowRoot, r.nodeType, r.host === h, r.mode, h.shadowRoot === r, r.parentNode, r.getRootNode() === r);
+r.innerHTML = '<style>span { color: red }</style><span id=s>S:<slot name=x></slot>|<slot>fallback</slot></span>';
+const s = r.getElementById('s'), slots = r.querySelectorAll('slot');
+L('light', h.childNodes.length, h.children.length, h.firstChild.localName, h.textContent, h.innerHTML);
+L('inside', s.parentNode === r, s.getRootNode() === r, s.getRootNode({ composed: true }) === document, s.isConnected, r.textContent);
+L('query', document.querySelector('#s'), document.getElementById('s'), !!r.querySelector('#s'), s.closest('div'), h.querySelector('span'));
+L('slots', slots.length, slots[0].name, slots[0].assignedNodes().map(n => n.localName).join(), slots[1].assignedNodes().map(n => n.nodeName).join('+'), h.children[0].assignedSlot === slots[0], h.lastChild.assignedSlot === slots[1]);
+L('clone', h.cloneNode(true).shadowRoot, h.cloneNode(true).childNodes.length);
+let seen = [];
+h.addEventListener('ping', e => seen.push('host:' + e.target.id + ':' + (e.currentTarget === h)));
+r.addEventListener('ping', e => seen.push('root:' + e.target.id));
+s.addEventListener('ping', e => seen.push('s:' + e.target.id));
+document.addEventListener('ping', e => seen.push('doc:' + e.target.id));
+s.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
+L('composed', seen.join(' '));
+seen = [];
+s.dispatchEvent(new Event('ping', { bubbles: true }));
+L('not composed', seen.join(' '));
+const sheet = new CSSStyleSheet(); sheet.replaceSync('b { font-weight: bold }');
+r.adoptedStyleSheets = [sheet];
+L('adopted', r.adoptedStyleSheets.length, r.firstChild.localName, r.firstChild.textContent);
+const c = document.createElement('div'); c.attachShadow({ mode: 'closed' });
+L('closed', c.shadowRoot, (() => { try { c.attachShadow({ mode: 'open' }); return 'again'; } catch (e) { return e.name; } })());
+slots[0].addEventListener('slotchange', () => L('slotchange', slots[0].assignedNodes().length));
+h.append(Object.assign(document.createElement('u'), { slot: 'x', textContent: 'U' }));
+</script>

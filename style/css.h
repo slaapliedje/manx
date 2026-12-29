@@ -42,6 +42,10 @@ void css_free(struct css_sheet *s);
  * element's node), which orders it in the cascade: a sheet linked
  * early ranks below a later <style> whenever it arrives. */
 void css_begin(struct css_sheet *s, const char *media, nodeid pos);
+/* What is read from now on (after css_begin) is a shadow tree's sheet (doc.h):
+ * its rules hold in that tree alone, root its TAG_SHADOW node; its :host is
+ * the tree's host, its ::slotted() the host's children its slots show. */
+void css_scope(struct css_sheet *s, nodeid root);
 void css_feed(struct css_sheet *s, const char *text, size_t n);
 void css_end(struct css_sheet *s);
 /* The custom properties (--x: ...) in the root element's own style="", as if a

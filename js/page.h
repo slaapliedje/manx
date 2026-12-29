@@ -111,5 +111,7 @@ enum { JS_TEXT = 1, JS_NODES = 2, JS_CLASS = 4, JS_DRAWN = 8 };
 const unsigned char *js_page_canvas(const struct js_page *p, nodeid id, int *w, int *h,
 	unsigned long *version);
 int js_page_changed(struct js_page *p);
+/* has a script changed the page since js_page_changed was last asked? (not cleared) */
+int js_page_dirty(const struct js_page *p);
 
 #endif /* MANX_JS_PAGE_H */

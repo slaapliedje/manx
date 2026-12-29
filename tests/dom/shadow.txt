@@ -1,0 +1,11 @@
+root true 11 true open true null true
+light 3 2 b Xlight I <b slot="x">X</b>light <i>I</i>
+inside true true true true span { color: red }S:|fallback
+query null null true null null
+slots 2 x b #text+I true true
+clone null 3
+composed s:s root:s host:h:true doc:h
+not composed s:s root:s
+adopted 1 style b { font-weight: bold }
+closed null NotSupportedError
+slotchange 2

@@ -874,6 +874,127 @@ const char *doc_attr(const struct doc *d, nodeid id, int attr)
 	return NULL;
 }
 
+/* --- shadow trees (doc.h) ------------------------------------------------ */
+
+static int is_shadow(const struct doc *d, nodeid k)
+{
+	return d->nodes[k].type == NODE_ELEM && d->nodes[k].tag == TAG_SHADOW;
+}
+
+nodeid doc_shadow(const struct doc *d, nodeid host)
+{
+	nodeid k;
+
+	if (host == 0 || !(d->nodes[host].flags & NF_HOST))
+		return 0;
+	for (k = d->nodes[host].first; k; k = d->nodes[k].next)
+		if (is_shadow(d, k))
+			return k;
+	return 0;
+}
+
+nodeid doc_root_of(const struct doc *d, nodeid id)
+{
+	for (id = d->nodes[id].parent; id; id = d->nodes[id].parent)
+		if (is_shadow(d, id))
+			return id;
+	return 0;
+}
+
+/* the name a host's child goes to a slot by: its slot=; "" without, and text */
+static const char *slot_name(const struct doc *d, nodeid id)
+{
+	const char *v = d->nodes[id].type == NODE_ELEM ? doc_attr(d, id, ATTR_SLOT) : NULL;
+
+	return v ? v : "";
+}
+
+/* the first <slot> called name in root's tree (not in shadow trees within) */
+static nodeid find_slot(const struct doc *d, nodeid root, const char *name)
+{
+	nodeid k = d->nodes[root].first;
+
+	while (k) {
+		const struct node *n = &d->nodes[k];
+
+		if (n->type == NODE_ELEM && n->tag == TAG_SLOT) {
+			const char *v = doc_attr(d, k, ATTR_NAME);
+
+			if (strcmp(v ? v : "", name) == 0)
+				return k;
+		}
+		if (n->first && !is_shadow(d, k)) {
+			k = n->first;
+			continue;
+		}
+		while (k != root && d->nodes[k].next == 0)
+			k = d->nodes[k].parent;
+		k = k == root ? 0 : d->nodes[k].next;
+	}
+	return 0;
+}
+
+nodeid doc_slot_of(const struct doc *d, nodeid id)
+{
+	nodeid p = d->nodes[id].parent, r;
+
+	if (p == 0 || is_shadow(d, id) || (r = doc_shadow(d, p)) == 0)
+		return 0;
+	return find_slot(d, r, slot_name(d, id));
+}
+
+nodeid doc_flat_first(const struct doc *d, nodeid id)
+{
+	const struct node *n = &d->nodes[id];
+	nodeid r, k;
+
+	if (n->type != NODE_ELEM)
+		return n->first;
+	if (n->tag == TAG_SLOT && (r = doc_root_of(d, id)) != 0) {
+		const char *name = doc_attr(d, id, ATTR_NAME);
+		nodeid host = d->nodes[r].parent;
+
+		name = name ? name : "";
+		if (find_slot(d, r, name) == id)
+			for (k = d->nodes[host].first; k; k = d->nodes[k].next)
+				if (!is_shadow(d, k) && strcmp(slot_name(d, k), name) == 0)
+					return k;
+		return n->first;		/* nothing for it: what it holds */
+	}
+	if ((r = doc_shadow(d, id)) != 0)
+		return d->nodes[r].first;
+	return n->first;
+}
+
+nodeid doc_flat_next(const struct doc *d, nodeid id)
+{
+	nodeid p = d->nodes[id].parent, k;
+
+	if (p && (d->nodes[p].flags & NF_HOST) && !is_shadow(d, id) && doc_shadow(d, p)) {
+		/* a host's child, shown in a slot: the next in the same one */
+		const char *name = slot_name(d, id);
+
+		for (k = d->nodes[id].next; k; k = d->nodes[k].next)
+			if (!is_shadow(d, k) && strcmp(slot_name(d, k), name) == 0)
+				return k;
+		return 0;
+	}
+	return d->nodes[id].next;
+}
+
+nodeid doc_flat_parent(const struct doc *d, nodeid id)
+{
+	nodeid p = d->nodes[id].parent, sl;
+
+	if (p == 0)
+		return 0;
+	if (is_shadow(d, p))
+		return d->nodes[p].parent;
+	if ((d->nodes[p].flags & NF_HOST) && (sl = doc_slot_of(d, id)) != 0)
+		return sl;
+	return p;
+}
+
 static nodeid find_tag(const struct doc *d, nodeid id, int tag)
 {
 	nodeid c;

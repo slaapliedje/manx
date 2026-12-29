@@ -34,7 +34,7 @@ class Event {
 	get cancelBubble() { return this._stop > 0; }
 	set cancelBubble(v) { if (v) this.stopPropagation(); }
 	get srcElement() { return this.target; }
-	composedPath() { return path(this.target); }
+	composedPath() { return this._path ? [...this._path] : this.target ? path(this.target, this) : []; }
 	initEvent(t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; }
 }
 const withFields = (base, list) => class extends base {
@@ -109,14 +109,27 @@ function clickable(t, type) {
 	const all = t[LIST];
 	M.listen(t._id, !!(all && Object.keys(CLICKS).some(k => (all.get(k) || []).length)) || !!handler(t, 'click'));
 }
-function path(t, type) {
+function path(t, e) {
 	const p = [t];
 	if (t instanceof Node) {
 		let n = t;
-		while ((n = n.parentNode)) p.push(n);
-		if (p[p.length - 1] === document && type !== 'load') p.push(G);	// (a file's load isn't the window's)
+		for (;;) {
+			let q = n.parentNode;
+			if (!q && n instanceof ShadowRoot) { if (!e.composed) break; q = n.host; }	// (out of a shadow tree: composed events only)
+			if (!q) break;
+			p.push(q); n = q;
+		}
+		if (p[p.length - 1] === document && e.type !== 'load') p.push(G);	// (a file's load isn't the window's)
 	}
 	return p;
+}
+const rootOf = n => { while (n.parentNode) n = n.parentNode; return n; };
+function under(r, b) {	// is b r, or in it, through shadow roots (the standard's shadow-including inclusive ancestor)
+	for (let n = b; n instanceof Node; n = n.parentNode ?? (n instanceof ShadowRoot ? n.host : null)) if (n === r) return true;
+	return false;
+}
+function retarget(a, b) {	// a as seen from b: the host of each shadow tree b isn't in
+	for (;;) { const r = rootOf(a); if (!(r instanceof ShadowRoot) || under(r, b)) return a; a = r.host; }
 }
 // on... : set by a script, or written in the page (compiled when first asked for)
 function handler(t, type) {
@@ -159,13 +172,16 @@ function run(t, e, phase) {			// phase: 1 going down, 2 there, 3 going up
 	}
 }
 function fire(t, e) {
-	const p = path(t, e.type), was = G.event;
+	const p = path(t, e), was = G.event, cross = p.some(n => n instanceof ShadowRoot);
+	hide(e, '_path', p);
 	e.target = t; G.event = e;
-	for (let i = p.length - 1; i > 0 && !e._stop; i--) run(p[i], e, 1);
-	if (!e._stop) run(t, e, 2);
+	const at = (n, ph) => { if (cross) e.target = retarget(t, n instanceof Node ? n : document); run(n, e, ph); };
+	for (let i = p.length - 1; i > 0 && !e._stop; i--) at(p[i], 1);
+	if (!e._stop) at(t, 2);
 	if (e.bubbles) for (let i = 1; i < p.length && !e._stop; i++)
-		if (p[i] !== G || e.type !== 'load') run(p[i], e, 3);
+		if (p[i] !== G || e.type !== 'load') at(p[i], 3);
 	e.currentTarget = null; e.eventPhase = 0; G.event = was;
+	if (cross) e.target = retarget(t, document);
 	return e.defaultPrevented;
 }
 
@@ -224,8 +240,9 @@ function node(id) {
 	if (!n) {
 		const t = M.type(id);
 		const D = t === ELEM && custom.size ? custom.get(M.name(id)) : undefined;
+		const name = t === ELEM ? M.name(id) : '';
 		const C = t === TEXT ? Text : t === ROOT ? (id === 1 ? Document : DocumentFragment)
-			: CLASSES[M.name(id)] || HTMLElement;
+			: name === '#shadow' ? ShadowRoot : CLASSES[name] || HTMLElement;
 		n = Object.create(C.prototype);
 		hide(n, '_id', id);
 		nodes.set(id, n);
@@ -244,8 +261,17 @@ function putIn(p, x, before) {
 		if (!M.insert(p._id, n._id, b)) throw new DOMException('it would be in itself', 'HierarchyRequestError');
 	changed(p, add, []);
 	if (M.connected(p._id)) for (const n of add) meet(n);
+	if (M.shadowOf(p._id)) for (const n of add) slotChanged(M.slotOf(n._id));
 	return x;
 }
+// a <slot> whose assigned nodes changed says so once, after the script (the
+// standard's signal, in the mutation observers' microtask)
+const slotPending = new Set();
+const slotChanged = id => {
+	if (!id || slotPending.has(id)) return;
+	slotPending.add(id);
+	Promise.resolve().then(() => { slotPending.delete(id); const sl = node(id); if (sl && sl.isConnected) fire(sl, new Event('slotchange', { bubbles: true })); });
+};
 class Node extends EventTarget {
 	get nodeType() { return { 1: 1, 2: 3, 3: this._id === 1 ? 9 : 11 }[M.type(this._id)]; }
 	get nodeName() { return this instanceof Element ? this.tagName : this instanceof Text ? '#text'
@@ -263,10 +289,12 @@ class Node extends EventTarget {
 	get isConnected() { return M.connected(this._id); }
 	get baseURI() { return document.baseURI; }
 	hasChildNodes() { return M.first(this._id) !== 0; }
-	getRootNode() { let n = this, p; while ((p = n.parentNode)) n = p; return n; }
+	getRootNode(o) { let n = this, p; for (;;) { p = n.parentNode; if (!p && o?.composed && n instanceof ShadowRoot) p = n.host; if (!p) return n; n = p; } }
 	appendChild(x) { return putIn(this, x, null); }
 	insertBefore(x, b) { return putIn(this, x, b ?? null); }
 	removeChild(x) {
+		const sl = x instanceof Node && M.shadowOf(this._id) ? M.slotOf(x._id) : 0;
+		if (sl) slotChanged(sl);
 		if (!x || x.parentNode !== this) throw new DOMException('not a child', 'NotFoundError');
 		M.remove(x._id); changed(this, [], [x]); return x;
 	}
@@ -319,6 +347,7 @@ class CharacterData extends Node {
 	deleteData(a, n) { this.replaceData(a, n, ''); }
 }
 class Text extends CharacterData {
+	get assignedSlot() { return node(M.slotOf(this._id)); }
 	constructor(s = '') { super(); roomy(); hide(this, '_id', M.make(null, str(s))); nodes.set(this._id, this); }
 	splitText(a) {
 		const d = this.data, t = new Text(d.slice(a));
@@ -681,17 +710,23 @@ class Element extends Node {
 	get scrollTop() { return this === document.documentElement || this === document.body ? M.window()[2] : 0; }
 	set scrollTop(v) { if (this === document.documentElement || this === document.body) M.scroll(v); }
 	scrollTo() {} scrollBy() {} scroll() {}
-	// What an element shows by itself, in the open: its shadow is the element. One
-	// that has something in it already keeps that, and the shadow isn't seen (there
-	// is no putting the one in the other's slots).
+	// A shadow root: a tree of its own under the element (C keeps it as a child no
+	// script sees as one, doc.h), shown in place of the element's children, which
+	// its <slot>s show. Its mode is kept as an attribute of it.
 	attachShadow(o = {}) {
-		if (this._sh) throw new DOMException('it has one', 'NotSupportedError');
-		let f = this;
-		M.shadow(this._id);
-		if (this.firstChild) { f = new DocumentFragment(); hide(f, 'host', this); f.mode = o.mode; f.adoptedStyleSheets = []; }
-		hide(this, '_sh', f);
-		if (o.mode !== 'closed') hide(this, 'shadowRoot', f);
-		return f;
+		if (M.shadowOf(this._id)) throw new DOMException('it has one', 'NotSupportedError');
+		const r = M.shadow(this._id);
+		if (!r) throw new DOMException('no shadow root for this', 'NotSupportedError');
+		M.set(r, 'shadowrootmode', o.mode === 'closed' ? 'closed' : 'open');
+		return node(r);
+	}
+	get shadowRoot() { const r = M.shadowOf(this._id); return r && M.get(r, 'shadowrootmode') !== 'closed' ? node(r) : null; }
+	get assignedSlot() { return node(M.slotOf(this._id)); }
+	attachInternals() {
+		const e = this;
+		return { get shadowRoot() { return e.shadowRoot; }, setFormValue() {}, setValidity() {}, checkValidity: () => true, reportValidity: () => true,
+			get validity() { return { valid: true, valueMissing: false, customError: false }; }, get validationMessage() { return ''; }, get willValidate() { return false; },
+			get form() { return e.closest('form'); }, get labels() { return []; }, states: new Set() };
 	}
 	animate() { return { finished: Promise.resolve(), cancel() {}, finish() {}, play() {}, pause() {}, addEventListener() {} }; }
 	getAnimations() { return []; }
@@ -833,6 +868,12 @@ class HTMLStyleElement extends HTMLElement { get sheet() { const e = this; retur
 class HTMLTemplateElement extends HTMLElement {
 	get content() { if (!this._f) { hide(this, '_f', new DocumentFragment()); tplRoots.add(this._f._id); while (this.firstChild) this._f.appendChild(this.firstChild); } return this._f; }
 }
+class HTMLSlotElement extends HTMLElement {
+	assignedNodes(o) { const l = M.assigned(this._id).map(node); return l.length || !o?.flatten ? l : Array.from(this.childNodes); }
+	assignedElements(o) { return this.assignedNodes(o).filter(n => n instanceof Element); }
+	assign() {}
+}
+reflect(HTMLSlotElement, 'name');
 class HTMLDialogElement extends HTMLElement { show() { this.open = true; } showModal() { this.open = true; } close(v) { this.open = false; this.returnValue = v; fire(this, new Event('close')); } }
 reflect(HTMLDialogElement, 'open', 'b');
 class HTMLMediaElement extends HTMLElement { play() { return Promise.reject(new DOMException('no sound or video', 'NotSupportedError')); } pause() {} load() {} canPlayType() { return ''; } get paused() { return true; } }
@@ -1176,16 +1217,17 @@ class HTMLDetailsElement extends HTMLElement {} reflect(HTMLDetailsElement, 'ope
 class HTMLMetaElement extends HTMLElement {} reflect(HTMLMetaElement, 'content'); reflect(HTMLMetaElement, 'name');
 const plain = n => ({ [n]: class extends HTMLElement {} })[n];
 const Others = {};
-for (const n of ['Body', 'Head', 'Html', 'Div', 'Span', 'Paragraph', 'Heading', 'UList', 'OList', 'LI', 'TableCell', 'TableSection', 'Title', 'BR', 'HR', 'Pre', 'FieldSet', 'Legend', 'Video', 'Audio', 'Unknown', 'Slot', 'Picture', 'Source', 'Object', 'Base'])
+for (const n of ['Body', 'Head', 'Html', 'Div', 'Span', 'Paragraph', 'Heading', 'UList', 'OList', 'LI', 'TableCell', 'TableSection', 'Title', 'BR', 'HR', 'Pre', 'FieldSet', 'Legend', 'Video', 'Audio', 'Unknown', 'Picture', 'Data', 'Time', 'Output', 'Progress', 'Meter', 'Source', 'Object', 'Base'])
 	Others['HTML' + n + 'Element'] = n === 'Video' || n === 'Audio' ? ({ [n]: class extends HTMLMediaElement {} })[n] : plain('HTML' + n + 'Element');
 class SVGElement extends HTMLElement { get className() { return { baseVal: this.getAttribute('class') ?? '', animVal: '' }; } }
 const CLASSES = { __proto__: null, input: HTMLInputElement, textarea: HTMLTextAreaElement, button: HTMLButtonElement, select: HTMLSelectElement, option: HTMLOptionElement,
 	form: HTMLFormElement, label: HTMLLabelElement, a: HTMLAnchorElement, area: HTMLAnchorElement, img: HTMLImageElement, script: HTMLScriptElement, link: HTMLLinkElement,
-	style: HTMLStyleElement, template: HTMLTemplateElement, dialog: HTMLDialogElement, canvas: HTMLCanvasElement, iframe: HTMLIFrameElement, table: HTMLTableElement,
+	style: HTMLStyleElement, template: HTMLTemplateElement, slot: HTMLSlotElement, dialog: HTMLDialogElement, canvas: HTMLCanvasElement, iframe: HTMLIFrameElement, table: HTMLTableElement,
 	tr: HTMLTableRowElement, details: HTMLDetailsElement, meta: HTMLMetaElement, svg: SVGElement, body: Others.HTMLBodyElement, head: Others.HTMLHeadElement,
 	html: Others.HTMLHtmlElement, div: Others.HTMLDivElement, span: Others.HTMLSpanElement, p: Others.HTMLParagraphElement, ul: Others.HTMLUListElement, ol: Others.HTMLOListElement,
 	li: Others.HTMLLIElement, td: Others.HTMLTableCellElement, th: Others.HTMLTableCellElement, tbody: Others.HTMLTableSectionElement, title: Others.HTMLTitleElement,
-	video: Others.HTMLVideoElement, audio: Others.HTMLAudioElement, slot: Others.HTMLSlotElement, pre: Others.HTMLPreElement,
+	video: Others.HTMLVideoElement, audio: Others.HTMLAudioElement, pre: Others.HTMLPreElement, data: Others.HTMLDataElement, time: Others.HTMLTimeElement,
+	output: Others.HTMLOutputElement, progress: Others.HTMLProgressElement, meter: Others.HTMLMeterElement,
 	h1: Others.HTMLHeadingElement, h2: Others.HTMLHeadingElement, h3: Others.HTMLHeadingElement, h4: Others.HTMLHeadingElement };
 
 // scripts put in by innerHTML don't run (HTML says so); by appendChild they do
@@ -1201,6 +1243,7 @@ function preloaded(l) {			// a preload hint: nothing is fetched; the page hears 
 function meet(n) {				// an element just put in the page, and those in it
 	if (!(n instanceof Element)) return;
 	if (n.localName === 'link') preloaded(n); else for (const i of M.find(n._id, 't', 'link')) preloaded(node(i));
+	if (n.localName === 'slot') slotChanged(n._id); else for (const i of M.find(n._id, 't', 'slot')) if (M.assigned(i).length) slotChanged(i);
 	if (!custom.size) return;
 	alive(n);
 	for (const i of M.find(n._id, 'u')) if (M.connected(i)) alive(node(i));	// (their names have a -: none HTML has)
@@ -1361,6 +1404,42 @@ function absolute(s) { try { return new URL(s, document.baseURI).href; } catch (
 // --- the document -----------------------------------------------------------------------------------------
 class DocumentFragment extends Node { constructor() { super(); roomy(); hide(this, '_id', M.make()); nodes.set(this._id, this); } getElementById(i) { return node(M.find(this._id, 'i', str(i))[0]); } }
 mix(DocumentFragment, Parent);
+class ShadowRoot extends DocumentFragment {
+	constructor() { throw new TypeError('Illegal constructor'); }
+	get nodeType() { return 11; } get nodeName() { return '#document-fragment'; }
+	get parentNode() { return null; } get parentElement() { return null; } get nextSibling() { return null; } get previousSibling() { return null; }
+	get host() { return node(M.parent(this._id)); }
+	get mode() { return M.get(this._id, 'shadowrootmode') ?? 'open'; }
+	get delegatesFocus() { return false; } get slotAssignment() { return 'named'; } get clonable() { return false; } get serializable() { return false; }
+	get activeElement() { return null; } get styleSheets() { return []; } get fullscreenElement() { return null; } get pointerLockElement() { return null; }
+	elementFromPoint() { return null; } elementsFromPoint() { return []; } getSelection() { return null; } getAnimations() { return []; }
+	get innerHTML() { return M.html(this._id, true); }
+	set innerHTML(h) {
+		const was = observers.size ? [...this.childNodes] : [];
+		for (let i; (i = M.first(this._id));) M.remove(i);
+		roomy();
+		M.parse(this._id, h == null ? '' : str(h));
+		markRun(this._id);
+		changed(this, observers.size ? [...this.childNodes] : [], was);
+		if (this.isConnected) for (const n of this.childNodes) meet(n);
+	}
+	get adoptedStyleSheets() { return this._as ?? []; }
+	set adoptedStyleSheets(l) { adopt(this, l); }
+}
+// constructed sheets adopted by a document or a shadow root: each gets a <style> of its own (C reads it there)
+function adopt(root, l) {
+	const old = root._as ?? [];
+	hide(root, '_as', [...l]);
+	for (const sh of old) if (!root._as.includes(sh) && sh._els?.has(root)) { sh._els.get(root).remove(); sh._els.delete(root); }
+	for (const sh of root._as) {
+		if (!sh._els) hide(sh, '_els', new Map());
+		if (sh._els.has(root)) continue;
+		const e = document.createElement('style');
+		e.textContent = sh._c;
+		sh._els.set(root, e);
+		if (root instanceof Document) (root.head ?? root.body ?? root).append(e); else root.prepend(e);
+	}
+}
 // walking the tree, by the DOM standard's own words: 1 taken, 2 not with all in it, 3 not itself
 function sift(w, n) {
 	if (!(w.whatToShow >>> 0 & 1 << n.nodeType - 1)) return 3;
@@ -1474,10 +1553,8 @@ class Document extends Node {
 	get hidden() { return false; } get visibilityState() { return 'visible'; } hasFocus() { return true; }
 	get forms() { const l = this.getElementsByTagName('form'); for (const f of l) for (const k of [f.name, f.id]) if (k && !(k in l)) hide(l, k, f); return l; } get images() { return this.getElementsByTagName('img'); } get links() { return this.querySelectorAll('a[href],area[href]'); } get scripts() { return this.getElementsByTagName('script'); } get anchors() { return this.querySelectorAll('a[name]'); }
 	get styleSheets() { return []; } get adoptedStyleSheets() { return this._as ?? []; }
-	set adoptedStyleSheets(l) {
-		hide(this, '_as', [...l]);
-		for (const s of this._as) if (!s._e) { hide(s, '_e', this.createElement('style')); s._e.textContent = s._c; (this.head ?? this.body).append(s._e); }
-	} get fonts() { return { ready: Promise.resolve(), load: () => Promise.resolve([]), addEventListener() {}, check: () => true, forEach() {} }; }
+	set adoptedStyleSheets(l) { adopt(this, l); }
+	get fonts() { return { ready: Promise.resolve(), load: () => Promise.resolve([]), addEventListener() {}, check: () => true, forEach() {} }; }
 	get scrollingElement() { return this.documentElement; }
 	getElementById(i) { return node(M.find(1, 'i', str(i))[0]); }
 	getElementsByName(n) { return this.querySelectorAll('[name="' + str(n).replace(/["\\]/g, '\\$&') + '"]'); }
@@ -1745,7 +1822,7 @@ class DOMParser {
 class XMLSerializer { serializeToString(n) { return n.outerHTML ?? n.documentElement?.outerHTML ?? n.textContent; } }
 class CSSStyleSheet {
 	constructor(o = {}) { this.cssRules = []; this.media = o.media ?? ''; this.disabled = false; hide(this, '_c', ''); }
-	replaceSync(s) { this._c = str(s); if (this._e) this._e.textContent = this._c; }
+	replaceSync(s) { this._c = str(s); if (this._els) for (const e of this._els.values()) e.textContent = this._c; }
 	replace(s) { this.replaceSync(s); return Promise.resolve(this); }
 	insertRule(r) { this.replaceSync(this._c + '\n' + r); return 0; } deleteRule() {} addRule() { return -1; } removeRule() {}
 }
@@ -1909,7 +1986,7 @@ const globals = { window: G, self: G, frames: G, top: G, parent: G, document, lo
 	StorageEvent, BeforeUnloadEvent, PageTransitionEvent, ProgressEvent, CloseEvent, MessageEvent, SubmitEvent, FormDataEvent, ToggleEvent, SecurityPolicyViolationEvent,
 	localStorage: storage(), sessionStorage: storage(), Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, InputEvent, FocusEvent, EventTarget, Node, NodeList, HTMLCollection: NodeList, Text, Comment, CharacterData, Element, HTMLElement, SVGElement, Document, HTMLDocument: Document, DocumentFragment, ShadowRoot: class ShadowRoot extends DocumentFragment {}, DOMTokenList, CSSStyleDeclaration, DOMException, DOMRect, Attr, Storage,
 	CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData, TextMetrics, OffscreenCanvas,
-	HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLSelectElement, HTMLOptionElement, HTMLFormElement, HTMLLabelElement, HTMLAnchorElement, HTMLImageElement, HTMLScriptElement, HTMLLinkElement, HTMLStyleElement, HTMLTemplateElement, HTMLDialogElement, HTMLMediaElement, HTMLCanvasElement, HTMLIFrameElement, HTMLTableElement, HTMLTableRowElement, HTMLDetailsElement, HTMLMetaElement, ...Others,
+	ShadowRoot, HTMLSlotElement, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLSelectElement, HTMLOptionElement, HTMLFormElement, HTMLLabelElement, HTMLAnchorElement, HTMLImageElement, HTMLScriptElement, HTMLLinkElement, HTMLStyleElement, HTMLTemplateElement, HTMLDialogElement, HTMLMediaElement, HTMLCanvasElement, HTMLIFrameElement, HTMLTableElement, HTMLTableRowElement, HTMLDetailsElement, HTMLMetaElement, ...Others,
 	MutationObserver, IntersectionObserver, ResizeObserver, PerformanceObserver, URL, URLSearchParams, Headers, Request, Response, ReadableStream, WritableStream, TransformStream, FormData, Blob, File, FileReader, CSSStyleSheet, DOMParser, XMLSerializer, TreeWalker, NodeIterator, Intl, XMLHttpRequest, AbortController, AbortSignal, TextEncoder, TextDecoder, btoa, atob, Audio, Image, Option,
 	setTimeout, setInterval: (f, ms, ...a) => plan(f, ms, true, a), clearTimeout: clear, clearInterval: clear, clearImmediate: clear, requestAnimationFrame: f => plan(() => f(M.now()), 50, false, []), cancelAnimationFrame: clear, requestIdleCallback: f => plan(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, false, []), cancelIdleCallback: clear, setImmediate: (f, ...a) => plan(f, 0, false, a),
 	reportError: e => report(e), structuredClone: v => copyOf(v), matchMedia: media, getComputedStyle: computed, getSelection: () => ({ rangeCount: 0, isCollapsed: true, removeAllRanges: quiet, addRange: quiet, toString: () => '', getRangeAt: () => document.createRange(), type: 'None', anchorNode: null }),

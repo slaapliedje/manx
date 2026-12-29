@@ -15,7 +15,7 @@ struct tagdef {
 
 /* in enum order, which is also name order */
 static const struct tagdef tags[TAG_COUNT] = {
-	{ "", 0 },
+	{ "", 0 }, { "#shadow", 0 },
 	{ "a", 0 }, { "abbr", 0 }, { "acronym", 0 },
 	{ "address", B | SP }, { "applet", SP | TF_SCOPE }, { "area", TF_VOID | SP },
 	{ "article", B | SP }, { "aside", B | SP }, { "audio", 0 },
@@ -53,7 +53,7 @@ static const struct tagdef tags[TAG_COUNT] = {
 	{ "rb", 0 }, { "rp", 0 }, { "rt", 0 }, { "ruby", 0 }, { "s", 0 },
 	{ "samp", 0 }, { "script", TF_SKIPTEXT | TF_HEAD | SP },
 	{ "search", B | SP }, { "section", B | SP }, { "select", SP | TF_ELEMONLY },
-	{ "small", 0 }, { "source", TF_VOID | SP }, { "span", 0 }, { "strike", 0 },
+	{ "slot", 0 }, { "small", 0 }, { "source", TF_VOID | SP }, { "span", 0 }, { "strike", 0 },
 	{ "strong", 0 }, { "style", TF_SKIPTEXT | TF_HEAD | SP }, { "sub", 0 },
 	{ "summary", B | SP }, { "sup", 0 }, { "svg", TF_DROP },
 	{ "table", B | SP | TF_SCOPE | TF_ELEMONLY }, { "tbody", SP | TF_ELEMONLY },
@@ -74,7 +74,7 @@ static const char *const attrs[ATTR_COUNT] = {
 	"http-equiv", "id", "label", "lang", "maxlength", "media", "method",
 	"multiple",
 	"name", "nowrap", "o:thers", "placeholder", "r:aw", "readonly", "rel", "reversed", "rows",
-	"rowspan", "selected", "size", "src", "srcset", "start", "style", "t:agname", "target",
+	"rowspan", "selected", "shadowrootmode", "size", "slot", "src", "srcset", "start", "style", "t:agname", "target",
 	"title", "type", "valign", "value", "width",
 };
 
@@ -106,6 +106,8 @@ static void index_tables(void)
 	for (i = TAG_COUNT - 1; i >= 1; i--) {
 		int k = tags[i].name[0] - 'a';
 
+		if (k < 0 || k > 25)
+			continue;	/* (#shadow: no page writes it) */
 		tag_from[k] = (unsigned char)i;
 		if (!tag_to[k])
 			tag_to[k] = (unsigned char)(i + 1);
@@ -133,6 +135,8 @@ int tag_lookup(const char *name)
 	int k = name[0] - 'a', i;
 
 	index_tables();
+	if (name[0] == '#')
+		return same(name, tags[TAG_SHADOW].name) ? TAG_SHADOW : TAG_UNKNOWN;
 	if (k < 0 || k > 25)
 		return TAG_UNKNOWN;
 	for (i = tag_from[k]; i < tag_to[k]; i++)

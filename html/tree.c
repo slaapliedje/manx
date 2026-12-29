@@ -808,9 +808,19 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 		 * close themselves; <template/> doesn't, as in browsers) */
 		if (t->self_closing && tag != TAG_TEMPLATE)
 			return;
-		if (tag == TAG_TEMPLATE && b->d->scripts) {
+		if (tag == TAG_TEMPLATE && (b->d->scripts || doc_attr(b->d, id, ATTR_SHADOWROOTMODE))) {
 			/* (scripts clone a template's content: kept for them,
-			 * unshown (style.c: display none); dropped without) */
+			 * unshown (style.c: display none); dropped without.
+			 * <template shadowrootmode=...> declares the parent's
+			 * shadow root (doc.h): kept, shown in the parent's place) */
+			if (doc_attr(b->d, id, ATTR_SHADOWROOTMODE) && parent > 1
+				&& b->d->nodes[parent].type == NODE_ELEM) {
+				b->d->nodes[id].tag = TAG_SHADOW;
+				b->d->nodes[id].flags |= NF_SHADOW;
+				b->d->nodes[parent].flags |= NF_HOST;
+				if (b->d->nodes[parent].first != id)
+					doc_move_before(b->d, id, b->d->nodes[parent].first);
+			}
 			push(b, id, tag);
 			if (b->depth > 0 && b->stack[b->depth - 1] == id)
 				fmt_add(b, id, 0);
@@ -954,6 +964,12 @@ static void style_tag(struct tree *b, const struct tok_tag *t)
 			media = t->value[i];
 	/* (its node will be the next one: in the page's order) */
 	css_begin(b->d->sheet, media, (nodeid)b->d->nnodes);
+	for (i = b->depth - 1; i >= 0; i--)
+		if (b->d->nodes[b->stack[i]].type == NODE_ELEM
+			&& b->d->nodes[b->stack[i]].tag == TAG_SHADOW) {
+			css_scope(b->d->sheet, b->stack[i]);	/* (a shadow root's: for it alone) */
+			break;
+		}
 	b->in_style = 1;
 }
 

@@ -867,7 +867,9 @@ int pagejs_step(int pictures, int (*poll)(void *ctx, int shown), void *ctx)
 
 		g_timed = ms < 0 ? -1 : 1;
 		g_due = os_msec() + (unsigned long)(ms < 0 ? 0 : ms);
-		if (was > 0)
+		/* (a timer due already when they are first planned, after a run
+		 * or the load, ran in there too: what it changed is to be shown) */
+		if (was > 0 || js_page_dirty(g_p))
 			return PJS_RAN;
 	}
 	if (g_nr > 0)

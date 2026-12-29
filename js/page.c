@@ -119,11 +119,33 @@ LINK(m_parent, parent)
  * changes them, or makes an <svg> of its own, has the picture made from them. */
 static void svg_open(struct js_page *p, nodeid id);
 
-#define LINK2(fn, field) F(fn) { nodeid i = arg_id(c, a[0]); \
-	if (i && PAGE(c)->d->nodes[i].tag == TAG_SVG) svg_open(PAGE(c), i); \
-	return JS_NewInt32(c, i ? PAGE(c)->d->nodes[i].field : 0); }
-LINK2(m_first, first)
-LINK2(m_last, last)
+/* (a shadow root isn't among its host's children to a script: doc.h) */
+static int shadow_node(const struct doc *d, nodeid k)
+{
+	return k && d->nodes[k].type == NODE_ELEM && d->nodes[k].tag == TAG_SHADOW;
+}
+
+F(m_first)
+{
+	nodeid i = arg_id(c, a[0]), k;
+
+	if (i && PAGE(c)->d->nodes[i].tag == TAG_SVG)
+		svg_open(PAGE(c), i);
+	k = i ? PAGE(c)->d->nodes[i].first : 0;
+	if (shadow_node(PAGE(c)->d, k))
+		k = PAGE(c)->d->nodes[k].next;
+	return JS_NewInt32(c, k);
+}
+
+F(m_last)
+{
+	nodeid i = arg_id(c, a[0]), k;
+
+	if (i && PAGE(c)->d->nodes[i].tag == TAG_SVG)
+		svg_open(PAGE(c), i);
+	k = i ? PAGE(c)->d->nodes[i].last : 0;
+	return JS_NewInt32(c, shadow_node(PAGE(c)->d, k) ? 0 : k);
+}
 
 /* node id, or something in it, was changed: is that in an <svg>? */
 static void svg_touched(struct js_page *p, nodeid id)
@@ -150,7 +172,7 @@ F(m_prev)
 		return JS_NewInt32(c, 0);
 	for (k = d->nodes[d->nodes[i].parent].first; k && k != i; k = d->nodes[k].next)
 		prev = k;
-	return JS_NewInt32(c, prev);
+	return JS_NewInt32(c, shadow_node(d, prev) ? 0 : prev);
 }
 
 F(m_name)
@@ -215,16 +237,19 @@ F(m_make)
 static void read_style(struct js_page *p, nodeid id)
 {
 	struct doc *d = p->d;
-	nodeid k;
+	nodeid k, root = 0;
 
 	if (d->nodes[id].type != NODE_ELEM || d->nodes[id].tag != TAG_STYLE || !html_stylesheets
 		|| (d->sheet == NULL && (d->sheet = css_new()) == NULL))
 		return;
 	for (k = id; k; k = d->nodes[k].parent)
-		if (d->nodes[k].flags & NF_SHADOW)
-			return;
+		if (shadow_node(d, k)) {
+			root = k;	/* (a shadow tree's: for it alone) */
+			break;
+		}
 	css_whole(d->sheet);
 	css_begin(d->sheet, doc_attr(d, id, ATTR_MEDIA), (nodeid)(DOC_MAX_NODES - 1));
+	css_scope(d->sheet, root);
 	for (k = d->nodes[id].first; k; k = d->nodes[k].next)
 		css_feed(d->sheet, doc_text(d, k), strlen(doc_text(d, k)));
 	css_end(d->sheet);
@@ -285,13 +310,51 @@ F(m_remove)
 	return JS_UNDEFINED;
 }
 
+/* shadow(host): a shadow root for it (doc.h), its number; 0 when it can't */
 F(m_shadow)
 {
-	nodeid i = arg_id(c, a[0]);
+	struct js_page *p = PAGE(c);
+	nodeid host = arg_id(c, a[0]), r;
 
-	if (i)
-		PAGE(c)->d->nodes[i].flags |= NF_SHADOW;
-	return JS_UNDEFINED;
+	if (host == 0 || p->d->nodes[host].type != NODE_ELEM || doc_shadow(p->d, host)
+		|| (r = doc_new(p->d, NODE_ELEM, TAG_SHADOW)) == 0)
+		return JS_NewInt32(c, 0);
+	p->d->nodes[r].flags |= NF_SHADOW;
+	p->d->nodes[host].flags |= NF_HOST;
+	touched(p, host, JS_TEXT | JS_NODES);
+	if (doc_insert(p->d, host, r, p->d->nodes[host].first) < 0)
+		return JS_NewInt32(c, 0);
+	if (doc_connected(p->d, host))
+		p->changed |= JS_TEXT | JS_NODES;
+	return JS_NewInt32(c, r);
+}
+
+/* shadowOf(host): its shadow root's number, 0 */
+F(m_shadow_of)
+{
+	return JS_NewInt32(c, doc_shadow(PAGE(c)->d, arg_id(c, a[0])));
+}
+
+/* slotOf(id): the <slot> a host's child is shown in, 0 */
+F(m_slot_of)
+{
+	return JS_NewInt32(c, doc_slot_of(PAGE(c)->d, arg_id(c, a[0])));
+}
+
+/* assigned(slot): the host's children shown in it, in order */
+F(m_assigned)
+{
+	struct doc *d = PAGE(c)->d;
+	nodeid sl = arg_id(c, a[0]), k;
+	JSValue r = JS_NewArray(c);
+	uint32_t m = 0;
+
+	if (sl && d->nodes[sl].type == NODE_ELEM && d->nodes[sl].tag == TAG_SLOT
+		&& doc_root_of(d, sl))
+		for (k = doc_flat_first(d, sl); k; k = doc_flat_next(d, k))
+			if (d->nodes[k].parent != sl)	/* (not what it holds itself) */
+				JS_SetPropertyUint32(c, r, m++, JS_NewInt32(c, k));
+	return r;
 }
 
 /* within(a, b): is b in a? */
@@ -458,7 +521,7 @@ F(m_find)
 	for (k = root ? d->nodes[root].first : 0; k && how; ) {
 		const struct node *nd = &d->nodes[k];
 
-		if (nd->type == NODE_ELEM) {
+		if (nd->type == NODE_ELEM && !shadow_node(d, k)) {	/* (a shadow root isn't an element) */
 			const char *v;
 
 			switch (*how) {
@@ -475,7 +538,7 @@ F(m_find)
 					break;
 			}
 		}
-		if (nd->first) {
+		if (nd->first && !shadow_node(d, k)) {
 			k = nd->first;
 			continue;
 		}
@@ -765,7 +828,8 @@ F(m_closest)
 	nodeid i = arg_id(c, a[1]), k;
 	int h = arg_int(c, a[0]);
 
-	for (k = i; k && PAGE(c)->d->nodes[k].type == NODE_ELEM; k = PAGE(c)->d->nodes[k].parent)
+	for (k = i; k && PAGE(c)->d->nodes[k].type == NODE_ELEM && !shadow_node(PAGE(c)->d, k);
+		k = PAGE(c)->d->nodes[k].parent)
 		if (sel_is(PAGE(c), h, k, i))
 			return JS_NewInt32(c, k);
 	return JS_NewInt32(c, 0);
@@ -784,12 +848,12 @@ F(m_query)
 	for (k = root ? p->d->nodes[root].first : 0; k; ) {
 		const struct doc *d = p->d;
 
-		if (d->nodes[k].type == NODE_ELEM && sel_is(p, h, k, root)) {
+		if (d->nodes[k].type == NODE_ELEM && !shadow_node(d, k) && sel_is(p, h, k, root)) {
 			JS_SetPropertyUint32(c, r, m++, JS_NewInt32(c, k));
 			if (one)
 				break;
 		}
-		if (d->nodes[k].first) {
+		if (d->nodes[k].first && !shadow_node(d, k)) {
 			k = d->nodes[k].first;
 			continue;
 		}
@@ -847,6 +911,8 @@ static void put_esc(struct out *o, const char *s, int attr)
 	}
 }
 
+static int g_dump;			/* write_html for js_page_html: shadow roots too */
+
 static void write_html(const struct doc *d, nodeid id, struct out *o, int inside)
 {
 	const struct node *nd = &d->nodes[id];
@@ -882,8 +948,21 @@ static void write_html(const struct doc *d, nodeid id, struct out *o, int inside
 		if (tag_flags(nd->tag) & TF_VOID)
 			return;
 	}
-	for (k = nd->first; k; k = d->nodes[k].next)
+	for (k = nd->first; k; k = d->nodes[k].next) {
+		if (shadow_node(d, k)) {
+			/* (not in its host's HTML; the page's dump has it as it
+			 * would be declared) */
+			static const char open[] = "<template shadowrootmode=\"open\">";
+
+			if (!g_dump)
+				continue;
+			put(o, open, sizeof open - 1);
+			write_html(d, k, o, 1);
+			put(o, "</template>", 11);
+			continue;
+		}
 		write_html(d, k, o, 0);
+	}
 	if (!inside && nd->type == NODE_ELEM) {
 		put(o, "</", 2);
 		put(o, name, strlen(name));
@@ -949,7 +1028,8 @@ static nodeid copy(struct doc *d, nodeid par, const struct doc *s, nodeid k, int
 	if (par)
 		doc_insert(d, par, id, 0);
 	for (j = deep ? s->nodes[k].first : 0; j; j = s->nodes[j].next)
-		copy(d, id, s, j, 1);
+		if (!shadow_node(s, j))		/* (a clone has none) */
+			copy(d, id, s, j, 1);
 	return id;
 }
 
@@ -2547,7 +2627,9 @@ int js_page_html(struct js_page *p, const char *path)
 
 	if (p == NULL || p->d == NULL)
 		return -1;
+	g_dump = 1;
 	write_html(p->d, 1, &o, 1);
+	g_dump = 0;
 	if (o.b == NULL || (f = fopen(path, "wb")) == NULL) {
 		xfree(o.b);
 		return -1;
@@ -2718,6 +2800,7 @@ struct js_page *js_page_open(struct doc *d, const char *url, const struct js_hos
 		{ "field", m_field, 2 }, { "window", m_window, 0 }, { "box", m_box, 1 },
 		{ "scroll", m_scroll, 1 }, { "focus", m_focus, 1 }, { "listen", m_listen, 2 },
 		{ "request", m_request, 5 }, { "shadow", m_shadow, 1 },
+		{ "shadowOf", m_shadow_of, 1 }, { "slotOf", m_slot_of, 1 }, { "assigned", m_assigned, 1 },
 		{ "used", m_used, 0 }, { "loose", m_loose, 0 }, { "top", m_top, 1 }, { "gc", m_gc, 0 },
 		{ "forget", m_forget, 1 },
 		{ "sel", m_sel, 1 }, { "is", m_is, 3 }, { "closest", m_closest, 2 }, { "query", m_query, 3 }, { "random", m_random, 0 },
@@ -2987,6 +3070,11 @@ void js_page_answer(struct js_page *p, int id, int status, const char *url,
 	v[4] = body ? JS_NewStringLen(p->c, body, len) : JS_NewString(p->c, "");
 	JS_FreeValue(p->c, call(p, "answer", 5, v));
 	end(p, was);
+}
+
+int js_page_dirty(const struct js_page *p)
+{
+	return p->changed != 0;
 }
 
 int js_page_changed(struct js_page *p)

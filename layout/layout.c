@@ -3001,7 +3001,7 @@ static int shows_more(const struct doc *d, nodeid n, nodeid not, int *left)
 {
 	nodeid k;
 
-	for (k = d->nodes[n].first; k; k = d->nodes[k].next) {
+	for (k = doc_flat_first(d, n); k; k = doc_flat_next(d, k)) {
 		const struct node *nd = &d->nodes[k];
 
 		if (k == not)
@@ -3021,7 +3021,7 @@ static int has_picture(const struct doc *d, nodeid n, int *left)
 {
 	nodeid k;
 
-	for (k = d->nodes[n].first; k; k = d->nodes[k].next)
+	for (k = doc_flat_first(d, n); k; k = doc_flat_next(d, k))
 		if (d->nodes[k].type == NODE_ELEM && --*left >= 0
 			&& (d->nodes[k].tag == TAG_IMG || d->nodes[k].tag == TAG_SVG
 				|| has_picture(d, k, left)))
@@ -3768,8 +3768,13 @@ static nodeid float_run(struct lay *L, nodeid id);
 static void walk(struct lay *L, nodeid root, int depth)
 {
 	const struct doc *d = L->d;
-	nodeid id = d->nodes[root].first, last;
+	nodeid id, last;
 
+	/* (the flat tree, doc.h: a shadow root's content is its host's) */
+	if (d->nodes[root].type == NODE_ELEM && d->nodes[root].tag == TAG_SHADOW
+		&& d->nodes[root].parent)
+		root = d->nodes[root].parent;
+	id = doc_flat_first(d, root);
 	/* (root a flex container or grid just entered: its items) */
 	if (L->fg_pending == root) {
 		L->fg_pending = 0;
@@ -3803,15 +3808,21 @@ static void walk(struct lay *L, nodeid root, int depth)
 				descend = 0;
 			}
 		}
-		if (descend && n->first) {
-			depth++;
-			id = n->first;
-			continue;
+		if (descend) {
+			/* (the flat tree: a shadow root's content for its host's,
+			 * a slot's for what is put in it, doc.h) */
+			nodeid k = doc_flat_first(d, id);
+
+			if (k) {
+				depth++;
+				id = k;
+				continue;
+			}
 		}
 		if (descend)
 			leave(L, id, depth);
-		while (id && !d->nodes[id].next) {
-			id = d->nodes[id].parent;
+		while (id && !doc_flat_next(d, id)) {
+			id = doc_flat_parent(d, id);
 			if (id == root || id <= 1) {
 				id = 0;
 				break;
@@ -3820,7 +3831,7 @@ static void walk(struct lay *L, nodeid root, int depth)
 			leave(L, id, depth);
 		}
 		if (id)
-			id = d->nodes[id].next;
+			id = doc_flat_next(d, id);
 	}
 }
 
@@ -3913,7 +3924,7 @@ static int el_hidden(struct lay *L, nodeid id)
 /* the text bytes in the subtree of id; *table: 1 if a table is in it */
 static long subtree_text(const struct doc *d, nodeid id, int *table)
 {
-	nodeid n = d->nodes[id].first;
+	nodeid n = doc_flat_first(d, id), k;
 	long total = 0;
 
 	while (n) {
@@ -3923,17 +3934,17 @@ static long subtree_text(const struct doc *d, nodeid id, int *table)
 			total += (long)strlen(doc_text(d, n));
 		else if (nd->type == NODE_ELEM && nd->tag == TAG_TABLE)
 			*table = 1;
-		if (nd->type == NODE_ELEM && nd->first) {
-			n = nd->first;
+		if (nd->type == NODE_ELEM && (k = doc_flat_first(d, n)) != 0) {
+			n = k;
 			continue;
 		}
-		while (n && !d->nodes[n].next) {
-			n = d->nodes[n].parent;
+		while (n && !doc_flat_next(d, n)) {
+			n = doc_flat_parent(d, n);
 			if (n == id)
 				return total;
 		}
 		if (n)
-			n = d->nodes[n].next;
+			n = doc_flat_next(d, n);
 	}
 	return total;
 }
@@ -3998,14 +4009,14 @@ static int decorated(const struct doc *d, nodeid id)
 			&& strstr(doc_attr(d, n, ATTR_STYLE), "background"))))
 			return 1;
 		/* on through the table, not into a table inside it */
-		if (nd->first && (n == id || nd->tag != TAG_TABLE))
-			n = nd->first;
+		if (doc_flat_first(d, n) && (n == id || nd->tag != TAG_TABLE))
+			n = doc_flat_first(d, n);
 		else {
-			while (n != id && !d->nodes[n].next)
-				n = d->nodes[n].parent;
+			while (n != id && !doc_flat_next(d, n))
+				n = doc_flat_parent(d, n);
 			if (n == id)
 				break;
-			n = d->nodes[n].next;
+			n = doc_flat_next(d, n);
 		}
 	}
 	return 0;
@@ -4021,7 +4032,7 @@ static int grid_build(struct lay *L, nodeid table, struct grid *g, int avail)
 
 	memset(g, 0, sizeof *g);
 	/* the rows: the table's own, and those of its sections */
-	for (n = d->nodes[table].first; n && nkids < 256; n = d->nodes[n].next) {
+	for (n = doc_flat_first(d, table); n && nkids < 256; n = doc_flat_next(d, n)) {
 		const struct node *nd = &d->nodes[n];
 
 		if (nd->type != NODE_ELEM)
@@ -4031,7 +4042,7 @@ static int grid_build(struct lay *L, nodeid table, struct grid *g, int avail)
 
 			if (el_hidden(L, n))
 				continue;
-			for (m = nd->first; m && nkids < 256; m = d->nodes[m].next)
+			for (m = doc_flat_first(d, n); m && nkids < 256; m = doc_flat_next(d, m))
 				if (d->nodes[m].type == NODE_ELEM && d->nodes[m].tag == TAG_TR)
 					kids[nkids++] = m;
 		} else if (nd->tag == TAG_TR)
@@ -4047,7 +4058,7 @@ static int grid_build(struct lay *L, nodeid table, struct grid *g, int avail)
 			continue;
 		if (grow_taken(&taken, &rows_cap, r + 1) < 0)
 			goto linear;
-		for (c = d->nodes[tr].first; c; c = d->nodes[c].next) {
+		for (c = doc_flat_first(d, tr); c; c = doc_flat_next(d, c)) {
 			const struct node *cd = &d->nodes[c];
 			struct gcell *gc;
 			int rs, cs, k, j, nested = 0, frame = 0;
@@ -5407,7 +5418,7 @@ static int grid_table(struct lay *L, nodeid id)
 	L->cell = 0;
 	L->cell_break = 0;
 	block_break(L, 1);
-	for (n = L->d->nodes[id].first; n; n = L->d->nodes[n].next)
+	for (n = doc_flat_first(L->d, id); n; n = doc_flat_next(L->d, n))
 		if (L->d->nodes[n].type == NODE_ELEM && L->d->nodes[n].tag == TAG_CAPTION
 			&& !el_hidden(L, n)) {
 			L->attr = attr | SA_BOLD;
@@ -5606,7 +5617,7 @@ static int only_floats(struct lay *L, nodeid id)
 				return 0;
 		}
 	}
-	for (k = d->nodes[id].first; k; k = d->nodes[k].next) {
+	for (k = doc_flat_first(d, id); k; k = doc_flat_next(d, k)) {
 		if (d->nodes[k].type == NODE_TEXT) {
 			if (!all_blank(doc_text(d, k)))
 				return 0;
@@ -5631,7 +5642,7 @@ static int float_gather(struct lay *L, nodeid id, nodeid *items, int max,
 	int n = 0;
 
 	*last = id;
-	for (k = id; k && n < max; k = d->nodes[k].next) {
+	for (k = id; k && n < max; k = doc_flat_next(d, k)) {
 		const struct node *nd = &d->nodes[k];
 
 		if (nd->type == NODE_TEXT) {
@@ -5643,7 +5654,7 @@ static int float_gather(struct lay *L, nodeid id, nodeid *items, int max,
 			else if (only_floats(L, k)) {
 				nodeid c;
 
-				for (c = nd->first; c && n < max; c = d->nodes[c].next)
+				for (c = doc_flat_first(d, k); c && n < max; c = doc_flat_next(d, c))
 					if (d->nodes[c].type == NODE_ELEM && float_of(L, c, &b))
 						items[n++] = c;
 			} else if (!el_hidden(L, k))
@@ -6214,7 +6225,7 @@ static int css_table(struct lay *L, nodeid id, int depth, const struct css_box *
 
 	if (L->pre || L->cell || L->gdepth >= FLOAT_DEPTH || depth >= MAX_DEPTH - 1)
 		return 0;
-	for (k = d->nodes[id].first; k; k = d->nodes[k].next) {
+	for (k = doc_flat_first(d, id); k; k = doc_flat_next(d, k)) {
 		struct css_box cb;
 		struct eattr ea;
 
@@ -6544,7 +6555,7 @@ static int fg_gather(struct lay *L, nodeid id, nodeid *items, int *n, nodeid *la
 	const struct doc *d = L->d;
 	nodeid k;
 
-	for (k = d->nodes[id].first; k; k = d->nodes[k].next) {
+	for (k = doc_flat_first(d, id); k; k = doc_flat_next(d, k)) {
 		const struct node *nd = &d->nodes[k];
 
 		if (nd->type == NODE_TEXT) {

@@ -1700,6 +1700,36 @@ int main(void)
 	}
 	check_positioned();
 	check_flexgrid();
+
+	/* shadow trees (doc.h): what a declared shadow root holds is shown in
+	 * the host's place, the host's children in its slots; a style in it is
+	 * for it alone, the page's for the page alone */
+	check("shadow: slots", "<div><template shadowrootmode=open>[<slot name=t></slot>|<slot>none</slot>]"
+		"</template>light<span slot=t>T</span></div>", 40, TCS_ASCII, "[T|light]\n");
+	check("shadow: fallback", "<div><template shadowrootmode=open>[<slot>none</slot>]</template></div>",
+		40, TCS_ASCII, "[none]\n");
+	check("shadow: scoped styles", "<style>b{display:none}</style><div class=h>"
+		"<template shadowrootmode=open><style>i{display:none} ::slotted(u){display:none}"
+		" :host(.h) s{display:none} :host(.z) em{display:none}</style>"
+		"<b>B</b><i>I</i><s>S</s><em>E</em><slot></slot></template>"
+		"<i>i</i><u>u</u><b>b</b></div>", 40, TCS_ASCII, "BEi\n");
+	/* a host that is a flex container or a grid: its items are its shadow
+	 * tree's, a slot's what is put in it (Reddit's header crashed here) */
+	check("shadow: flex host", "<div style='display:flex'><template shadowrootmode=open>"
+		"<div>a</div><slot></slot><div>c</div></template><div>b</div></div>",
+		40, TCS_ASCII, "a\nb\nc\n");	/* (items on lines of their own in a terminal) */
+	check("shadow: grid host", "<div style='display:grid'><template shadowrootmode=open>"
+		"<slot name=x></slot><div>y</div></template><div slot=x>x</div><div>no</div></div>",
+		40, TCS_ASCII, "x\ny\n");
+	check("shadow: flex in a slot", "<div><template shadowrootmode=open><div style='display:flex'>"
+		"<slot></slot></div></template><div>p</div><div>q</div></div>", 40, TCS_ASCII, "p\nq\n");
+	/* the logical sizes */
+	check_box("inline-size, block-size", "<div style='inline-size:100px;block-size:10px;background:#f00'></div>",
+		0xff0000UL, 0, 100, 10, 0);
+	check_box("max-inline-size", "<div style='width:500px;max-inline-size:120px;block-size:10px;background:#f00'></div>",
+		0xff0000UL, 0, 120, 10, 0);
+	check_box("block-size from a sheet", "<style>.s{block-size:10px;inline-size:100px;background:#f00}</style><div class=s></div>",
+		0xff0000UL, 0, 100, 10, 0);
 	printf("layout: %d/%d passed\n", runs - fails, runs);
 	return fails != 0;
 }

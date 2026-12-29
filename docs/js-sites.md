@@ -13,18 +13,18 @@ can do there.
 | --- | --- | --- | --- | --- |
 | Hacker News, the front page | yes | as in a modern browser | reading, every link, the vote links as links | nothing seen; voting and commenting need an account and weren't tried |
 | old Reddit | Reddit sends a logged-out Manx, and a logged-out Firefox alike, to its login page (`/login?reason=lor2`) | the login page's header; its form is behind a reCAPTCHA frame | nothing without an account | Reddit's own redirect; a `blob:` worker script fails (§2.6) |
-| new Reddit | yes | the header, with its menus drawn open down the page | the header's links | the feed is in Lit components with shadow roots (§2.3); "Error loading async bundle" |
+| new Reddit | yes | the header with its menus, the sort options and the country list, drawn open down the page | the header's links | the feed's modules come by `concat?chunks=…` URLs longer than the 2 KB a URL may be (net/url.h): "Error loading async bundle" |
 | Stack Overflow, `/questions` | a Cloudflare challenge page, HTTP 403 | the challenge page | nothing | the challenge's script wants a browser fingerprint manx hasn't; a named gap, not an engine one |
 | Wikipedia, an article | yes | as in a modern browser | reading, the links, the search box | the menus' hidden checkboxes show as boxes: `opacity: 0` keeps text readable by design (style/css.c) |
 | GitHub, a repository | yes | as in a modern browser | the file list, commit links, tabs | nothing seen |
-| MDN, a reference page | yes | as in a modern browser | reading, the sidebar, the links | the Plus banner's icon draws unsized; `_slotElements` in a menu component wants slots (§2.3) |
+| MDN, a reference page | yes | as in a modern browser, its menus too | reading, the sidebar, the links | Lit's hydration looks for comment markers, which the parser doesn't keep: it logs an error and renders afresh |
 | DuckDuckGo, a search | yes | as in a modern browser | the results, the related searches, the box | nothing seen |
 | Mastodon, mastodon.social `/explore` | yes | the Explore timeline, twenty posts with pictures, the sidebar | reading, every link, the search box | the emoji picker's cache wants IndexedDB (logged, no visible harm) |
 | Bluesky, bsky.app | yes, slowly | the landing page, then the Discover feed's loading placeholders | the landing page's links | its 10 MB bundle: a run of it takes the whole budget; with the default 15 s the page gets to the feed's placeholders in a minute and no further, with 120 s it is still in its first run after two and a half minutes |
 | Discourse, meta.discourse.org | a Cloudflare challenge page, HTTP 403 | the challenge page | nothing | as Stack Overflow |
-| YouTube | yes | one giant menu icon | nothing | Polymer's shadow DOM (§2.3): the elements are made but their styles live in shadow roots, so the first SVG fills the page; a worker script |
+| YouTube | yes | one giant menu icon | nothing | Polymer's element definitions never run, with a 90 s budget as with 15 s, so no element gets its shadow root and the first icon fills the page; a worker script |
 | Tailwind CSS, the home page | yes | the page, mostly | reading, the navigation | some decorative text the site hides shows; a few boxes misplaced (CSS) |
-| Shoelace, shoelace.style | yes | the crown icon fills the page, the text below it | the links | the components' styles live in shadow roots (§2.3) |
+| Shoelace, shoelace.style | yes | the sidebar and its components with their shadow styles; the Web Awesome dialog, a modal, laid out as a panel at the top | the links | the dialog's crown keeps the size it had before the sheet's `block-size` rule for it came (open: a slotted picture's late size) |
 
 ## What the cycle fixed
 
@@ -57,11 +57,43 @@ the harness can reach it (tests/dom):
   environment writes the document as the scripts left it, for looking at
   what a site made.
 
+The second pass, the same day, after the shadow DOM (§2.3):
+
+- a shadow root is a tree of its own under its host (`attachShadow`, and
+  `<template shadowrootmode>` in the HTML), shown in place of the host's
+  children, which its `<slot>`s show by name; a sheet in it holds in it
+  alone, with `:host`, `:host()` and `::slotted()`, and the page's sheets
+  don't reach in; events cross out of it only when composed, and the
+  target seen outside is the host; `slotchange`, `assignedNodes`,
+  `assignedSlot`, `getRootNode({composed})`, `composedPath`;
+- a shadow root is never among the host's children to a script, nor in
+  `querySelectorAll`'s answer (Shoelace's autoloader mapped `tagName`
+  over one and stopped);
+- a flex container or grid whose children are in a shadow tree takes its
+  items from there (Reddit's header crashed the layout);
+- the logical sizes: `inline-size`, `block-size` and their `min-` and
+  `max-` forms;
+- `HTMLDataElement`, `HTMLTimeElement`, `HTMLOutputElement`,
+  `HTMLProgressElement`, `HTMLMeterElement`;
+- a timer already due when the page's timers are first planned after a
+  run, or after the load, ran then but what it changed was never shown
+  until something else moved the page: a class a script set 1.5 s after
+  the load, say, and all that followed from it (Shoelace's crown kept the
+  size it had before the sheet's rule for it arrived).
+
 ## Named gaps
 
-- **Shadow DOM** (§2.3): YouTube, new Reddit, Shoelace, MDN's menus. The
-  elements are made and their scripts run, but a shadow root's styles and
-  slots aren't, so what shows is the unstyled light tree.
+- **Comment nodes** aren't kept by the parser. Lit's server-side
+  hydration (MDN) looks for its `<!--lit-part-->` markers, logs an error
+  for each component and renders it afresh; the page is right in the end.
+- **Long URLs**: a URL is 2 KB at most (net/url.h). Reddit's module
+  bundles are named by a `chunks=` list that runs past it, so its feed
+  never arrives. Raising it is a question of buffers on the small
+  machines.
+- **`::part()` and `:host-context()`** are dropped: a page's rule into a
+  component's parts has no effect.
+- **YouTube** gets no further with shadow roots: its element definitions
+  never run. Why is a question for a later cycle.
 - **Workers** (§2.6): old Reddit and YouTube start one from a `blob:` URL.
 - **Cloudflare's challenge** (Stack Overflow, Discourse, and any site behind
   it in that mode). Not an engine gap: the challenge checks a browser's

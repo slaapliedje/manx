@@ -104,6 +104,8 @@ static const struct rule rules[] = {
 	{ TAG_VAR,	D_INLINE, 0, 0, SA_UNDER, 0 },
 	{ TAG_VIDEO,	D_INLINE, 0, 0, 0, 0 },	/* (its sources as links) */
 	{ TAG_XMP,	D_BLOCK, 1, 0, 0, 1 },
+	{ TAG_SLOT,	D_INLINE, 0, 0, 0, 0 },	/* (what is put in it, doc.h) */
+	{ TAG_SHADOW,	D_INLINE, 0, 0, 0, 0 },
 };
 
 static struct style table[TAG_COUNT];

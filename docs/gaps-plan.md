@@ -91,7 +91,12 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   YouTube (Polymer, shadow DOM), a Tailwind v4 site, a Lit or Shoelace
   demo. Each failure becomes a fix or a named gap. Ongoing; M per
   cycle.
-- [ ] **2.3 A real shadow DOM.** Separate subtrees per shadow root,
+- [x] **2.3 A real shadow DOM.** (2026-12-28: a shadow root is a
+  `TAG_SHADOW` child of its host, doc.h's flat tree gives the layout
+  what shows; a sheet in one is scoped to it, with `:host` and
+  `::slotted()`; dom.js's `ShadowRoot`, `<slot>`, retargeted events,
+  `slotchange`; declared `<template shadowrootmode>` too.
+  docs/js-sites.md's second pass.) Separate subtrees per shadow root,
   slots, scoped styles, composed events. L. After 2.2 shows which sites
   need it (YouTube will).
 - [ ] **2.4 Frames as documents.** An `<iframe>` loads as a nested
