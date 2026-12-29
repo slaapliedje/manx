@@ -28,6 +28,7 @@
 #include "cookie.h"
 
 int fetch_early_requests = 1;
+int fetch_strip_tracking = 1;
 int fetch_keep_alive = 1;
 
 static void status(const struct fetch_cb *cb, const char *fmt, const char *arg)
@@ -383,14 +384,20 @@ static int http_once(const struct url *u, const char *method,
 	int is_tls = strcmp(u->scheme, "https") == 0, n, rc, got_any = 0;
 	size_t used;
 	unsigned port = url_port(u);
+	const char *px;
 
 	*retry = 0;
-	status(cb, "Connecting to %s...", u->host);
+	if ((px = conn_proxy_for(u->host)) != NULL) {
+		snprintf(err, sizeof err, "Connecting to %.100s through %.60s...",
+			u->host, px);
+		status(cb, "%s", err);
+	} else
+		status(cb, "Connecting to %s...", u->host);
 	/* a request with nothing private (no cookies, no form data) may go
 	 * before the certificate check finishes (conn.h); others wait */
 	private = extra_headers(u, opts, extra, sizeof extra);
-	c = conn_open(u->host, port, is_tls, fetch_early_requests && !private,
-		err, sizeof err);
+	c = conn_open_ex(u->host, port, is_tls, fetch_early_requests && !private,
+		CONN_FORWARD, err, sizeof err);
 	if (c == NULL)
 		return fail(res, err);
 	res->reused = c->reused;
@@ -401,7 +408,8 @@ static int http_once(const struct url *u, const char *method,
 		res->t_connect = c->t_connect;
 	}
 
-	n = http_request(req, sizeof req, method, u, extra, agent_for(u->host));
+	n = http_request_ex(req, sizeof req, method, u, extra, agent_for(u->host),
+		c->forward);
 	if (n < 0) {
 		conn_release(c, 0);
 		return fail(res, "URL too long for a request");
@@ -621,6 +629,9 @@ static int http_fetch(struct url *u, const char *method,
 		/* follow the redirect */
 		if (url_resolve(u, r.location, &next) != URL_OK)
 			return fail(res, "bad redirect location");
+		if (fetch_strip_tracking && next.has_query
+			&& url_strip_query(next.query) && next.query[0] == '\0')
+			next.has_query = 0;
 		if (blocked(&next, res))
 			return -1;
 		if (strcmp(next.scheme, "http") && strcmp(next.scheme, "https"))

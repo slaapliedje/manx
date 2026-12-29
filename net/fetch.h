@@ -52,6 +52,10 @@ struct fetch_result {
  */
 extern int fetch_early_requests;
 
+/* Tracking parameters (url.h) taken out of the URLs redirects lead to
+ * (the browser takes them out of the ones it follows and copies). */
+extern int fetch_strip_tracking;
+
 /* Keep connections for reuse (default 1). */
 extern int fetch_keep_alive;
 

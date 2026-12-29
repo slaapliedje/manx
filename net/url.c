@@ -370,3 +370,89 @@ int url_same_site(const char *a, const char *b)
 		nb--;
 	return na == nb && strncmp(sa, sb, na) == 0;
 }
+
+/* --- tracking parameters ------------------------------------------------ */
+
+static const char *const tracking[] = {
+	"fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid",
+	"mc_cid", "mc_eid", "igshid", "igsh", "mibextid", "yclid", "twclid",
+	"ttclid", "_hsenc", "_hsmi", "mkt_tok", "_openstat", "oly_anon_id",
+	"oly_enc_id", "vero_id", "vero_conv", "wickedid", "srsltid", "_ga",
+	"_gl", "rb_clickid", "s_cid"
+};
+
+static int name_eqi(const char *s, size_t n, const char *name)
+{
+	size_t i;
+
+	if (strlen(name) != n)
+		return 0;
+	for (i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+
+		if (c >= 'A' && c <= 'Z')
+			c += 'a' - 'A';
+		if (c != (unsigned char)name[i])
+			return 0;
+	}
+	return 1;
+}
+
+static int tracking_name(const char *s, size_t n)
+{
+	size_t i;
+
+	if (n > 4 && name_eqi(s, 4, "utm_"))
+		return 1;
+	for (i = 0; i < sizeof tracking / sizeof tracking[0]; i++)
+		if (name_eqi(s, n, tracking[i]))
+			return 1;
+	return 0;
+}
+
+int url_strip_query(char *query)
+{
+	char *in = query, *out = query;
+	int changed = 0, first = 1;
+
+	for (;;) {
+		size_t n = strcspn(in, "&"), nn = strcspn(in, "=&");
+
+		if (tracking_name(in, nn))
+			changed = 1;
+		else {
+			if (!first)
+				*out++ = '&';
+			memmove(out, in, n);
+			out += n;
+			first = 0;
+		}
+		if (in[n] == '\0')
+			break;
+		in += n + 1;
+	}
+	*out = '\0';
+	return changed;
+}
+
+int url_strip_tracking(char *url)
+{
+	char *frag = strchr(url, '#'), *q, *e;
+	int changed;
+
+	q = memchr(url, '?', frag ? (size_t)(frag - url) : strlen(url));
+	if (q == NULL)
+		return 0;
+	if (frag)
+		*frag = '\0';
+	changed = url_strip_query(q + 1);
+	e = q + 1 + strlen(q + 1);
+	if (changed && e == q + 1)
+		e = q;			/* the whole query went: its ? too */
+	if (frag) {
+		*frag = '#';
+		memmove(e, frag, strlen(frag) + 1);
+	} else
+		*e = '\0';
+	return changed;
+}

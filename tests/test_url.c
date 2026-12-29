@@ -1,4 +1,6 @@
-/* test_url - URL parsing and RFC 3986 section 5.4 resolution examples. */
+/* test_url - URL parsing and RFC 3986 section 5.4 resolution examples; the
+ * tracking parameters taken out of URLs (url_strip_query, url_strip_tracking):
+ * which names go, what stays, the ? and # around. */
 #include <stdio.h>
 #include <string.h>
 #include "url.h"
@@ -34,6 +36,34 @@ static void parse(const char *s, const char *host, unsigned port,
 		printf("FAIL parse(%s): host %s port %u target %s\n", s, u.host,
 			url_port(&u), t);
 		fails++;
+	}
+}
+
+static void strip_is(const char *in, const char *want, int changed)
+{
+	char buf[URL_MAX];
+	int c;
+
+	snprintf(buf, sizeof buf, "%s", in);
+	c = url_strip_tracking(buf);
+	if (strcmp(buf, want) != 0 || c != changed) {
+		fails++;
+		printf("FAIL strip %s: want %s (%d), got %s (%d)\n", in, want,
+			changed, buf, c);
+	}
+}
+
+static void query_is(const char *in, const char *want, int changed)
+{
+	char buf[URL_MAX];
+	int c;
+
+	snprintf(buf, sizeof buf, "%s", in);
+	c = url_strip_query(buf);
+	if (strcmp(buf, want) != 0 || c != changed) {
+		fails++;
+		printf("FAIL query %s: want %s (%d), got %s (%d)\n", in, want,
+			changed, buf, c);
 	}
 }
 
@@ -84,6 +114,31 @@ int main(void)
 			fails++;
 		}
 	}
+	strip_is("http://a.test/p?utm_source=x&utm_medium=y", "http://a.test/p", 1);
+	strip_is("http://a.test/p?id=3&utm_source=x", "http://a.test/p?id=3", 1);
+	strip_is("http://a.test/p?utm_source=x&id=3", "http://a.test/p?id=3", 1);
+	strip_is("http://a.test/p?a=1&fbclid=abc&b=2", "http://a.test/p?a=1&b=2", 1);
+	strip_is("http://a.test/p?gclid=1#top", "http://a.test/p#top", 1);
+	strip_is("http://a.test/p?a=1&gclid=1#top", "http://a.test/p?a=1#top", 1);
+	strip_is("http://a.test/p?a=1&b=2", "http://a.test/p?a=1&b=2", 0);
+	strip_is("http://a.test/p", "http://a.test/p", 0);
+	strip_is("http://a.test/p?", "http://a.test/p?", 0);
+	strip_is("http://a.test/p?utm=1", "http://a.test/p?utm=1", 0);
+	strip_is("http://a.test/p?utm_=1", "http://a.test/p?utm_=1", 0);
+	strip_is("http://a.test/p?UTM_Campaign=x&q=w", "http://a.test/p?q=w", 1);
+	strip_is("http://a.test/p?fbclid", "http://a.test/p", 1);
+	strip_is("http://a.test/p?mc_cid=1&mc_eid=2&msclkid=3&igshid=4&_hsenc=5&srsltid=6",
+		"http://a.test/p", 1);
+	strip_is("http://a.test/p?xfbclid=1&fbclidx=2", "http://a.test/p?xfbclid=1&fbclidx=2", 0);
+	strip_is("http://a.test/p?a=utm_source%3Dx", "http://a.test/p?a=utm_source%3Dx", 0);
+	strip_is("http://a.test/#?utm_source=x", "http://a.test/#?utm_source=x", 0);
+	strip_is("http://a.test/p?utm_source=x#?gclid=1", "http://a.test/p#?gclid=1", 1);
+	strip_is("http://a.test/p?a=1&", "http://a.test/p?a=1&", 0);
+	strip_is("http://a.test/p?utm_x=1&", "http://a.test/p", 1);
+	query_is("utm_source=a&utm_medium=b", "", 1);
+	query_is("a=1&&b=2", "a=1&&b=2", 0);
+	query_is("a=1&utm_x=2&b=3", "a=1&b=3", 1);
+	query_is("", "", 0);
 	printf("url: %s\n", fails ? "FAILED" : "ok");
 	return fails != 0;
 }

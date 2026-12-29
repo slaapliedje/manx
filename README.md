@@ -316,6 +316,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `block` | `off`: ask the known advertising and tracking hosts too (see below) |
 | `agent` | the User-Agent sent (`Manx/VERSION (PLATFORM)`); the sites file's per-site one comes first |
 | `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
+| `strip` | `off`: keep `utm_*`, `fbclid`, `gclid` and the other tracking parameters in the URLs followed, copied and redirected to |
 | `hide` | `off`: show the cookie-consent bars and advertising boxes the hide list takes out (see below) |
 | `webfonts` | `off`: don't fetch the fonts pages bring (`@font-face`); Windows and TOS/x86 draw them |
 | `frames` | `off`: don't fetch what an `<iframe>` shows; its source as a link instead |
@@ -328,6 +329,8 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `downloads` | where `d`, `s` and followed files go (`~/Downloads` where there is one, else `~/.manx/downloads`; `%USERPROFILE%\Downloads` on Windows) |
 | `cafile` | a PEM bundle to build the roots from |
 | `early_requests` | `off`: send nothing before the certificate is checked |
+| `proxy` | an HTTP proxy, `host:port`, for every request (`CONNECT` tunnels for https, WebSockets and gopher); unset, `http_proxy` in the environment counts, and `off` ignores that |
+| `no_proxy` | names and addresses reached directly, comma-separated (`localhost,127.0.0.1`; a name covers the hosts under it) |
 | `transputer` | `off`: certificate checks on the 68030 alone, not shared with the ATW800/2's T425 (whose program runs in the T425's own memory, above the card's that a 32-bit desktop shows) |
 
 `?` in the browser lists the keys.

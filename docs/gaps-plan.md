@@ -172,11 +172,24 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
 
 ## Round 4: the chrome and the network
 
-- [ ] **4.1 The proxy setting** (§10 (4)). `proxy = host:port`: an HTTP
+- [x] **4.1 The proxy setting** (§10 (4)). `proxy = host:port`: an HTTP
   proxy, CONNECT for https, at net/fetch.c's seam; the Pi gateway in
-  front of the TT and the IRIX box. S/M.
-- [ ] **4.2 Tracking parameters stripped** (§10 (3)): `utm_*`, `fbclid`,
-  `gclid`, `mc_cid`, `mc_eid`, `igshid` on navigation and copy. S.
+  front of the TT and the IRIX box. S/M. Done: `proxy = host:port` (or
+  `http_proxy` in the environment; `off` ignores it) and `no_proxy`, in
+  net/conn.c: plain http goes through it as a forward proxy (the request
+  names the whole URL), https, WebSockets and gopher as CONNECT tunnels,
+  the TLS handshake and validation the browser's own inside the tunnel;
+  the proxy resolves the names, so the machine needs no DNS. ufetch -x.
+  tests/test_proxy.c (the setting) and tests/test_proxy.py (a proxy of
+  its own: forward, tunnel to s_server, a tunnel refused, no proxy
+  there).
+- [x] **4.2 Tracking parameters stripped** (§10 (3)): `utm_*`, `fbclid`,
+  `gclid`, `mc_cid`, `mc_eid`, `igshid` on navigation and copy. S. Done:
+  those and gclsrc, dclid, gbraid, wbraid, msclkid, igsh, mibextid,
+  yclid, twclid, ttclid, _hsenc, _hsmi, mkt_tok, _openstat, oly_*,
+  vero_*, wickedid, srsltid, _ga, _gl, rb_clickid, s_cid (net/url.c)
+  taken out of every URL visited (the command line's too), redirected
+  to and copied; `strip = off`. tests/test_url.c.
 - [ ] **4.3 Tabs, or windows.** The page state in src/manx.c is global;
   more than one page means the browser as a library with a session
   object, which is Step 1 of docs/frontends-plan.md §3. Do Step 1 here:

@@ -73,6 +73,11 @@ extern int http_gpc;
 int http_request(char *buf, size_t n, const char *method,
 	const struct url *u, const char *extra, const char *agent);
 
+/* As http_request, with absolute: the request names the whole URL (what
+ * a forward proxy wants). */
+int http_request_ex(char *buf, size_t n, const char *method,
+	const struct url *u, const char *extra, const char *agent, int absolute);
+
 /* A Refresh header's or <meta http-equiv=refresh>'s content ("5;
  * url=/next"): the seconds to wait into *secs, the URL as written into
  * url (empty: the page itself). 0, or -1 if it isn't one or the URL

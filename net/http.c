@@ -333,10 +333,17 @@ int http_resp_eof(struct http_resp *r)
 int http_request(char *buf, size_t n, const char *method,
 	const struct url *u, const char *extra, const char *agent)
 {
+	return http_request_ex(buf, n, method, u, extra, agent, 0);
+}
+
+int http_request_ex(char *buf, size_t n, const char *method,
+	const struct url *u, const char *extra, const char *agent, int absolute)
+{
 	char target[URL_MAX], host[URL_HOST_MAX + 12];
 	int len;
 
-	if (url_target(u, target, sizeof target) != URL_OK)
+	if ((absolute ? url_format(u, target, sizeof target, 0)
+		: url_target(u, target, sizeof target)) != URL_OK)
 		return -1;
 	/* the port goes in Host only when it isn't the scheme's default */
 	if (u->port >= 0 && !((u->port == 80 && strcmp(u->scheme, "http") == 0)

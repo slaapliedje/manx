@@ -1574,6 +1574,10 @@ static const char help_html[] =
 	"                       (~/.manx/block lists more, a host a line)\n"
 	"agent = STRING         the User-Agent sent (Manx/VERSION (PLATFORM))\n"
 	"gpc = off              don't send Sec-GPC: 1, the do-not-sell signal\n"
+	"strip = off            keep utm_*, fbclid, gclid and the like in URLs\n"
+	"proxy = HOST:PORT      an HTTP proxy for every page (http_proxy in the\n"
+	"                       environment counts; off ignores it); no_proxy =\n"
+	"                       NAMES are reached directly (localhost)\n"
 	"default_charset = X    a page that says nothing and isn't UTF-8 is read as X\n"
 	"                       (windows-1252; koi8-r, windows-1251, iso-8859-7, ...)\n"
 	"hide = off             show the cookie bars and ad boxes the hide list\n"
@@ -2288,6 +2292,14 @@ static void hist_push(const char *url)
 /* go to a new URL */
 static void visit(const char *url)
 {
+	/* (the tracking parameters go before the URL is fetched or kept) */
+	if (fetch_strip_tracking) {
+		static char clean[URL_MAX];
+
+		snprintf(clean, sizeof clean, "%s", url);
+		if (url_strip_tracking(clean))
+			url = clean;
+	}
 	hist_save_pos();
 	if (load(url, NULL, L_NORMAL, NULL) == 1)
 		return;			/* (a file, saved: the page stays) */
@@ -4092,6 +4104,8 @@ static void copy_key(void)
 		return;
 	}
 	if (k >= 0 && (unsigned long)k < g_page.nlinks && link_url(k, buf, sizeof buf) >= 0) {
+		if (fetch_strip_tracking)
+			url_strip_tracking(buf);
 		scr_copy(buf, strlen(buf), 0);
 		message("Copied the link's URL.", NULL);
 		return;
@@ -4605,6 +4619,8 @@ static void context_menu(void)
 		break;
 	case M_COPYURL:
 		if (link_url(k, buf, sizeof buf) >= 0) {
+			if (fetch_strip_tracking)
+				url_strip_tracking(buf);
 			scr_copy(buf, strlen(buf), 0);
 			message("Copied the link's URL.", NULL);
 		}
@@ -5237,6 +5253,21 @@ int main(int argc, char **argv)
 				scr_link_color = i;
 	}
 	fetch_early_requests = config_bool("early_requests", 1);
+	fetch_strip_tracking = config_bool("strip", 1);
+	{
+		const char *px = config_str("proxy", NULL);
+		const char *np = config_str("no_proxy", NULL);
+
+		if (px == NULL)
+			px = getenv("https_proxy");
+		if (px == NULL)
+			px = getenv("http_proxy");
+		if (np == NULL)
+			np = getenv("no_proxy");
+		if (px != NULL && strcmp(px, "off") != 0 && strcmp(px, "none") != 0
+			&& conn_set_proxy(px, np ? np : "localhost,127.0.0.1") < 0)
+			fprintf(stderr, "manx: proxy %s: not HOST:PORT (none used)\n", px);
+	}
 	/* cookies: on (the page's own site's), all (other sites' pictures
 	 * and sheets get and set them too), off */
 	cookie_third_party = strcmp(config_str("cookies", "on"), "all") == 0;

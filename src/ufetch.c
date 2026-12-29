@@ -71,7 +71,7 @@ static void note(const char *msg)
 static void usage(void)
 {
 	fprintf(stderr, "usage: ufetch [-v] [-I] [-o file] [-k ca.pem] "
-		"[-m cap_kb] [-E] [-n] URL...\n");
+		"[-m cap_kb] [-E] [-n] [-x proxy:port] URL...\n");
 	exit(2);
 }
 
@@ -104,7 +104,12 @@ int main(int argc, char **argv)
 			pem = argv[++a];
 		else if (strcmp(argv[a], "-m") == 0 && a + 1 < argc)
 			mem_set_cap((size_t)atol(argv[++a]) * 1024);
-		else
+		else if (strcmp(argv[a], "-x") == 0 && a + 1 < argc) {
+			if (conn_set_proxy(argv[++a], "") < 0) {
+				fprintf(stderr, "ufetch: -x: not host:port\n");
+				return 2;
+			}
+		} else
 			usage();
 	}
 	if (a >= argc)

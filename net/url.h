@@ -49,4 +49,14 @@ int url_target(const struct url *u, char *buf, size_t n);
  * Addresses and single labels must be equal. */
 int url_same_site(const char *a, const char *b);
 
+/*
+ * Tracking parameters - utm_* and the click identifiers advertising
+ * networks append (fbclid, gclid, msclkid, mc_cid, igshid, ...) - taken
+ * out of a query string (url_strip_query: "a=1&utm_source=x" -> "a=1")
+ * or of a whole URL, in place (url_strip_tracking; a query emptied goes
+ * with its '?'). Both return 1 when something was removed.
+ */
+int url_strip_query(char *query);
+int url_strip_tracking(char *url);
+
 #endif /* MANX_URL_H */

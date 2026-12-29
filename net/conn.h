@@ -24,6 +24,9 @@ struct conn {
 	size_t pend_len;
 	/* timings (ms) of the setup, for status lines */
 	unsigned long t_dns, t_connect;
+	int via_proxy;			/* through the HTTP proxy (conn_set_proxy) */
+	int forward;			/* ... as a forward proxy: the caller's
+					 * requests name the whole URL */
 };
 
 /*
@@ -38,6 +41,28 @@ struct conn {
  */
 struct conn *conn_open(const char *host, unsigned port, int is_tls,
 	int early, char *err, size_t errlen);
+
+/*
+ * An HTTP proxy for the connections from now on: "host:port" (or
+ * "http://host:port/"); NULL or "" for none. Hosts in no_proxy - names
+ * and addresses separated by commas or spaces; a name covers the hosts
+ * under it too; "*" every host - are connected to directly. -1 when spec
+ * isn't host:port (the proxy is then off).
+ */
+int conn_set_proxy(const char *spec, const char *no_proxy);
+
+/* The proxy ("host:port") a connection to host goes through, or NULL. */
+const char *conn_proxy_for(const char *host);
+
+/*
+ * conn_open with flags. CONN_FORWARD: the caller speaks HTTP, so a plain
+ * connection may go through the proxy as a forward proxy (c->forward is
+ * then set, and the caller sends absolute-form requests). Without it,
+ * and for TLS, the proxy is asked for a tunnel to host:port (CONNECT).
+ */
+#define CONN_FORWARD	1
+struct conn *conn_open_ex(const char *host, unsigned port, int is_tls,
+	int early, int flags, char *err, size_t errlen);
 
 /* Why the connection failed validation (early connections), or NULL. */
 const char *conn_error(struct conn *c);

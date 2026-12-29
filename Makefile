@@ -420,7 +420,8 @@ test: $(TESTS) build/test/test_snprintf $(B)/tlsbench $(B)/mailcli $(B)/ufetch $
 	build/test/test_dom tests/dom/*.html
 	$(B)/tlsbench 50 kat
 	@if openssl version > /dev/null 2>&1; then sh tests/test_pss.sh build/test/test_pss \
-		&& python3 tests/test_tls13.py $(B)/ufetch; else echo 'no openssl: TLS 1.3 not tested'; fi
+		&& python3 tests/test_tls13.py $(B)/ufetch && python3 tests/test_proxy.py $(B)/ufetch; \
+		else echo 'no openssl: TLS 1.3 and the proxy not tested'; fi
 	python3 tests/test_maillib.py $(B)/mailcli
 	python3 tests/test_mailsetup.py $(B)/manxmail
 
