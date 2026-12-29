@@ -85,6 +85,19 @@ The second pass, the same day, after the shadow DOM (§2.3):
   the flex code alone and the picture inside was laid out at the item's
   width (a column centring a logo of 4rem drew it at full width).
 
+After §2.4 (frames as documents), MDN's `<iframe>` page once more: its
+five `<iframe>`s have no `src` or `srcdoc` in the HTML; the interactive
+examples' documents are built by scripts and posted into the frames
+(`postMessage`), which a frame without a realm of its own can't take.
+The page is as it was. Nothing else measured has an `<iframe>` with a
+source: the frames that do are embeds (players, maps, comment systems)
+and advertising, and those are blocked or not worth the fetch on a slow
+link. The frame code is checked on the local rig instead: a same-site
+frame with its own sheets, links, picture and form, a nested one three
+deep, an inline one (`srcdoc`), a hidden one (not fetched), another
+site's (no cookies), plain text, a picture, and one on a blocked host
+(its link stays).
+
 ## Named gaps
 
 - **Comment nodes** aren't kept by the parser. Lit's server-side

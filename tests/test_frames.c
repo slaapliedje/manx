@@ -1,148 +1,230 @@
 /*
- * test_frames - a page of frames made one page (html/frames.c): frames'
- * documents from a table here, links made absolute and aimed at their
- * frame, style sheets gathered, nested framesets, a chosen document.
+ * test_frames.c - an <iframe>'s document in the page (html/frame.h): its
+ * tree under the <iframe>, laid out there; its sheets for it alone and
+ * the page's not in it; its links and pictures made absolute; its title
+ * not the page's; frames in frames counted.
  */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include "os.h"
 #include "doc.h"
+#include "tags.h"
 #include "load.h"
-#include "frames.h"
+#include "frame.h"
+#include "layout.h"
 
-static int fails;
+static int runs, fails;
 
-static const struct {
-	const char *url, *html;
-} pages[] = {
-	{ "http://h/d/menu.html",
-		"<html><head><title>Menu</title>"
-		"<link rel=stylesheet href=../s.css></head>"
-		"<body bgcolor=#ffffff><a href=a.html target=page>A</a> "
-		"<a href=/top.html target=_top>Top</a> <a href=self.html>Self</a>"
-		"<img src=pics/x.gif srcset=\"pics/y.gif 2x\" alt=X></body>" },
-	{ "http://h/d/a.html",
-		"<style>p { color: red }</style><p>Page A &amp; &lt;b&gt;" },
-	{ "http://h/d/b.html", "<p>Page B" },
-	{ "http://h/d/inner.html",
-		"<frameset cols=\"30%,*\"><frame src=b.html name=left>"
-		"<frame name=right src=a.html></frameset>" },
-};
-
-static int get(void *ctx, const char *url, struct frame_bytes *out)
+static nodeid find(const struct doc *d, int tag, int nth)
 {
-	size_t i;
+	unsigned long i;
 
-	(void)ctx;
-	for (i = 0; i < sizeof pages / sizeof pages[0]; i++)
-		if (strcmp(url, pages[i].url) == 0) {
-			out->len = strlen(pages[i].html);
-			out->data = xmalloc(out->len);
-			memcpy(out->data, pages[i].html, out->len);
-			snprintf(out->url, sizeof out->url, "%s", url);
-			return 0;
-		}
-	snprintf(out->error, sizeof out->error, "HTTP 404");
-	return -1;
+	for (i = 2; i < d->nnodes; i++)
+		if (d->nodes[i].type == NODE_ELEM && d->nodes[i].tag == tag && nth-- == 0)
+			return (nodeid)i;
+	return 0;
 }
 
-/* the frameset page html, from http://h/d/index.html, made one page */
-static char *compose(const char *html, const char *chosen, char **state)
+/* the page html, its first <iframe> given doc from url */
+static nodeid load(struct doc *d, const char *html, const char *url, const char *doc)
 {
 	static struct html_load l;
-	static struct url base;
-	struct doc d;
-	char *out;
+	nodeid host;
 
-	doc_init(&d, 0);
-	html_load_begin(&l, &d, "utf-8", 0);
+	doc_init(d, 0);
+	html_load_begin(&l, d, "utf-8", 0);
 	html_load_feed(&l, (const unsigned char *)html, strlen(html));
 	html_load_end(&l);
-	url_parse("http://h/d/index.html", &base);
-	if (!l.tree.frameset) {
-		printf("FAIL no frameset in %s\n", html);
-		fails++;
-		doc_free(&d);
-		*state = NULL;
-		return xstrdup("");
-	}
-	out = frames_compose(&d, l.tree.frameset, &base, chosen, get, NULL, state);
-	doc_free(&d);
+	host = find(d, TAG_IFRAME, 0);
+	return frame_graft(d, host, url, NULL, 0, (const unsigned char *)doc, strlen(doc));
+}
+
+static char *render(const struct doc *d, int width)
+{
+	static char out[4096];
+	struct page pg;
+	FILE *f = tmpfile();
+	size_t n;
+
+	layout_run(&pg, d, width, TCS_UTF8, 0, 0, NULL);
+	layout_print(&pg, f);
+	rewind(f);
+	n = fread(out, 1, sizeof out - 1, f);
+	out[n] = '\0';
+	fclose(f);
+	layout_free(&pg);
 	return out;
 }
 
-static void has(const char *what, const char *s, const char *want)
+static void check_text(const char *name, const char *html, const char *url,
+	const char *doc, const char *want)
 {
-	if (s == NULL || strstr(s, want) == NULL) {
-		printf("FAIL %s: no\n  %s\nin\n  %s\n", what, want, s ? s : "(null)");
+	struct doc d;
+	const char *got;
+
+	runs++;
+	load(&d, html, url, doc);
+	got = render(&d, 60);
+	if (strcmp(got, want) != 0) {
 		fails++;
+		printf("FAIL %s\n--- want\n%s--- got\n%s---\n", name, want, got);
 	}
+	doc_free(&d);
 }
 
-static void hasnt(const char *what, const char *s, const char *bad)
+static void check_attr(const char *name, const char *html, const char *url,
+	const char *doc, int tag, int nth, int attr, const char *want)
 {
-	if (s && strstr(s, bad)) {
-		printf("FAIL %s: has\n  %s\nin\n  %s\n", what, bad, s);
+	struct doc d;
+	nodeid k;
+	const char *got;
+
+	runs++;
+	load(&d, html, url, doc);
+	k = find(&d, tag, nth);
+	got = k ? doc_attr(&d, k, attr) : NULL;
+	if (got == NULL ? want != NULL : want == NULL || strcmp(got, want) != 0) {
 		fails++;
+		printf("FAIL %s: %s, not %s\n", name, got ? got : "(none)", want ? want : "(none)");
 	}
+	doc_free(&d);
+}
+
+static int fake_w(void *ctx, int attr, int face, const char *s, int n)
+{
+	(void)ctx; (void)attr; (void)face; (void)s;
+	return n * 10;
+}
+
+static int fake_h(void *ctx, int attr, int face, int *ascent)
+{
+	(void)ctx; (void)attr; (void)face;
+	*ascent = 9;
+	return 12;
+}
+
+/* the box with background bg, laid out in pixels: x, w, h as wanted (-1: any) */
+static void check_box(const char *name, const char *html, const char *url,
+	const char *doc, unsigned long bg, int x, int w, long minh)
+{
+	static const struct lmetrics m = { fake_w, fake_h, NULL, 10, NULL, NULL };
+	struct doc d;
+	struct page pg;
+	const struct lbox *b = NULL;
+	unsigned long i;
+
+	runs++;
+	load(&d, html, url, doc);
+	layout_run_m(&pg, &d, 400, TCS_UTF8, 0, 0, NULL, &m);
+	for (i = 0; i < pg.nboxes; i++)
+		if (pg.boxes[i].bg == bg)
+			b = &pg.boxes[i];
+	if (b == NULL || (x >= 0 && b->x != x) || (w >= 0 && b->w != w)
+		|| (minh >= 0 && b->h < minh)) {
+		fails++;
+		printf("FAIL %s: x=%d w=%d h=%ld, not %d %d >=%ld\n", name,
+			b ? b->x : -1, b ? b->w : -1, b ? b->h : -1L, x, w, minh);
+	}
+	layout_free(&pg);
+	doc_free(&d);
 }
 
 int main(void)
 {
-	static const char sgi[] = "<html><frameset rows=\"100,*\" border=0>"
-		"<frame src=menu.html name=menu scrolling=no>"
-		"<frame src=b.html name=page></frameset></html>";
-	char *out, *state, *ch;
+	static const char page[] = "<title>Page</title><style>p{display:none}</style>"
+		"<p>page p</p><b>page b</b><iframe src=f.html></iframe><i>after</i>";
+	static const char fdoc[] = "<html><head><title>Frame</title>"
+		"<style>b{display:none}</style><base href=\"/b/\"></head>"
+		"<body><p>in <b>fb</b><a href=g.html>g</a><a href=\"#top\">t</a>"
+		"<img src=\"../i.png\"><form action=\"\"></form></body></html>";
+	struct doc d;
+	nodeid r, inner;
 
-	out = compose(sgi, "", &state);
-	has("title from a frame", out, "<title>Menu</title>");
-	has("sheet link absolute", out,
-		"<link rel=\"stylesheet\" href=\"http://h/s.css\">");
-	has("frame body colour", out, "<td valign=\"top\" bgcolor=\"#ffffff\">");
-	has("targeted link", out,
-		"<a href=\"http://h/d/a.html\" target=\"page\">A</a>");
-	has("_top link", out, "<a href=\"http://h/top.html\" target=\"_top\">");
-	has("link aimed at its frame", out,
-		"<a href=\"http://h/d/self.html\" target=\"menu\">");
-	has("image absolute, srcset gone", out,
-		"<img src=\"http://h/d/pics/x.gif\" alt=\"X\">");
-	has("second frame", out, "<p>Page B</p>");
-	has("rows stacked", out, "</td></tr><tr><td");
-	has("state", state, "menu\thttp://h/d/menu.html\npage\thttp://h/d/b.html\n");
-	xfree(out);
-
-	/* a link to frame page: the same page with a.html in it */
-	ch = frames_choose(state, "page", "http://h/d/a.html");
-	xfree(state);
-	out = compose(sgi, ch, &state);
-	has("chosen document", out, "<p>Page A &amp; &lt;b&gt;</p>");
-	hasnt("not the old one", out, "Page B");
-	has("its style sheet", out, "<style>p { color: red }</style>");
-	has("chosen state", state, "page\thttp://h/d/a.html\n");
-	if (!frames_has(state, "menu") || frames_has(state, "men")
-		|| frames_has(state, "nothing")) {
-		printf("FAIL frames_has\n");
+	/* its text where the <iframe> is; the page's p hidden by the page's
+	 * sheet, not the frame's; the frame's b hidden by its own, not the
+	 * page's */
+	check_text("in the page", page, "http://x/dir/f.html", fdoc,
+		"page b\n\nin gt\n\nafter\n");	/* (its <p>'s margins; g and t touch) */
+	/* its URLs absolute: against its <base href>, else its own */
+	check_attr("href", page, "http://x/dir/f.html", fdoc, TAG_A, 0, ATTR_HREF,
+		"http://x/b/g.html");
+	check_attr("an anchor stays", page, "http://x/dir/f.html", fdoc, TAG_A, 1, ATTR_HREF,
+		"#top");
+	check_attr("src", page, "http://x/dir/f.html", fdoc, TAG_IMG, 0, ATTR_SRC,
+		"http://x/i.png");
+	check_attr("an empty action is the document", page, "http://x/dir/f.html", fdoc,
+		TAG_FORM, 0, ATTR_ACTION, "http://x/dir/f.html");
+	check_attr("without a base, its own", page, "http://x/dir/f.html",
+		"<a href=g.html>g</a>", TAG_A, 0, ATTR_HREF, "http://x/dir/g.html");
+	check_attr("the root names its source", page, "http://x/dir/f.html", fdoc,
+		TAG_SHADOW, 0, ATTR_SRC, "http://x/dir/f.html");
+	/* the title is the page's */
+	runs++;
+	load(&d, page, "http://x/dir/f.html", fdoc);
+	if (strcmp(doc_title(&d), "Page") != 0) {
 		fails++;
+		printf("FAIL title: %s\n", doc_title(&d));
 	}
-	xfree(ch);
-	xfree(out);
-	xfree(state);
-
-	/* a frame that is frames, side by side; and one that can't be had */
-	out = compose("<frameset rows=\"*,*\"><frame src=inner.html>"
-		"<frame src=gone.html name=g></frameset>", "", &state);
-	has("columns", out, "<tr><td valign=\"top\" width=\"30%\"><p>Page B</p>"
-		"</td><td valign=\"top\"><p>Page A");
-	has("unnamed frame", state, "manx-frame-1\thttp://h/d/inner.html\n");
-	has("missing frame", out, "[frame g: HTTP 404] <a href=\"http://h/d/gone.html\">");
-	xfree(out);
-	xfree(state);
-
-	if (fails) {
-		printf("frames: %d FAILED\n", fails);
-		return 1;
+	/* a frame in the frame: one deep; the root flagged */
+	r = find(&d, TAG_SHADOW, 0);
+	runs++;
+	if (!r || !(d.nodes[r].flags & NF_FRAME) || !(d.nodes[r].flags & NF_SHADOW)
+		|| d.nodes[r].parent != find(&d, TAG_IFRAME, 0)
+		|| !(d.nodes[find(&d, TAG_IFRAME, 0)].flags & NF_HOST)
+		|| doc_frame_depth(&d, find(&d, TAG_A, 0)) != 1
+		|| doc_frame_depth(&d, find(&d, TAG_B, 0)) != 0) {
+		fails++;
+		printf("FAIL flags and depth\n");
 	}
-	printf("frames: ok\n");
-	return 0;
+	/* a second document for the same host: refused */
+	runs++;
+	if (frame_graft(&d, find(&d, TAG_IFRAME, 0), "http://x/", NULL, 0,
+		(const unsigned char *)"<p>no", 5) != 0) {
+		fails++;
+		printf("FAIL grafted twice\n");
+	}
+	doc_free(&d);
+	/* plain text: preformatted */
+	runs++;
+	doc_init(&d, 0);
+	{
+		static struct html_load l;
+
+		html_load_begin(&l, &d, "utf-8", 0);
+		html_load_feed(&l, (const unsigned char *)"<iframe src=t.txt></iframe>", 27);
+		html_load_end(&l);
+	}
+	frame_graft(&d, find(&d, TAG_IFRAME, 0), "http://x/t.txt", NULL, 1,
+		(const unsigned char *)"a <b>\n  two", 11);
+	if (strcmp(render(&d, 60), "a <b>\n  two\n") != 0) {
+		fails++;
+		printf("FAIL plain: %s", render(&d, 60));
+	}
+	doc_free(&d);
+	/* a picture as the document */
+	runs++;
+	load(&d, "<iframe src=p.png></iframe>", NULL, "");
+	doc_free(&d);
+	doc_init(&d, 0);
+	{
+		static struct html_load l;
+
+		html_load_begin(&l, &d, "utf-8", 0);
+		html_load_feed(&l, (const unsigned char *)"<iframe src=p.png></iframe>", 27);
+		html_load_end(&l);
+	}
+	inner = frame_graft_image(&d, find(&d, TAG_IFRAME, 0), "http://x/p.png");
+	if (!inner || !find(&d, TAG_IMG, 0)
+		|| strcmp(doc_attr(&d, find(&d, TAG_IMG, 0), ATTR_SRC), "http://x/p.png") != 0) {
+		fails++;
+		printf("FAIL picture\n");
+	}
+	doc_free(&d);
+	/* in pixels: as wide as its width=, at least as high as its height= */
+	check_box("box", "<iframe src=f.html width=200 height=50 style='background:#0f0'></iframe>",
+		"http://x/f.html", "<p>in", 0x00ff00UL, -1, 202, 52);	/* (its border's pixel each side) */
+	check_box("box from a sheet", "<style>iframe{width:150px;height:30px;background:#0f0}</style>"
+		"<iframe src=f.html></iframe>", "http://x/f.html",
+		"<p>one<p>two<p>three<p>four", 0x00ff00UL, -1, 152, 32);
+	printf("frames: %d/%d passed\n", runs - fails, runs);
+	return fails ? 1 : 0;
 }

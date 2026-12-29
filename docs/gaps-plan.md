@@ -99,9 +99,21 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   docs/js-sites.md's second pass.) Separate subtrees per shadow root,
   slots, scoped styles, composed events. L. After 2.2 shows which sites
   need it (YouTube will).
-- [ ] **2.4 Frames as documents.** An `<iframe>` loads as a nested
-  document with its own origin, scripts and sheets, laid out in its
-  box. L. After 2.2.
+- [x] **2.4 Frames as documents.** (2026-12-28: an `<iframe>` the layout
+  shows has its document fetched after the sheets and grafted as a
+  shadow root under it, html/frame.h and src/pageframe.c: laid out in
+  its box, as wide as it says and as high as its content; its sheets
+  scoped to it and the page's kept out; its links, pictures and forms
+  made absolute; its title not the page's; `srcdoc` too; plain text
+  and pictures as documents; another site's fetched without cookies;
+  the block list and `display: none` respected; frames in frames two
+  deep, three on the fast targets; `frames = off` for the links as
+  before. Framesets were already composed into one page, html/frames.c.
+  Not done: a frame's scripts don't run. That needs a realm per frame,
+  a second QuickJS context with its own `document`, `window.parent`
+  and `postMessage`, and nothing measured wants it yet.) An `<iframe>`
+  loads as a nested document with its own origin, scripts and sheets,
+  laid out in its box. L. After 2.2.
 - [ ] **2.5 WebSocket.** net/: the upgrade on a pooled connection,
   frames, masking, ping; js/: the class and its events. M. When a wanted
   site needs it (chat, live feeds).

@@ -142,7 +142,7 @@ static void run(struct html_load *l, const unsigned char *s, size_t n)
 
 int html_stylesheets = 1;
 
-void html_load_begin(struct html_load *l, struct doc *d,
+void html_load_begin_in(struct html_load *l, struct doc *d, nodeid root,
 	const char *http_charset, int plain_text)
 {
 	struct tok_sink sink;
@@ -151,7 +151,7 @@ void html_load_begin(struct html_load *l, struct doc *d,
 
 	memset(l, 0, sizeof *l);
 	l->d = d;
-	tree_init(&l->tree, d);
+	tree_init_in(&l->tree, d, root);
 	sink.ctx = &l->tree;
 	sink.tag = tree_tag;
 	sink.text = tree_text;
@@ -174,6 +174,12 @@ void html_load_begin(struct html_load *l, struct doc *d,
 
 		tok_feed(&l->tok, pre, sizeof pre - 1);
 	}
+}
+
+void html_load_begin(struct html_load *l, struct doc *d,
+	const char *http_charset, int plain_text)
+{
+	html_load_begin_in(l, d, 1, http_charset, plain_text);
 }
 
 static void sniff_done(struct html_load *l, int complete)

@@ -893,6 +893,16 @@ nodeid doc_shadow(const struct doc *d, nodeid host)
 	return 0;
 }
 
+int doc_frame_depth(const struct doc *d, nodeid id)
+{
+	int n = 0;
+
+	for (; id > 1; id = d->nodes[id].parent)
+		if (is_shadow(d, id) && (d->nodes[id].flags & NF_FRAME))
+			n++;
+	return n;
+}
+
 nodeid doc_root_of(const struct doc *d, nodeid id)
 {
 	for (id = d->nodes[id].parent; id; id = d->nodes[id].parent)
@@ -995,6 +1005,7 @@ nodeid doc_flat_parent(const struct doc *d, nodeid id)
 	return p;
 }
 
+/* (not into a shadow root: a frame's <title> isn't the page's) */
 static nodeid find_tag(const struct doc *d, nodeid id, int tag)
 {
 	nodeid c;
@@ -1002,6 +1013,8 @@ static nodeid find_tag(const struct doc *d, nodeid id, int tag)
 	for (; id; id = d->nodes[id].next) {
 		if (d->nodes[id].type == NODE_ELEM && d->nodes[id].tag == tag)
 			return id;
+		if (d->nodes[id].type == NODE_ELEM && d->nodes[id].tag == TAG_SHADOW)
+			continue;
 		if ((c = find_tag(d, d->nodes[id].first, tag)) != 0)
 			return c;
 	}

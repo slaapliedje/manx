@@ -294,6 +294,7 @@ static void read_into_sheet(struct psheet *p, const unsigned char *b, size_t n,
 	if (p->missed)
 		css_missed(g_d->sheet, p->missed, 1);
 	css_begin(g_d->sheet, p->media, p->node);
+	css_scope(g_d->sheet, doc_root_of(g_d, p->node));	/* (a frame's: for it alone) */
 	if (base && *base)
 		css_base(g_d->sheet, base);
 	if (cache_key)

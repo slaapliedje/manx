@@ -1207,7 +1207,7 @@ for (const [k, d] of [['width', 300], ['height', 150]]) Object.defineProperty(HT
 	get() { const v = parseInt(this.getAttribute(k), 10); return v >= 0 ? v : d; },
 	set(v) { this.setAttribute(k, Math.max(0, v | 0)); if (this._ctx) this._ctx._reset(); } });
 class HTMLIFrameElement extends HTMLElement { get contentWindow() { return null; } get contentDocument() { return null; } }
-reflect(HTMLIFrameElement, 'src', 'u');
+reflect(HTMLIFrameElement, 'src', 'u'); reflect(HTMLIFrameElement, 'srcdoc'); reflect(HTMLIFrameElement, 'name');
 class HTMLTableElement extends HTMLElement { get rows() { return listOf(select(this, 'tr', false)); } get tBodies() { return this.getElementsByTagName('tbody'); }
 	insertRow(i = -1) { const b = this.tBodies[0] || this.appendChild(document.createElement('tbody')), r = document.createElement('tr'); b.insertBefore(r, i < 0 ? null : b.children[i] ?? null); return r; }
 	deleteRow(i) { const r = this.rows; r[i < 0 ? r.length - 1 : i]?.remove(); } }

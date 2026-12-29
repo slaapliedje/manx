@@ -52,6 +52,9 @@ struct tree {
 };
 
 void tree_init(struct tree *b, struct doc *d);
+/* ... building under node root (a frame's document into its shadow root,
+ * html/frame.h) instead of the document's root: its <html> goes there */
+void tree_init_in(struct tree *b, struct doc *d, nodeid root);
 
 /* the tokenizer's sink functions */
 void tree_tag(void *ctx, const struct tok_tag *t);

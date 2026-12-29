@@ -47,6 +47,7 @@
 #include "pageimg.h"
 #include "pagecss.h"
 #include "pagefont.h"
+#include "pageframe.h"
 #include "pagejs.h"
 #include "frames.h"
 #include "css.h"
@@ -90,6 +91,7 @@ static int g_images = 1;		/* config images: show them (X11) */
 static int g_img_busy;			/* the page's images aren't all in */
 static int g_css_busy;			/* nor its linked style sheets */
 static int g_font_busy;		/* web fonts to fetch (after the sheets) */
+static int g_frm_busy;			/* frames' documents to fetch (after the sheets) */
 /* what a page's script asked for while it ran: done from the main loop */
 static char g_js_go[URL_MAX];		/* another page */
 static int g_js_replace;		/* ... in this one's place */
@@ -663,27 +665,31 @@ static void draw_status(void)
 	else if (g_hover >= 0 && (unsigned long)g_hover < g_page.nlinks)
 		link_status(g_hover, buf, sizeof buf);	/* (under the pointer) */
 	else if (g_sel >= 0 && (unsigned long)g_sel < g_page.nlinks
-		&& (g_sel_shown || !(g_css_busy || g_img_busy)))
+		&& (g_sel_shown || !(g_css_busy || g_img_busy || g_frm_busy)))
 		/* the selected link's URL (in a window, while the page's
 		 * pictures are coming and no key has moved among the links:
 		 * how far they are instead) */
 		link_status(g_sel, buf, sizeof buf);
-	else if (g_css_busy || g_img_busy) {
+	else if (g_css_busy || g_img_busy || g_frm_busy) {
 		/* (and how much of the one being fetched is in: on a slow
 		 * link a fetch is minutes, and this shows it moving) */
-		unsigned long b = g_css_busy ? pcss_fetching() : pimg_fetching();
+		unsigned long b = g_css_busy ? pcss_fetching() : g_frm_busy ? pfrm_fetching()
+			: pimg_fetching();
 		char prog[40];
 		int total, done;
 
 		if (g_css_busy)
 			pcss_count(&total, &done);
+		else if (g_frm_busy)
+			pfrm_count(&total, &done);
 		else
 			pimg_count(&total, &done);
 		prog[0] = '\0';
 		if (b)
 			snprintf(prog, sizeof prog, "  %lu KB", b / 1024);
 		snprintf(buf, sizeof buf, "%s%s%s %d of %d%s  (z: stop)", g_info,
-			g_info[0] ? "  " : "", g_css_busy ? "style sheets" : "images",
+			g_info[0] ? "  " : "", g_css_busy ? "style sheets"
+			: g_frm_busy ? "frames" : "images",
 			done, total, prog);
 	} else if (js_now()) {
 		int total, done;
@@ -868,6 +874,9 @@ static void relayout(long max_lines)
 		return;
 	}
 	g_have_page = 1;
+	/* (frames shown now whose documents aren't in yet) */
+	if (pfrm_sync(&g_page))
+		g_frm_busy = 1;
 	/* (sizes may have changed: images to decode again) */
 	if (g_lm.image) {
 		pimg_bgs(&g_page);
@@ -1436,6 +1445,8 @@ static void on_reset(void *ctx)
 	pimg_end();
 	pcss_end();
 	pfont_end();
+	pfrm_end();
+	g_frm_busy = 0;
 	g_css_busy = 0;
 	doc_free(&g_doc);
 	doc_init(&g_doc, 0);
@@ -1471,6 +1482,8 @@ static void load_text(const unsigned char *s, size_t n, const char *url,
 	pimg_end();
 	pcss_end();
 	pfont_end();
+	pfrm_end();
+	g_frm_busy = 0;
 	g_img_busy = g_css_busy = 0;
 	g_refresh_url[0] = '\0';
 	g_hover = -1;
@@ -1571,6 +1584,8 @@ static const char help_html[] =
 	"image_kb = 8192        xmanx: pictures the X server holds at once; the\n"
 	"                       farthest off the screen go first (0: all)\n"
 	"stylesheets = off      ignore pages' &lt;style&gt; (what they hide shows)\n"
+	"frames = off           don't fetch what an &lt;iframe&gt; shows: its source\n"
+	"                       as a link\n"
 	"javascript = on        run pages' scripts (new: many pages, not all)\n"
 	"javascript_max_kb = N  no script larger than N KB (16384)\n"
 	"javascript_ms = N      no script runs longer than N ms at once (15000)\n"
@@ -1675,6 +1690,8 @@ static void doc_reset(void)
 	pimg_end();
 	pcss_end();
 	pfont_end();
+	pfrm_end();
+	g_frm_busy = 0;
 	g_img_busy = g_css_busy = 0;
 	g_img_relayout = 0;
 	g_refresh_url[0] = '\0';
@@ -1843,6 +1860,7 @@ static void finish_doc(const char *frag)
 	}
 	pfont_begin(&g_doc, &g_base, g_url);
 	g_font_busy = 1;
+	pfrm_begin(&g_doc, &g_base, g_url);
 	hide_page();
 	js_begin();
 	relayout(0);
@@ -4970,6 +4988,32 @@ static int js_wishes(void)
 }
 
 /* a piece of the page's image work, while no key waits */
+/* a frame's document is in the page, under <iframe> host: what the page
+ * has anew (forms, pictures, sheets), the page laid out again */
+static void frame_landed(nodeid host)
+{
+	int total, done;
+
+	if (g_doc.sheet)
+		css_touch(g_doc.sheet);
+	if (g_have_forms)
+		forms_sync(&g_forms);
+	else
+		make_forms();
+	pimg_sync();
+	g_img_busy = 1;
+	if (html_stylesheets) {
+		pcss_sync(0);
+		pcss_count(&total, &done);
+		if (done < total)
+			g_css_busy = 1;
+	}
+	relayout_same_text();
+	draw(0);
+	if (host)
+		js_event(host, "load", NULL);
+}
+
 static void img_work(void)
 {
 	unsigned long now;
@@ -5002,6 +5046,17 @@ static void img_work(void)
 			}
 		}
 		return;
+	}
+	/* then its frames' documents (those the sheets leave shown) */
+	if (g_frm_busy && !g_css_busy) {
+		r = pfrm_step(img_poll, NULL);
+		if (r == PFRM_IDLE)
+			g_frm_busy = 0;
+		else {
+			if (r == PFRM_READ)
+				frame_landed(pfrm_last());
+			return;
+		}
 	}
 	/* then its web fonts (what the sheets asked for), one at a time */
 	if (g_font_busy && !g_css_busy) {
@@ -5188,6 +5243,7 @@ int main(int argc, char **argv)
 	/* the cookie bars and ad boxes not shown */
 	hide_enabled = config_bool("hide", 1);
 	pfont_enabled = config_bool("webfonts", 1);
+	pfrm_enabled = config_bool("frames", 1);
 	if (hide_enabled)
 		hide_load(os_datapath(path, sizeof path, "hide"));
 	/* a site's own User-Agent, cookies (a browser's pass through a wall) */
@@ -5246,14 +5302,14 @@ int main(int argc, char **argv)
 			draw(1);
 		} else
 			draw(0);
-		if ((g_img_busy || g_css_busy || js_now()) && g_nkeyq == 0) {
+		if ((g_img_busy || g_css_busy || g_frm_busy || js_now()) && g_nkeyq == 0) {
 			if ((k = scr_getkey(0)) < 0) {
 				/* nothing typed: on with the images, a few
 				 * small ones before the page is drawn again */
 				g_img_drawn = os_msec();
 				do
 					img_work();
-				while ((g_img_busy || g_css_busy || js_now()) && g_nkeyq == 0
+				while ((g_img_busy || g_css_busy || g_frm_busy || js_now()) && g_nkeyq == 0
 					&& !g_js_go[0] && !g_js_submit
 					&& os_msec() - g_img_drawn < DRAW_EVERY_MS
 					&& (k = scr_getkey(0)) < 0);
@@ -5420,6 +5476,7 @@ int main(int argc, char **argv)
 			} else if (k == 'z' && (g_img_busy || g_css_busy)) {
 				pcss_cancel();
 				pfont_cancel();
+				pfrm_cancel();
 				pimg_cancel();
 				message("No more images for this page.", NULL);
 			} else if (k == 'z' && js_now()) {

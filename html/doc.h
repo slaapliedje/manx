@@ -29,6 +29,8 @@ struct node {
 #define NF_AGAIN	32	/* its number was another's before (forms_sync) */
 #define NF_SHADOW	4	/* a shadow root (TAG_SHADOW) */
 #define NF_HOST		64	/* has a shadow root among its children */
+#define NF_FRAME	128	/* ... a frame's document (an <iframe>'s, html/frame.h): a
+				 * shadow root whose scripts are not the page's */
 
 #define DOC_MAX_NODES	65535U
 
@@ -176,6 +178,7 @@ const char *doc_attr(const struct doc *d, nodeid id, int attr);
  * what it holds itself when none does. What is drawn walks this flat tree:
  * flat_first, flat_next, flat_parent. */
 nodeid doc_shadow(const struct doc *d, nodeid host);	/* its shadow root; 0 none */
+int doc_frame_depth(const struct doc *d, nodeid id);	/* frames id is in, 0: the page's own */
 nodeid doc_root_of(const struct doc *d, nodeid id);	/* the shadow root id is in; 0: the page */
 nodeid doc_slot_of(const struct doc *d, nodeid id);	/* the <slot> a host's child shows in; 0 */
 nodeid doc_flat_first(const struct doc *d, nodeid id);

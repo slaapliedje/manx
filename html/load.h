@@ -40,6 +40,9 @@ extern int html_stylesheets;
 
 void html_load_begin(struct html_load *l, struct doc *d,
 	const char *http_charset, int plain_text);
+/* ... into d under node root (tree_init_in) */
+void html_load_begin_in(struct html_load *l, struct doc *d, nodeid root,
+	const char *http_charset, int plain_text);
 void html_load_feed(struct html_load *l, const unsigned char *s, size_t n);
 void html_load_end(struct html_load *l);
 

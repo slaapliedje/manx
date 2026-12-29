@@ -242,17 +242,17 @@ $(B)/tlsbench: $(B)/spikes/tlsbench.o $(B)/tls/rsavrfy.o $(B)/tls/ecvrfy.o $(B)/
 $(B)/tp_check: $(B)/tests/tp_check.o $(B)/tls/tpoff.o $(B)/tls/tpwipe.o $(B)/tls/tpjob.o $(B)/tls/sigmath.o $(B)/tls/mont.o $(OS_OBJ)
 	$(LD) -o $@ $^ $(LDLIBS)
 
-$(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(B)/src/pagejs_none.o $(B)/src/pageimg_none.o $(FRONT_OBJ) $(HTML_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/manx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(B)/src/pageframe.o $(FONT_OBJ) $(B)/src/pagejs_none.o $(B)/src/pageimg_none.o $(FRONT_OBJ) $(HTML_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(TERMLIB) $(LDLIBS)
 
-$(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(B)/src/pageframe.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(X11_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -o $@ $^ $(X11LIB) $(LDLIBS)
 
 # Windows: the same browser in a window of its own (frontend/win32), a
 # GUI program (-mwindows: no console), with its resources (icon, version,
 # the manifest for themed controls and high DPI)
 WIN32_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/win32/*.c)) $(B)/frontend/win32/manx.res.o
-$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx.exe: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(B)/src/pageframe.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(WIN32_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) -mwindows -Wl,--stack,4194304 -o $@ $^ -lgdi32 -luser32 -lcomctl32 -luxtheme -lmsimg32 -lshell32 $(LDLIBS)
 
 $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
@@ -264,7 +264,7 @@ $(B)/ufetch.exe: $(B)/src/ufetch.o $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 $(B)/os/tosx86/fmath.o: CFLAGS += -fno-builtin
 GEM_OBJ := $(patsubst %.c,$(B)/%.o,$(wildcard frontend/gem/*.c))
 $(GEM_OBJ): CFLAGS += -Ithird_party/stb -Wno-pointer-sign
-$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
+$(B)/xmanx.app: $(B)/src/manx.o $(B)/src/pagecss.o $(B)/src/pagefont.o $(B)/src/pageframe.o $(FONT_OBJ) $(PAGEJS_OBJ) $(B)/src/pageimg.o $(GEM_OBJ) $(HTML_OBJ) $(IMG_OBJ) $(NET_OBJ) $(TLS_OBJ) $(OS_OBJ) $(BR_LIB)
 	$(LD) --keep-elf -o $@ $^ -lgem $(LDLIBS)
 
 comma := ,

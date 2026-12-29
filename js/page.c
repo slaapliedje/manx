@@ -2946,9 +2946,11 @@ nodeid js_page_next(struct js_page *p, const char **src)
 				return p->now = k;
 			}
 		}
-		/* (not into a <template>: its scripts are a clone's, run then) */
+		/* (not into a <template>: its scripts are a clone's, run then;
+		 * nor a frame's document: its scripts are another page's) */
 		if (d->nodes[k].first && !(d->nodes[k].type == NODE_ELEM
-			&& d->nodes[k].tag == TAG_TEMPLATE)) {
+			&& (d->nodes[k].tag == TAG_TEMPLATE
+			|| (d->nodes[k].tag == TAG_SHADOW && (d->nodes[k].flags & NF_FRAME))))) {
 			k = d->nodes[k].first;
 			continue;
 		}

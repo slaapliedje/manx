@@ -74,7 +74,7 @@ static const char *const attrs[ATTR_COUNT] = {
 	"http-equiv", "id", "label", "lang", "maxlength", "media", "method",
 	"multiple",
 	"name", "nowrap", "o:thers", "placeholder", "r:aw", "readonly", "rel", "reversed", "rows",
-	"rowspan", "selected", "shadowrootmode", "size", "slot", "src", "srcset", "start", "style", "t:agname", "target",
+	"rowspan", "selected", "shadowrootmode", "size", "slot", "src", "srcdoc", "srcset", "start", "style", "t:agname", "target",
 	"title", "type", "valign", "value", "width",
 };
 

@@ -11,14 +11,19 @@
 static int breaks_line(int tag);
 static int shows_content(int tag);
 
-void tree_init(struct tree *b, struct doc *d)
+void tree_init_in(struct tree *b, struct doc *d, nodeid root)
 {
 	memset(b, 0, sizeof *b);
 	b->d = d;
-	b->stack[0] = 1;		/* the root */
+	b->stack[0] = root;		/* the root */
 	b->line_start = 1;
 	b->stag[0] = TAG_UNKNOWN;
 	b->depth = 1;
+}
+
+void tree_init(struct tree *b, struct doc *d)
+{
+	tree_init_in(b, d, 1);
 }
 
 static nodeid current(struct tree *b)
@@ -273,7 +278,7 @@ static void ensure_html(struct tree *b)
 {
 	if (b->html)
 		return;
-	b->html = add_elem(b, 1, TAG_HTML, NULL);
+	b->html = add_elem(b, b->stack[0], TAG_HTML, NULL);
 	push(b, b->html, TAG_HTML);
 }
 
@@ -302,7 +307,7 @@ static nodeid insertion_point(struct tree *b)
 {
 	nodeid cur = current(b);
 
-	if (cur == 1 || cur == b->html || (cur == b->head && b->head_done)) {
+	if (cur == b->stack[0] || cur == b->html || (cur == b->head && b->head_done)) {
 		ensure_body(b);
 		return current(b);
 	}
@@ -607,13 +612,14 @@ static void start_tag(struct tree *b, const struct tok_tag *t)
 				if (t->attr[i] == ATTR_STYLE) {
 					/* (but measures and colours it names) */
 					if (html_stylesheets && strstr(t->value[i], "--")
+						&& b->stack[0] == 1	/* (a frame's: not the page's) */
 						&& (b->d->sheet || (b->d->sheet = css_new()) != NULL))
 						css_root_style(b->d->sheet, t->value[i], 0);
 				} else if (t->attr[i] != ATTR_HIDDEN) {
 					h.attr[h.nattr] = t->attr[i];
 					h.value[h.nattr++] = t->value[i];
 				}
-			b->html = add_elem(b, 1, TAG_HTML, &h);
+			b->html = add_elem(b, b->stack[0], TAG_HTML, &h);
 			push(b, b->html, TAG_HTML);
 		}
 		return;

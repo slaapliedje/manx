@@ -212,6 +212,8 @@ struct lay {
 		long above;
 	} ibox[8];
 	int nibox;
+	int in_frame;			/* frames (<iframe> hosts) entered: their
+					 * documents' roots aren't the page's */
 	int html_bg;			/* the root (or the body) had a
 					 * background: the page's */
 	int body_bg;			/* ... the body */
@@ -3229,6 +3231,42 @@ static void media_links(struct lay *L, nodeid id, const char *what)
 	}
 }
 
+/* an <iframe>'s box with its document in it: its width= and height=
+ * where the sheets say nothing (the height the least it is), a border
+ * of a pixel where none is said (as browsers draw one) */
+static void frame_box(struct lay *L, nodeid id, struct css_box *b)
+{
+	const char *wv = doc_attr(L->d, id, ATTR_WIDTH), *hv = doc_attr(L->d, id, ATTR_HEIGHT);
+	long v;
+	int i;
+
+	if (!(b->set & CSS_B_W) && wv && (v = dim(L, wv, 1000)) > 0) {
+		b->w.u = strchr(wv, '%') ? CSS_U_PCT : CSS_U_PX;
+		b->w.v = (short)(v > 3000 ? 30000 : v * 10);
+		b->set |= CSS_B_W;
+	}
+	if ((b->set & CSS_B_H) && b->h.u != CSS_U_PCT && b->h.u != CSS_U_AUTO
+		&& !(b->set & CSS_B_MINH)) {
+		/* (its height is the least of it: what's in it isn't scrolled
+		 * in it, the page is) */
+		b->minh = b->h;
+		b->set = (b->set & ~CSS_B_H) | CSS_B_MINH;
+	} else if (!(b->set & (CSS_B_H | CSS_B_MINH)) && hv && (v = dim(L, hv, 0)) > 0) {
+		b->minh.u = CSS_U_PX;
+		b->minh.v = (short)(v > 3000 ? 30000 : v * 10);
+		b->set |= CSS_B_MINH;
+	}
+	for (i = 0; i < 4; i++)
+		if (!(b->set & CSS_B_BW(i)) && !(b->set2 & CSS_B2_BS(i))) {
+			b->bstyle[i] = 1;
+			b->bw[i].u = CSS_U_PX;
+			b->bw[i].v = 10;
+			b->bcolor[i] = CSS_BG_CURRENT;
+			b->set |= CSS_B_BW(i);
+			b->set2 |= CSS_B2_BS(i) | CSS_B2_BC(i);
+		}
+}
+
 static int enter(struct lay *L, nodeid id, int depth)
 {
 	const struct doc *d = L->d;
@@ -3263,7 +3301,8 @@ static int enter(struct lay *L, nodeid id, int depth)
 		css_inline_text(L->d->sheet, ea.style, &ct);
 	boxed = 0;
 	bx.set = bx.set2 = 0;
-	if (L->m && !L->small && (tag == TAG_HTML || (tag == TAG_BODY && !L->html_bg))
+	if (L->m && !L->small && !L->in_frame
+		&& (tag == TAG_HTML || (tag == TAG_BODY && !L->html_bg))
 		&& el_box(L, id, &ea, &bx)
 		&& (((bx.set & CSS_B_BG) && bx.bg != CSS_BG_NONE) || has_pic(&bx))) {
 		/* the root's background (else the body's) is the page's */
@@ -3287,7 +3326,7 @@ static int enter(struct lay *L, nodeid id, int depth)
 			bx.set &= CSS_B_BG | CSS_B_DISP | CSS_B_LH;
 			bx.set2 = 0;
 		}
-		if (tag == TAG_BODY && L->body_bg) {
+		if (tag == TAG_BODY && L->body_bg && !L->in_frame) {
 			bx.set &= ~CSS_B_BG;	/* (the page's: not its box's too) */
 			bx.set2 &= ~CSS_B2_BGI;
 		}
@@ -3335,6 +3374,17 @@ static int enter(struct lay *L, nodeid id, int depth)
 		}
 	}
 
+	/* a frame with its document in it (NF_HOST: html/frame.h): a block
+	 * as wide as it says, at least as high, with a border; its document
+	 * where its children would be (the flat tree) */
+	if (tag == TAG_IFRAME && (n->flags & NF_HOST)) {
+		s.display = D_BLOCK;
+		s.margin = 0;
+		if (L->m && !L->pre && !L->cell && !pos_cb) {
+			frame_box(L, id, &bx);
+			boxed = box_shows(&bx);
+		}
+	}
 	/* a CSS table: a row of cells */
 	if (L->m && (bx.set & CSS_B_DISP) && bx.disp == CSS_DI_TABLE && tag != TAG_TABLE
 		&& css_table(L, id, depth, &bx))
@@ -3442,16 +3492,22 @@ static int enter(struct lay *L, nodeid id, int depth)
 	case TAG_IFRAME: {
 		/* a box with its source as a link, labelled by its title or
 		 * its host and path: an embedded player or comment system
-		 * can at least be followed */
+		 * can at least be followed (its document, once it is in,
+		 * takes the link's place: above) */
 		const char *t = doc_attr(d, id, ATTR_TITLE);
 		char lab[64];
 
-		if (no_source(v = doc_attr(d, id, ATTR_SRC)))
-			return 0;
+		if (n->flags & NF_HOST)
+			break;
+		v = doc_attr(d, id, ATTR_SRC);
+		if (no_source(v) && doc_attr(d, id, ATTR_SRCDOC) == NULL)
+			return 0;	/* (srcdoc=: its document comes without a fetch) */
 		if (t && *t)
 			snprintf(lab, sizeof lab, "%s", t);
-		else
+		else if (!no_source(v))
 			url_label(v, 0, lab, sizeof lab);
+		else
+			snprintf(lab, sizeof lab, "inline");
 		put_text(L, "[frame: ");
 		src_link(L, id, lab);
 		put_text(L, "]");
@@ -3575,6 +3631,11 @@ static int enter(struct lay *L, nodeid id, int depth)
 	}
 	if (s.display == D_BLOCK && tag == TAG_TABLE)
 		L->cell = 0;		/* a table in a cell: its own rows */
+	if (tag == TAG_IFRAME && (n->flags & NF_HOST)) {
+		/* (its document starts as a page does: the screen's colour) */
+		L->fg = 0;
+		L->in_frame++;
+	}
 	font_look(L, s.face, &ct);
 	if (boxed) {
 		/* (its border's currentcolor is its own colour: now) */
@@ -3688,6 +3749,8 @@ static void leave(struct lay *L, nodeid id, int depth)
 	sv = &L->st[depth];
 	s.display = sv->display;
 	s.margin = sv->margin;
+	if (tag == TAG_IFRAME && (d->nodes[id].flags & NF_HOST) && L->in_frame)
+		L->in_frame--;
 	if (sv->after)
 		pseudo_el(L, id, depth, 2);
 	if (tag == TAG_Q)

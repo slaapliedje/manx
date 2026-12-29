@@ -110,10 +110,20 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   page brings (`@font-face`: TrueType, OpenType and WOFF, not WOFF2), which
   icon fonts need.
 
+- Frames. A page of frames (`<frameset>`) is shown as one page, its frames
+  side by side or one below the other, their links aimed at their own
+  frames. An `<iframe>` has its document fetched after the page's style
+  sheets (unless they hide it, or its host is on the block list) and
+  shown in its box: as wide as it says, as high as what's in it, with
+  its own style sheets and none of the page's; links, pictures and forms
+  in it are the page's from then on. An `<iframe>` on another site is
+  fetched without cookies, as a picture would be. Its scripts are not
+  run. `frames = off` leaves the sources as links instead.
+
 What it doesn't do: some of CSS layout (CSS tables of more than one row,
 overflow other than hidden, background sizes and gradients), sound and
-video (their files, and what a frame holds, are offered as links); and on
-the 68030 and IRIX, JavaScript and SVG pictures.
+video (their files are offered as links); and on the 68030 and IRIX,
+JavaScript and SVG pictures.
 
 ## On the TT030 (68030, 32 MHz)
 
@@ -301,6 +311,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
 | `hide` | `off`: show the cookie-consent bars and advertising boxes the hide list takes out (see below) |
 | `webfonts` | `off`: don't fetch the fonts pages bring (`@font-face`); Windows and TOS/x86 draw them |
+| `frames` | `off`: don't fetch what an `<iframe>` shows; its source as a link instead |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048, on Windows and TOS/x86 65536; 0 for none) |
 | `javascript` | `on`: run pages' scripts (Windows and TOS/x86; new, so many pages, not all) |
