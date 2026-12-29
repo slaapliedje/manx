@@ -331,6 +331,8 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `early_requests` | `off`: send nothing before the certificate is checked |
 | `proxy` | an HTTP proxy, `host:port`, for every request (`CONNECT` tunnels for https, WebSockets and gopher); unset, `http_proxy` in the environment counts, and `off` ignores that |
 | `no_proxy` | names and addresses reached directly, comma-separated (`localhost,127.0.0.1`; a name covers the hosts under it) |
+| `reader` | a reader service `R` sends the page through, its URL going on the end (`http://frogfind.com/read.php?a=`, or the gateway's); `%s` in it marks the place instead |
+| `print` | the command the page's text goes to with `p` (`lpr`); empty, or on Windows and TOS/x86, a text file in Downloads instead |
 | `transputer` | `off`: certificate checks on the 68030 alone, not shared with the ATW800/2's T425 (whose program runs in the T425's own memory, above the card's that a 32-bit desktop shows) |
 
 `?` in the browser lists the keys.

@@ -794,6 +794,13 @@ static int ask_windows(struct tls_conn *c, int *anchor_at)
 		err = xdefer_verify(&c->xd, &c->sc, &c->xc, 0, anchor_at);
 		c->xc.trust_anchors = was;
 		c->xc.trust_anchors_num = nwas;
+		if (err == 0) {
+			struct cert_summary r;
+
+			if (certinfo_cert(&r, root, len) == 0)
+				snprintf(c->info.chain.root, sizeof c->info.chain.root,
+					"%s", r.subject);
+		}
 		if (err == 0 && anchors_add_der(&s_roots, root, len) > 0)
 			s_all_dirty = 1;	/* (for the next: Windows keeps it, too) */
 	}
@@ -812,6 +819,7 @@ int tls_verify(struct tls_conn *c)
 	unsigned port = c->port;
 
 	c->verify_pending = 0;
+	memset(&c->info.chain, 0, sizeof c->info.chain);
 	t0 = os_msec();
 	sig0 = s_t_sig;
 	known = 0;
@@ -845,6 +853,8 @@ int tls_verify(struct tls_conn *c)
 		c->verify_err = err;
 		return err;
 	}
+	certinfo_chain(&c->info.chain, &c->xd, anchor_at, c->xc.trust_anchors,
+		c->xc.trust_anchors_num);
 	if (!known) {
 		br_x509_decoder_context dc;
 

@@ -451,6 +451,8 @@ static int http_once(const struct url *u, const char *method,
 			conn_unread(c, buf + used, (size_t)n - used);
 	}
 	res->t_body = os_msec() - h.t0;
+	if (is_tls)
+		res->chain = c->tls->info.chain;
 	/* the TLS figures are final now: with an early request the
 	 * validation ran at the first read */
 	if (is_tls && !c->reused) {

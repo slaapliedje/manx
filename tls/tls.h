@@ -24,6 +24,7 @@
 
 #include <stddef.h>
 #include "bearssl.h"
+#include "certinfo.h"
 #include "anchors.h"
 #include "xdefer.h"
 #include "tls13.h"
@@ -48,6 +49,7 @@ struct tls_info {
 	unsigned long t_hs_net, t_hs_ec, t_hs_sig, t_v_sig;
 	int hs_reads;
 	int pre_jobs, pre_t425, pre_used;	/* signature work done ahead (sigpre.h) */
+	struct chain_info chain;	/* the certificates, in words (certinfo.h) */
 };
 
 struct tls_conn {

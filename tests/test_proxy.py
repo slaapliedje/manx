@@ -154,6 +154,8 @@ with TlsServer() as t:
     check('https through the tunnel', rc == 0 and got == b'<p>through the tunnel</p>\n', msg[-300:])
     check('CONNECT asked', proxy.log and proxy.log[-1] == 'CONNECT localhost:%d HTTP/1.1' % t.p, str(proxy.log[-2:]))
     check('said so', 'through 127.0.0.1:%d' % proxy.p in msg, msg[-300:])
+    check('the certificate in words', 'certificate: CN=localhost, by CN=proxy test CA' in msg
+          and 'EC P-256' in msg and 'root: CN=proxy test CA (1 sent)' in msg, msg[-600:])
 
     # 4. a proxy that refuses tunnels
     strict = Proxy(allow_connect=False)

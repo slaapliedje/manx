@@ -87,6 +87,11 @@ static struct forms g_forms;		/* its form fields */
 static int g_have_forms;
 static const char *g_search = SEARCH_URL;
 static const char *g_home = "about:start";	/* ~, the Home button */
+static const char *g_reader;		/* R: the reader service's URL */
+static const char *g_print;		/* p: the command the page's text goes to */
+static struct chain_info g_chain;	/* C: the page's certificates */
+static int g_chain_tls;			/* the page came over TLS */
+static void certificate_page(const char *url);
 static int g_images = 1;		/* config images: show them (X11) */
 static int g_img_busy;			/* the page's images aren't all in */
 static int g_css_busy;			/* nor its linked style sheets */
@@ -1539,6 +1544,9 @@ static const char help_html[] =
 	"               saved when followed: PDFs, archives...)\n"
 	"w              xmanx: the link in a new window (also the middle\n"
 	"               button, or Shift and a click)\n"
+	"R              the page through the reader service (reader = URL)\n"
+	"p              print the page's text (print = lpr; else a file)\n"
+	"C              the page's certificate: who vouched for the server\n"
 	"z, Esc         stop loading, or stay when a page would go on\n"
 	"q              quit\n"
 	"Z              xmanx: the window fills the screen, or back\n"
@@ -1578,6 +1586,9 @@ static const char help_html[] =
 	"proxy = HOST:PORT      an HTTP proxy for every page (http_proxy in the\n"
 	"                       environment counts; off ignores it); no_proxy =\n"
 	"                       NAMES are reached directly (localhost)\n"
+	"reader = URL           R sends the page through a reader service, its\n"
+	"                       URL on the end (http://frogfind.com/read.php?a=)\n"
+	"print = COMMAND        p prints the page's text with it (lpr)\n"
 	"default_charset = X    a page that says nothing and isn't UTF-8 is read as X\n"
 	"                       (windows-1252; koi8-r, windows-1251, iso-8859-7, ...)\n"
 	"hide = off             show the cookie bars and ad boxes the hide list\n"
@@ -2089,6 +2100,10 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 		history_page(url);
 		return 0;
 	}
+	if (strcmp(url, "about:certificate") == 0) {
+		certificate_page(url);
+		return 0;
+	}
 	if (strncmp(url, "view-source:", 12) == 0)
 		return source_page(url + 12, url);
 	/* a page on a blocked host: said now, before HTTPS is set up for it
@@ -2226,6 +2241,9 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 	if (res.url[0])
 		snprintf(g_url, sizeof g_url, "%s", res.url);
 	finish_doc(frag);
+	g_chain_tls = res.tls;
+	if (res.tls)
+		g_chain = res.chain;
 	g_msg[0] = '\0';
 	snprintf(g_info, sizeof g_info, "%s%s  %lu KB%s%s",
 		res.tls ? "TLS" : strncmp(g_url, "gopher:", 7) == 0 ? "gopher"
@@ -3990,10 +4008,11 @@ static long sel_point(int x, int y, int row, int col, int *dir)
 
 /* the selected text: the lines' parts of it, a newline between lines,
  * pictures left out; into buf (n bytes), its length */
-static size_t sel_text(char *buf, size_t n)
+/* the page's text between offsets lo and hi, a line a line, into buf */
+static size_t page_text(char *buf, size_t n, unsigned long lo, unsigned long hi)
 {
 	const struct page *p = &g_page;
-	unsigned long lo = sel_lo(), hi = sel_hi(), ln;
+	unsigned long ln;
 	size_t len = 0;
 	int first = 1;
 
@@ -4027,6 +4046,211 @@ static size_t sel_text(char *buf, size_t n)
 	}
 	buf[len] = '\0';
 	return len;
+}
+
+static size_t sel_text(char *buf, size_t n)
+{
+	return page_text(buf, n, sel_lo(), sel_hi());
+}
+
+/* s appended to html (cap bytes), its <, > and & escaped */
+static void esc_cat(char *html, size_t cap, const char *s)
+{
+	size_t n = strlen(html);
+
+	for (; *s && n + 6 < cap; s++) {
+		if (*s == '<' || *s == '>' || *s == '&') {
+			sprintf(html + n, *s == '<' ? "&lt;" : *s == '>' ? "&gt;" : "&amp;");
+			n = strlen(html);
+		} else
+			html[n++] = *s;
+	}
+	html[n] = '\0';
+}
+
+/* about:certificate (C): the page's certificates - who the server said
+ * it was, who vouched for that, until when */
+static void certificate_page(const char *url)
+{
+	static char html[4096];
+	char line[300];
+	int i;
+
+	snprintf(html, sizeof html, "<title>The certificate</title>"
+		"<h1>The certificate</h1>");
+	if (!g_chain_tls)
+		strcat(html, "<p>The page didn't come over TLS: there is no "
+			"certificate.</p>");
+	else if (g_chain.sent == 0)
+		strcat(html, "<p>The session was resumed: the server sent no "
+			"certificate this time. It was checked when the session "
+			"began.</p>");
+	else {
+		for (i = 0; i < g_chain.ncert; i++) {
+			const struct cert_summary *c = &g_chain.cert[i];
+
+			snprintf(line, sizeof line, "<h2>%s</h2><p>",
+				i == 0 ? "The server's" : "An intermediate");
+			strcat(html, line);
+			esc_cat(html, sizeof html, c->subject[0] ? c->subject : "(no name)");
+			strcat(html, "<br>Issued by ");
+			esc_cat(html, sizeof html, c->issuer[0] ? c->issuer : "(no name)");
+			snprintf(line, sizeof line, "<br>Valid %s to %s<br>Key %s</p>",
+				c->from, c->until, c->key[0] ? c->key : "?");
+			strcat(html, line);
+		}
+		if (g_chain.sent > g_chain.ncert) {
+			snprintf(line, sizeof line, "<p>%d more certificate%s came "
+				"with them.</p>", g_chain.sent - g_chain.ncert,
+				g_chain.sent - g_chain.ncert == 1 ? "" : "s");
+			strcat(html, line);
+		}
+		if (g_chain.root[0]) {
+			strcat(html, "<h2>Vouched for by</h2><p>");
+			esc_cat(html, sizeof html, g_chain.root);
+			strcat(html, ", a root Manx trusts (manxtrust roots lists "
+				"them).</p>");
+		} else if (g_chain.anchor_at < 0)
+			strcat(html, "<p>The server's certificate was validated on an "
+				"earlier visit and remembered; the chain was not "
+				"checked again this time.</p>");
+		else
+			strcat(html, "<p>The root that vouched for it isn't among "
+				"Manx's own anchors.</p>");
+	}
+	load_string(html, url);
+}
+
+/* p: the page's text, as laid out, to the print command (print = lpr),
+ * or, with none, into a file in Downloads */
+static void print_page(void)
+{
+	char *buf;
+	size_t cap, n;
+
+	if (!g_have_page) {
+		message("No page.", NULL);
+		return;
+	}
+	cap = g_page.text_len + g_page.nlines + 2;
+	if ((buf = xmalloc(cap)) == NULL)
+		return;
+	n = page_text(buf, cap, 0, g_page.text_len + 1);
+	if (n && buf[n - 1] != '\n' && n + 1 < cap)
+		buf[n++] = '\n';
+#if !defined(_WIN32) && !defined(MANX_TOS)
+	if (g_print && *g_print) {
+		char path[600], cmd[800], what[200];
+		int rc;
+
+		if (os_datapath(path, sizeof path, "print.txt") == NULL
+			|| os_write_file(path, buf, n, 0600) < 0) {
+			message("Can't write the text to print.", NULL);
+			xfree(buf);
+			return;
+		}
+		snprintf(cmd, sizeof cmd, "%s < %s", g_print, path);
+		scr_suspend();
+		rc = system(cmd);
+		scr_resume();
+		remove(path);
+		if (rc == 0)
+			snprintf(what, sizeof what, "Printed %lu lines with %.100s.",
+				g_page.nlines, g_print);
+		else
+			snprintf(what, sizeof what, "%.100s failed (%d).", g_print, rc);
+		message("%s", what);
+		xfree(buf);
+		return;
+	}
+#endif
+	{
+		char cd[200], stem[100];
+		const char *p = g_url, *e;
+		size_t k;
+
+		/* the page's name, with .txt */
+		e = p + strcspn(p, "?#");
+		for (k = (size_t)(e - p); k > 0 && p[k - 1] != '/' && p[k - 1] != ':'; k--)
+			;
+		snprintf(stem, sizeof stem, "%.*s", (int)(e - p - (long)k), p + k);
+		if ((p = strrchr(stem, '.')) != NULL && p > stem)
+			stem[p - stem] = '\0';
+		if (!stem[0])
+			strcpy(stem, "page");
+		snprintf(cd, sizeof cd, "attachment; filename=\"%s.txt\"", stem);
+		memset(&g_dl, 0, sizeof g_dl);
+		if (dl_open(g_url, "text/plain", cd) < 0) {
+			xfree(buf);
+			return;
+		}
+	}
+	g_dl.shown = os_msec() + 100000UL;	/* (no progress: it's quick) */
+	fwrite(buf, 1, n, g_dl.f);
+	g_dl.bytes = n;
+	dl_finish(1, NULL);
+	memset(&g_dl, 0, sizeof g_dl);
+	xfree(buf);
+}
+
+/* s percent-encoded (RFC 3986's unreserved characters as they are) into
+ * out, up to its fragment; the bytes written */
+static size_t url_encode_into(char *out, size_t cap, const char *s)
+{
+	size_t n = 0;
+
+	for (; *s && *s != '#' && n + 4 < cap; s++) {
+		unsigned char c = (unsigned char)*s;
+
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			|| (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_'
+			|| c == '~')
+			out[n++] = (char)c;
+		else {
+			sprintf(out + n, "%%%02X", c);
+			n += 3;
+		}
+	}
+	out[n] = '\0';
+	return n;
+}
+
+/* R: the page through the reader service (reader = URL in the config
+ * file: FrogFind's read.php?a=, or the gateway's), which sends it back
+ * as text that fits a small machine; the page's URL goes on the end,
+ * or where %s is */
+static void reader_view(void)
+{
+	static char buf[URL_MAX];
+	const char *at, *p;
+	size_t n = 0;
+
+	if (g_reader == NULL || !*g_reader) {
+		message("No reader service set (reader = URL in the config file).", NULL);
+		return;
+	}
+	if (!g_have_page || !g_url[0] || strncmp(g_url, "about:", 6) == 0) {
+		message("This page is Manx's own.", NULL);
+		return;
+	}
+	at = strstr(g_reader, "%s");
+	if (strncmp(g_url, g_reader, at ? (size_t)(at - g_reader)
+		: strlen(g_reader)) == 0) {
+		message("This is the reader's page already.", NULL);
+		return;
+	}
+	for (p = g_reader; *p && n + 4 < sizeof buf; p++) {
+		if (at && p == at) {
+			n += url_encode_into(buf + n, sizeof buf - n, g_url);
+			p++;
+			continue;
+		}
+		buf[n++] = *p;
+	}
+	buf[n] = '\0';
+	if (at == NULL)
+		url_encode_into(buf + n, sizeof buf - n, g_url);
+	go_url(buf);
 }
 
 /* the selection to other programs: the primary selection (dragged) or
@@ -4556,7 +4780,8 @@ static int view_key(int k)
 /* --- the pop-up menu (button 3, the Menu key, Shift-F10) ----------------- */
 
 enum { M_OPEN = 1, M_NEWWIN, M_SAVELINK, M_COPYURL, M_COPY, M_SELALL, M_BACK,
-	M_FORWARD, M_RELOAD, M_HOME, M_BOOKMARK, M_SOURCE, M_SAVE };
+	M_FORWARD, M_RELOAD, M_HOME, M_BOOKMARK, M_SOURCE, M_SAVE, M_READER,
+	M_PRINT, M_CERT };
 
 /* what can be done with the link under the pointer (or the selected
  * one, from the keyboard), the selection and the page, in a menu the
@@ -4564,8 +4789,8 @@ enum { M_OPEN = 1, M_NEWWIN, M_SAVELINK, M_COPYURL, M_COPY, M_SELALL, M_BACK,
 static void context_menu(void)
 {
 	static char buf[URL_MAX];
-	const char *items[16];
-	int acts[16], n = 0, c;
+	const char *items[20];
+	int acts[20], n = 0, c;
 	long k = -1;
 
 	if (!g_have_page)
@@ -4599,6 +4824,11 @@ static void context_menu(void)
 	ITEM("Bookmark this page", M_BOOKMARK);
 	ITEM("View the source", M_SOURCE);
 	ITEM("Save the page", M_SAVE);
+	ITEM("Print", M_PRINT);
+	if (g_reader && *g_reader)
+		ITEM("Reader view", M_READER);
+	if (g_chain_tls)
+		ITEM("The certificate", M_CERT);
 #undef ITEM
 	c = scr_menu(items, n);
 	if (c < 0)
@@ -4649,6 +4879,15 @@ static void context_menu(void)
 		break;
 	case M_SAVE:
 		save_page();
+		break;
+	case M_PRINT:
+		print_page();
+		break;
+	case M_READER:
+		reader_view();
+		break;
+	case M_CERT:
+		go_url("about:certificate");
 		break;
 	}
 }
@@ -5254,6 +5493,8 @@ int main(int argc, char **argv)
 	}
 	fetch_early_requests = config_bool("early_requests", 1);
 	fetch_strip_tracking = config_bool("strip", 1);
+	g_reader = config_str("reader", NULL);
+	g_print = config_str("print", "lpr");
 	{
 		const char *px = config_str("proxy", NULL);
 		const char *np = config_str("no_proxy", NULL);
@@ -5487,6 +5728,15 @@ int main(int argc, char **argv)
 			} else
 				message(scr_metrics() ? "The text is at the end of its sizes."
 					: "Text sizes are xmanx's (^+, ^-).", NULL);
+			break;
+		case 'R':
+			reader_view();
+			break;
+		case 'C':
+			go_url("about:certificate");
+			break;
+		case 'p':
+			print_page();
 			break;
 		case 'F':
 			if (g_feed)

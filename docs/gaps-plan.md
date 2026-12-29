@@ -195,15 +195,24 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   object, which is Step 1 of docs/frontends-plan.md §3. Do Step 1 here:
   it is also what every new front end, the Macs included, builds on. L.
   Done when xmanx opens a link in a second window with its own history.
-- [ ] **4.4 The reader route** (§9): `reader = URL` and a key that sends
-  the page through FrogFind or the gateway's service. S.
+- [x] **4.4 The reader route** (§9): `reader = URL` and a key that sends
+  the page through FrogFind or the gateway's service. S. Done: `reader = URL` (FrogFind's `http://frogfind.com/read.php?a=`,
+  or the gateway's; `%s` marks the place, else the page's URL goes on the
+  end, percent-encoded); R, and "Reader view" in the menu, go there.
 - [ ] **4.5 Session restore.** The pages open at exit, reopened. S,
   after 4.3.
-- [ ] **4.6 The certificate chain on a key.** Issuer, subject, dates,
+- [x] **4.6 The certificate chain on a key.** Issuer, subject, dates,
   which root signed; the trust decision on a retro machine deserves a
-  look. S.
-- [ ] **4.7 Print.** The laid-out page as text to a file or `lpr`. S,
-  low.
+  look. S. Done: tls/certinfo.c puts the chain in words (X.500 names, dates
+  from BearSSL's day counts, the key) after each validation; the fetch
+  result carries it; C, "The certificate" in the menu, and
+  about:certificate show the server's and the intermediates, the root
+  that vouched, a resumed session or a remembered leaf; ufetch -v prints
+  it. tests/test_certinfo.c, and test_proxy.py checks a whole one.
+- [x] **4.7 Print.** The laid-out page as text to a file or `lpr`. S,
+  low. Done: p (and "Print" in the menu) sends the page's text, as laid
+  out, to `print = COMMAND` (lpr) through a temporary file; with none, or
+  on Windows and TOS/x86, into NAME.txt in Downloads.
 - A password manager is not planned.
 
 ## Round 5: text on X11

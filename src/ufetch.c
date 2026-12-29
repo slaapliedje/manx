@@ -184,6 +184,17 @@ int main(int argc, char **argv)
 				fprintf(stderr, ", reconnected after validating");
 			fprintf(stderr, "\n");
 		}
+		if (res.tls && res.chain.ncert) {
+			const struct cert_summary *cs = &res.chain.cert[0];
+
+			fprintf(stderr, "  certificate: %s, by %s, %s to %s, %s\n",
+				cs->subject, cs->issuer, cs->from, cs->until, cs->key);
+			if (res.chain.root[0])
+				fprintf(stderr, "  root: %s (%d sent)\n", res.chain.root,
+					res.chain.sent);
+			else if (res.chain.anchor_at < 0)
+				fprintf(stderr, "  root: not checked again (a known leaf)\n");
+		}
 		fprintf(stderr, "  first byte %lu ms, body %lu ms", res.t_first, res.t_body);
 		if (res.t_body)
 			fprintf(stderr, " (%lu KB/s)", (unsigned long)res.body_bytes / 1024

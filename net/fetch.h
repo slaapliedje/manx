@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 #include "url.h"
+#include "certinfo.h"
 
 #define FETCH_MAX_REDIRECTS	10
 
@@ -42,6 +43,7 @@ struct fetch_result {
 		reconnected;
 	unsigned tls_suite;
 	unsigned long t_dns, t_connect, t_handshake, t_verify, t_first, t_body;
+	struct chain_info chain;	/* its certificates (certinfo.h) */
 	char error[200];		/* set when fetch fails */
 };
 
