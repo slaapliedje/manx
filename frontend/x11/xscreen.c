@@ -3231,11 +3231,26 @@ static int key_of(XKeyEvent *e)
 #ifdef XK_KP_Insert		/* (R6) */
 		case XK_KP_Insert: return K_ZOOM0;
 #endif
+		case XK_t: case XK_T: return K_NEWTAB;
+		case XK_w: case XK_W: return K_CLOSETAB;
+		case XK_Tab: return (e->state & ShiftMask) ? K_PREVTAB : K_NEXTTAB;
+#ifdef XK_ISO_Left_Tab
+		case XK_ISO_Left_Tab: return K_PREVTAB;
+#endif
+		case XK_Prior: return K_PREVTAB;
+		case XK_Next: return K_NEXTTAB;
+#ifdef XK_KP_Prior		/* (R6) */
+		case XK_KP_Prior: return K_PREVTAB;
+		case XK_KP_Next: return K_NEXTTAB;
+#endif
 		}
 	if (e->state & Mod1Mask)
 		switch (ks) {
 		case XK_Left: return K_BACK;
 		case XK_Right: return K_FORWARD;
+		case XK_1: case XK_2: case XK_3: case XK_4: case XK_5:
+		case XK_6: case XK_7: case XK_8: case XK_9:
+			return K_TAB1 + (int)(ks - XK_1);
 		case XK_Home:
 #ifdef XK_KP_Home		/* (R6) */
 		case XK_KP_Home:
@@ -3663,16 +3678,18 @@ static int event(void)
 			return -1;
 		}
 		/* the middle button, or Shift and the first, on the page: a
-		 * link in a new window */
+		 * link in a new window; Ctrl and the first: in a new tab */
 		if ((ev.xbutton.button == Button2 || (ev.xbutton.button == Button1
-				&& (ev.xbutton.state & ShiftMask)))
+				&& (ev.xbutton.state & (ShiftMask | ControlMask))))
 			&& y >= gy && x >= gx && x < sb_x) {
 			scr_mouse_row = (y - gy) / ch;
 			scr_mouse_col = (x - gx) / cw;
 			scr_mouse_x = x - pane_x() - PANE_IN;
 			scr_mouse_y = y - pane_y();
-			return scr_mouse_row < scr_rows && scr_mouse_col < scr_cols
-				? K_MOUSE2 : -1;
+			if (scr_mouse_row >= scr_rows || scr_mouse_col >= scr_cols)
+				return -1;
+			return ev.xbutton.button == Button1
+				&& (ev.xbutton.state & ControlMask) ? K_MOUSETAB : K_MOUSE2;
 		}
 		/* button 3 on the page: the menu */
 		if (ev.xbutton.button == Button3 && y >= gy && x >= gx && x < sb_x) {

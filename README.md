@@ -280,7 +280,11 @@ work beside Lynx's: F5 or Ctrl-R reloads, Ctrl-L or F6 edits the URL,
 Ctrl-F finds and F3 finds again, Alt-Left and Alt-Right go back and
 forward, Alt-Home goes to the home page, Ctrl-D bookmarks, Ctrl-H shows the history, Ctrl-U the source,
 Ctrl-S saves the page, Ctrl-plus and Ctrl-minus change the text's size
-(Ctrl-0 puts it back), Ctrl-Q quits. Dragging over text selects it
+(Ctrl-0 puts it back), Ctrl-Q quits. Ctrl-T opens a tab, Ctrl-W closes
+it, Ctrl-Tab and Ctrl-Shift-Tab (or Ctrl-PgDn and Ctrl-PgUp) move among
+the tabs, Alt-1 to Alt-9 pick one, and Ctrl and a click opens the link
+in a new tab; with two or more tabs the title row names them, a click
+there shows one and the middle button closes it. Dragging over text selects it
 (under X the middle button pastes it elsewhere), Ctrl-C copies it, or
 with nothing selected the link's URL or the page's, Ctrl-A selects the
 whole page and Esc lets a selection go. The right button opens a menu
@@ -292,7 +296,15 @@ R6.3), headings bigger, italics italic.
 A link to something that isn't a page (a PDF, an archive, a program)
 saves it in your Downloads directory when followed, as does `d` on any
 link and `s` on the page itself; a picture asked for by itself gets a
-page of its own. `\` shows a page's source, `H` the pages of this run.
+page of its own. `\` shows a page's source, `H` the pages of this tab.
+
+Tabs, in the terminal too: `t` opens the selected link in a new tab (or
+the home page), `x` closes the tab, `{` and `}` go to the one before and
+after, `T` lists them. Each tab keeps its own history; only the tab shown
+holds a page, the others sleep and get theirs back from the cache when
+switched to, so a small machine pays for one page at a time. With
+`restore = on` a run started without a URL opens the last run's tabs
+again.
 
 On Atari System V
 it opens `$DISPLAY` over TCP (`:0` becomes `thishost:0`), because AMIX's
@@ -303,8 +315,9 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 
 | key | |
 |---|---|
-| `home` | the home page: `~`, `xmanx`'s Home button and Alt-Home (`about:start`) |
+| `home` | the home page: `~`, `xmanx`'s Home button and Alt-Home (`about:start`); in the environment it is `MANX_HOMEPAGE`, since `MANX_HOME` names the directory |
 | `start` | the page a run starts on (the home page) |
+| `restore` | `on`: a run started without a URL opens the last run's tabs again (off) |
 | `search` | where words typed at `g` go (DuckDuckGo Lite) |
 | `charset` | the terminal's: `utf-8`, `latin1`, `ascii` (otherwise the terminal is asked) |
 | `default_charset` | what a page that says nothing and isn't UTF-8 is read as (`windows-1252`; `koi8-r`, `windows-1251`, `iso-8859-7`, ...) |

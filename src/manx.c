@@ -88,7 +88,9 @@ static int g_have_forms;
 static const char *g_search = SEARCH_URL;
 static const char *g_home = "about:start";	/* ~, the Home button */
 static const char *g_reader;		/* R: the reader service's URL */
+#if !defined(_WIN32) && !defined(MANX_TOS)
 static const char *g_print;		/* p: the command the page's text goes to */
+#endif
 static struct chain_info g_chain;	/* C: the page's certificates */
 static int g_chain_tls;			/* the page came over TLS */
 static void certificate_page(const char *url);
@@ -160,8 +162,21 @@ struct hist {
 	char *post_key;			/* its answer in the cache */
 	char *frames;			/* a page of frames: what each showed */
 };
-static struct hist g_hist[HIST_MAX];
-static int g_nhist, g_hpos = -1;
+/* a tab: a history of its own. The page shown is the current tab's;
+ * the others sleep, holding only their history, and a tab switched to
+ * gets its page back as going back does (from the cache when it is
+ * there), so that a small machine pays for one page at a time. */
+#define TABS_MAX	8
+struct tab {
+	struct hist hist[HIST_MAX];
+	int nhist, hpos;
+};
+static struct tab *g_tabs[TABS_MAX];
+static int g_ntabs, g_tab;
+static struct tab *T;			/* the current tab */
+static int g_tab_w;			/* a tab's columns on the title row */
+static int g_restore;			/* config restore: last run's tabs again */
+static void session_save(void);
 
 /* the trusted roots' PEM bundle (the cafile setting, or one where the
  * system keeps one), whether TLS has anchors, and whether this run has
@@ -190,6 +205,10 @@ static unsigned long sel_hi(void);
 static void https_setup(void);
 static void refresh_plan(const char *content);
 static void feed_hint(int status);
+static int menu(const char *title, char **items, int n, int cur);
+static int link_url(long k, char *buf, size_t n);
+static size_t ch_prev(const char *b, size_t pos);
+static void tab_note_title(void);
 
 /* a plain line's height, in the screen's units */
 static int plain_h(void)
@@ -710,6 +729,46 @@ static void draw_status(void)
 	scr_put(r, 0, buf, (int)strlen(buf), 0);
 }
 
+/* what the title row calls tab t: its page's title, else its URL */
+static const char *tab_label(const struct tab *t)
+{
+	const char *s = "";
+
+	if (t == T && g_have_page)
+		s = doc_title(&g_doc);
+	if (!*s && t->hpos >= 0) {
+		const struct hist *h = &t->hist[t->hpos];
+
+		s = h->title && h->title[0] ? h->title : h->url;
+	}
+	return s ? s : "";
+}
+
+/* the tabs on the title row, in width columns: each one's number and
+ * title, the current one plain among the reversed others */
+static void draw_tabs(int width)
+{
+	int i, col = 0;
+	char lab[200], buf[220];
+
+	g_tab_w = width / g_ntabs;
+	if (g_tab_w < 4)
+		g_tab_w = 4;
+	for (i = 0; i < g_ntabs && col < width; i++) {
+		int a = g_tabs[i] == T ? CA_BOLD : CA_REV;
+		size_t n;
+
+		to_term(tab_label(g_tabs[i]), lab, sizeof lab);
+		snprintf(buf, sizeof buf, " %d %s", i + 1, lab);
+		n = strlen(buf);
+		while (n > 0 && text_cols(buf, n) > g_tab_w - 1)
+			n = ch_prev(buf, n);
+		scr_fill(0, col, g_tab_w, ' ', a);
+		scr_put(0, col, buf, (int)n, a);
+		col += g_tab_w;
+	}
+}
+
 static void draw(int full)
 {
 	char title[300], pos[40];
@@ -732,7 +791,10 @@ static void draw(int full)
 		snprintf(pos, sizeof pos, " loading %lu KB", g_bytes / 1024);
 	scr_fill(0, 0, scr_cols, ' ', CA_REV);
 	n = (int)strlen(pos);
-	scr_put(0, 0, title, (int)strlen(title), CA_REV | CA_BOLD);
+	if (g_ntabs > 1)
+		draw_tabs(scr_cols - n);
+	else
+		scr_put(0, 0, title, (int)strlen(title), CA_REV | CA_BOLD);
 	scr_put(0, scr_cols - n, pos, n, CA_REV);
 	scr_title(title);
 	if (g_have_page && scr_metrics() && g_page.heights) {
@@ -805,7 +867,7 @@ static void draw(int full)
 	/* the window's controls, where there are any */
 	scr_url(g_url);
 	scr_scroll(g_top, rows, g_have_page ? (long)g_page.nlines : 0);
-	scr_state(g_hpos > 0, g_hpos + 1 < g_nhist, g_loading || g_img_busy
+	scr_state(T->hpos > 0, T->hpos + 1 < T->nhist, g_loading || g_img_busy
 		|| g_css_busy);
 	scr_cursor(-1, -1);
 	scr_flush(full);
@@ -1544,6 +1606,9 @@ static const char help_html[] =
 	"               saved when followed: PDFs, archives...)\n"
 	"w              xmanx: the link in a new window (also the middle\n"
 	"               button, or Shift and a click)\n"
+	"t              the link in a new tab (none selected: the home page)\n"
+	"x              close the tab       { }      the tab before, after\n"
+	"T              the tabs as a list\n"
 	"R              the page through the reader service (reader = URL)\n"
 	"p              print the page's text (print = lpr; else a file)\n"
 	"C              the page's certificate: who vouched for the server\n"
@@ -1553,7 +1618,11 @@ static const char help_html[] =
 	"</pre><p>In xmanx, a desktop browser's keys work too: F5 or ^R "
 	"reloads, ^L or F6 edits the URL, ^F finds and F3 finds again, "
 	"Alt-Left and Alt-Right (or the mouse's back and forward buttons) "
-	"go back and forward, Alt-Home goes to the home page, ^D bookmarks, ^H is the history, ^U the "
+	"go back and forward, Alt-Home goes to the home page, ^T opens a tab, "
+	"^W closes it, ^Tab and ^Shift-Tab (or ^PgDn, ^PgUp) move among the "
+	"tabs, Alt-1 to Alt-9 pick one, and Ctrl and a click opens the link "
+	"in a new tab (a click on a tab's name in the title row shows it, "
+	"the middle button there closes it), ^D bookmarks, ^H is the history, ^U the "
 	"source, ^S saves, ^+ and ^- change the text's size (^0: as it "
 	"was), ^Q quits. The pointer over a link shows where it goes; "
 	"dragging over text selects it (the middle button pastes it under "
@@ -1568,7 +1637,9 @@ static const char help_html[] =
 	"button. A text area opens in $EDITOR (vi).</p>"
 	"<h1>Settings</h1><p>In ~/.manx/config, one <i>key = value</i> a line "
 	"(or as MANX_KEY in the environment):</p><pre>"
-	"home = URL             the home page (~, the Home button; about:start)\n"
+	"home = URL             the home page (~, the Home button; about:start;\n"
+	"                       MANX_HOMEPAGE in the environment: MANX_HOME is\n"
+	"                       the directory the files are in)\n"
 	"start = URL            the start page (the home page)\n"
 	"search = URL           where g sends words (DuckDuckGo Lite)\n"
 	"charset = utf-8        the terminal's: utf-8, latin1, ascii\n"
@@ -1589,6 +1660,8 @@ static const char help_html[] =
 	"reader = URL           R sends the page through a reader service, its\n"
 	"                       URL on the end (http://frogfind.com/read.php?a=)\n"
 	"print = COMMAND        p prints the page's text with it (lpr)\n"
+	"restore = on           a run started without a URL opens the last\n"
+	"                       run's tabs again\n"
 	"default_charset = X    a page that says nothing and isn't UTF-8 is read as X\n"
 	"                       (windows-1252; koi8-r, windows-1251, iso-8859-7, ...)\n"
 	"hide = off             show the cookie bars and ad boxes the hide list\n"
@@ -2203,8 +2276,8 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 
 		dl_finish(rc == 0 && !g_dl.stopped && !g_dl.failed, res.error);
 		snprintf(said, sizeof said, "%s", g_msg);
-		if (g_hpos >= 0) {
-			struct hist *h = &g_hist[g_hpos];
+		if (T->hpos >= 0) {
+			struct hist *h = &T->hist[T->hpos];
 
 			reload_entry(h, L_HISTORY);
 			scroll_to(h->top);
@@ -2271,9 +2344,9 @@ static int load(const char *url_in, const struct fetch_opts *opts, int mode,
 
 static void hist_save_pos(void)
 {
-	if (g_hpos >= 0) {
-		g_hist[g_hpos].top = g_top;
-		g_hist[g_hpos].sel = g_sel;
+	if (T && T->hpos >= 0) {
+		T->hist[T->hpos].top = g_top;
+		T->hist[T->hpos].sel = g_sel;
 	}
 }
 
@@ -2291,20 +2364,20 @@ static void hist_push(const char *url)
 	int i;
 
 	/* forward history is dropped when a new page is visited */
-	for (i = g_hpos + 1; i < g_nhist; i++)
-		hist_free(&g_hist[i]);
-	g_nhist = g_hpos + 1;
-	if (g_nhist == HIST_MAX) {
-		hist_free(&g_hist[0]);
-		memmove(g_hist, g_hist + 1, (HIST_MAX - 1) * sizeof g_hist[0]);
-		g_nhist--;
+	for (i = T->hpos + 1; i < T->nhist; i++)
+		hist_free(&T->hist[i]);
+	T->nhist = T->hpos + 1;
+	if (T->nhist == HIST_MAX) {
+		hist_free(&T->hist[0]);
+		memmove(T->hist, T->hist + 1, (HIST_MAX - 1) * sizeof T->hist[0]);
+		T->nhist--;
 	}
-	memset(&g_hist[g_nhist], 0, sizeof g_hist[0]);
-	g_hist[g_nhist].url = xstrdup(url);
-	g_hist[g_nhist].title = xstrdup(g_have_page ? doc_title(&g_doc) : "");
-	g_hist[g_nhist].frames = g_frames ? xstrdup(g_frames) : NULL;
-	g_hist[g_nhist].sel = -1;
-	g_hpos = g_nhist++;
+	memset(&T->hist[T->nhist], 0, sizeof T->hist[0]);
+	T->hist[T->nhist].url = xstrdup(url);
+	T->hist[T->nhist].title = xstrdup(g_have_page ? doc_title(&g_doc) : "");
+	T->hist[T->nhist].frames = g_frames ? xstrdup(g_frames) : NULL;
+	T->hist[T->nhist].sel = -1;
+	T->hpos = T->nhist++;
 }
 
 /* go to a new URL */
@@ -2369,10 +2442,10 @@ static void visit_post(const char *url, char *body, size_t len,
 		return;
 	}
 	hist_push(g_url);
-	g_hist[g_hpos].post_key = xstrdup(key);
-	g_hist[g_hpos].post_body = body;	/* the history keeps it */
-	g_hist[g_hpos].post_len = len;
-	snprintf(g_hist[g_hpos].post_type, sizeof g_hist[g_hpos].post_type,
+	T->hist[T->hpos].post_key = xstrdup(key);
+	T->hist[T->hpos].post_body = body;	/* the history keeps it */
+	T->hist[T->hpos].post_len = len;
+	snprintf(T->hist[T->hpos].post_type, sizeof T->hist[T->hpos].post_type,
 		"%s", type);
 }
 
@@ -2413,13 +2486,13 @@ static void back(void)
 {
 	struct hist *h;
 
-	if (g_hpos <= 0) {
+	if (T->hpos <= 0) {
 		message("Already at the first page.", NULL);
 		return;
 	}
 	hist_save_pos();
-	g_hpos--;
-	h = &g_hist[g_hpos];
+	T->hpos--;
+	h = &T->hist[T->hpos];
 	reload_entry(h, L_HISTORY);
 	scroll_to(h->top);
 	if (link_visible(h->sel))
@@ -2430,17 +2503,272 @@ static void forward(void)
 {
 	struct hist *h;
 
-	if (g_hpos + 1 >= g_nhist) {
+	if (T->hpos + 1 >= T->nhist) {
 		message("No page to go forward to.", NULL);
 		return;
 	}
 	hist_save_pos();
-	g_hpos++;
-	h = &g_hist[g_hpos];
+	T->hpos++;
+	h = &T->hist[T->hpos];
 	reload_entry(h, L_HISTORY);
 	scroll_to(h->top);
 	if (link_visible(h->sel))
 		g_sel = h->sel;
+}
+
+/* --- tabs ------------------------------------------------------------- */
+
+static struct tab *tab_alloc(void)
+{
+	struct tab *t = xmalloc(sizeof *t);
+
+	if (t) {
+		memset(t, 0, sizeof *t);
+		t->hpos = -1;
+	}
+	return t;
+}
+
+/* the current tab's page is in: its history entry's title is the page's
+ * (what the title row calls the tab while it sleeps) */
+static void tab_note_title(void)
+{
+	struct hist *h;
+
+	if (T == NULL || T->hpos < 0 || !g_have_page)
+		return;
+	h = &T->hist[T->hpos];
+	xfree(h->title);
+	h->title = xstrdup(doc_title(&g_doc));
+}
+
+/* show tab n: its page again, as going back shows one */
+static void tab_switch(int n)
+{
+	struct hist *h;
+
+	if (n < 0 || n >= g_ntabs || g_tabs[n] == T)
+		return;
+	hist_save_pos();
+	tab_note_title();
+	g_tab = n;
+	T = g_tabs[n];
+	if (T->hpos < 0) {
+		visit(g_home);
+		return;
+	}
+	h = &T->hist[T->hpos];
+	reload_entry(h, L_HISTORY);
+	scroll_to(h->top);
+	if (link_visible(h->sel))
+		g_sel = h->sel;
+	tab_note_title();
+}
+
+/* the tab after this one (dir 1) or before it, round the end */
+static void tab_step(int dir)
+{
+	if (g_ntabs < 2) {
+		message("One tab (t opens another).", NULL);
+		return;
+	}
+	tab_switch((g_tab + dir + g_ntabs) % g_ntabs);
+}
+
+/* a new tab after this one, showing url (the home page when NULL) */
+static void tab_new(const char *url)
+{
+	struct tab *t;
+	int i;
+
+	if (g_ntabs >= TABS_MAX) {
+		message("No more tabs (x closes this one).", NULL);
+		return;
+	}
+	if ((t = tab_alloc()) == NULL)
+		return;
+	hist_save_pos();
+	tab_note_title();
+	for (i = g_ntabs; i > g_tab + 1; i--)
+		g_tabs[i] = g_tabs[i - 1];
+	g_tabs[++g_tab] = t;
+	g_ntabs++;
+	T = t;
+	visit(url && *url ? url : g_home);
+	if (T->hpos < 0)		/* (a file, saved: the page shown all the same) */
+		hist_push(g_url);
+}
+
+/* link k (the selected one, or the one clicked) in a new tab; none: the
+ * home page */
+static void tab_new_link(long k)
+{
+	static char buf[URL_MAX];
+
+	if (k < 0 || (unsigned long)k >= g_page.nlinks
+		|| g_page.links[k].kind != LK_HREF) {
+		tab_new(NULL);
+		return;
+	}
+	if (link_url(k, buf, sizeof buf) < 0) {
+		message("That link's URL is not usable.", NULL);
+		return;
+	}
+	tab_new(buf);
+}
+
+/* close tab n; the current one closed, the one to its right takes its
+ * place, else the left */
+static void tab_close_n(int n)
+{
+	struct tab *t;
+	int i, cur = n == g_tab;
+
+	if (n < 0 || n >= g_ntabs)
+		return;
+	if (g_ntabs <= 1) {
+		message("This is the only tab (q quits).", NULL);
+		return;
+	}
+	t = g_tabs[n];
+	for (i = 0; i < t->nhist; i++)
+		hist_free(&t->hist[i]);
+	xfree(t);
+	for (i = n; i + 1 < g_ntabs; i++)
+		g_tabs[i] = g_tabs[i + 1];
+	g_tabs[--g_ntabs] = NULL;
+	if (cur) {
+		T = NULL;
+		g_tab = -1;
+		tab_switch(n < g_ntabs ? n : g_ntabs - 1);
+	} else if (n < g_tab)
+		g_tab--;
+}
+
+/* a click on the title row's tabs (col): the tab there shown, or (the
+ * middle button) closed */
+static void tab_click(int col, int close)
+{
+	int n = g_tab_w > 0 ? col / g_tab_w : -1;
+
+	if (n < 0 || n >= g_ntabs)
+		return;
+	if (close)
+		tab_close_n(n);
+	else
+		tab_switch(n);
+}
+
+/* T: the tabs as a list to choose from */
+static void tab_menu(void)
+{
+	char *items[TABS_MAX];
+	char line[160];
+	int i, n, pick;
+
+	if (g_ntabs < 2) {
+		message("One tab (t opens another).", NULL);
+		return;
+	}
+	for (n = 0; n < g_ntabs; n++) {
+		snprintf(line, sizeof line, "%d  %.120s", n + 1, tab_label(g_tabs[n]));
+		if ((items[n] = xstrdup(line)) == NULL)
+			break;
+	}
+	if (n == 0)
+		return;
+	pick = menu("Tabs:", items, n, g_tab < n ? g_tab : 0);
+	for (i = 0; i < n; i++)
+		xfree(items[i]);
+	if (pick >= 0)
+		tab_switch(pick);
+}
+
+/* --- the session: the tabs, kept for the next run (restore = on) -------- */
+
+/* the tabs' pages into ~/.manx/session: the current tab's number, then
+ * a URL a line */
+static void session_save(void)
+{
+	char path[600], *buf;
+	size_t cap = 32, n;
+	int i;
+
+	if (!g_restore || os_datapath(path, sizeof path, "session") == NULL)
+		return;
+	for (i = 0; i < g_ntabs; i++)
+		if (g_tabs[i]->hpos >= 0)
+			cap += strlen(g_tabs[i]->hist[g_tabs[i]->hpos].url) + 2;
+	if ((buf = xmalloc(cap)) == NULL)
+		return;
+	n = (size_t)sprintf(buf, "%d\n", g_tab + 1);
+	for (i = 0; i < g_ntabs; i++) {
+		const struct tab *t = g_tabs[i];
+
+		if (t->hpos >= 0)
+			n += (size_t)sprintf(buf + n, "%s\n", t->hist[t->hpos].url);
+	}
+	os_write_file(path, buf, n, 0600);
+	xfree(buf);
+}
+
+/* between keys: the session file again when the tabs or the page changed */
+static void session_note(void)
+{
+	static char last[URL_MAX + 40];
+	char now[URL_MAX + 40];
+
+	if (!g_restore)
+		return;
+	snprintf(now, sizeof now, "%d/%d %s", g_tab, g_ntabs, g_url);
+	if (strcmp(now, last) == 0)
+		return;
+	strcpy(last, now);
+	session_save();
+}
+
+/* the last run's tabs, from the session file: 1 when there were any
+ * (the current one's page is shown, the others sleep) */
+static int session_restore(void)
+{
+	char path[600], *p, *e;
+	unsigned char *data;
+	size_t n;
+	int cur;
+
+	if (!g_restore || os_datapath(path, sizeof path, "session") == NULL
+		|| (data = os_read_file(path, &n)) == NULL)
+		return 0;
+	p = (char *)data;
+	p[n] = '\0';
+	cur = atoi(p);
+	p = strchr(p, '\n');
+	for (p = p ? p + 1 : ""; *p && g_ntabs < TABS_MAX; p = e ? e + 1 : "") {
+		struct tab *t;
+
+		if ((e = strchr(p, '\n')) != NULL)
+			*e = '\0';
+		if (*p == '\0' || (strncmp(p, "http://", 7) && strncmp(p, "https://", 8)
+				&& strncmp(p, "gopher://", 9) && strncmp(p, "file:", 5)
+				&& strncmp(p, "about:", 6)))
+			continue;
+		if ((t = tab_alloc()) == NULL)
+			break;
+		t->hist[0].url = xstrdup(p);
+		t->hist[0].title = xstrdup("");
+		t->hist[0].sel = -1;
+		t->nhist = 1;
+		t->hpos = 0;
+		g_tabs[g_ntabs++] = t;
+	}
+	xfree(data);
+	if (g_ntabs == 0)
+		return 0;
+	g_tab = cur >= 1 && cur <= g_ntabs ? cur - 1 : 0;
+	T = g_tabs[g_tab];
+	reload_entry(&T->hist[0], L_HISTORY);
+	tab_note_title();
+	return 1;
 }
 
 /* --- links ----------------------------------------------------------- */
@@ -2589,11 +2917,11 @@ static void do_refresh(void)
 	g_refreshing = 1;
 	load(url, NULL, L_NORMAL, NULL);
 	g_refreshing = 0;
-	if (g_hpos < 0) {
+	if (T->hpos < 0) {
 		hist_push(g_url);
 		return;
 	}
-	h = &g_hist[g_hpos];
+	h = &T->hist[T->hpos];
 	hist_free(h);
 	memset(h, 0, sizeof *h);
 	h->url = xstrdup(g_url);
@@ -3859,7 +4187,7 @@ static void link_new_window(long k)
 		return;
 	}
 	if (scr_metrics() == NULL) {
-		message("New windows are xmanx's.", NULL);
+		message("New windows are xmanx's (t: the link in a new tab).", NULL);
 		return;
 	}
 	prog = update_self();
@@ -4513,23 +4841,23 @@ static void history_page(const char *url)
 	char *html, *eu, *et;
 	int i;
 
-	for (i = 0; i < g_nhist; i++)
-		n += 6 * (strlen(g_hist[i].url) + (g_hist[i].title ?
-			strlen(g_hist[i].title) : 0)) + 120;
+	for (i = 0; i < T->nhist; i++)
+		n += 6 * (strlen(T->hist[i].url) + (T->hist[i].title ?
+			strlen(T->hist[i].title) : 0)) + 120;
 	html = xmalloc(n);
 	eu = xmalloc(6 * URL_MAX + 8);
 	et = xmalloc(6 * URL_MAX + 8);
 	o += (size_t)sprintf(html + o, "<title>History</title><h1>History</h1>"
-		"<p>The pages of this run, the latest first.</p><ol>");
-	for (i = g_nhist - 1; i >= 0; i--) {
-		const struct hist *h = &g_hist[i];
+		"<p>The pages of this tab, the latest first.</p><ol>");
+	for (i = T->nhist - 1; i >= 0; i--) {
+		const struct hist *h = &T->hist[i];
 		const char *t = h->title && h->title[0] ? h->title : h->url;
 
 		html_escape(h->url, eu, 6 * URL_MAX + 8);
 		html_escape(t, et, 6 * URL_MAX + 8);
 		o += (size_t)sprintf(html + o, "<li><a href=\"%s\">%s</a>%s<br>"
 			"<small>%s</small></li>", eu, et,
-			i == g_hpos ? " (this page)" : "", eu);
+			i == T->hpos ? " (this page)" : "", eu);
 	}
 	sprintf(html + o, "</ol>");
 	load_string(html, url);
@@ -4781,7 +5109,7 @@ static int view_key(int k)
 
 enum { M_OPEN = 1, M_NEWWIN, M_SAVELINK, M_COPYURL, M_COPY, M_SELALL, M_BACK,
 	M_FORWARD, M_RELOAD, M_HOME, M_BOOKMARK, M_SOURCE, M_SAVE, M_READER,
-	M_PRINT, M_CERT };
+	M_PRINT, M_CERT, M_NEWTAB, M_TABNEW, M_TABCLOSE };
 
 /* what can be done with the link under the pointer (or the selected
  * one, from the keyboard), the selection and the page, in a menu the
@@ -4789,8 +5117,8 @@ enum { M_OPEN = 1, M_NEWWIN, M_SAVELINK, M_COPYURL, M_COPY, M_SELALL, M_BACK,
 static void context_menu(void)
 {
 	static char buf[URL_MAX];
-	const char *items[20];
-	int acts[20], n = 0, c;
+	const char *items[24];
+	int acts[24], n = 0, c;
 	long k = -1;
 
 	if (!g_have_page)
@@ -4805,6 +5133,7 @@ static void context_menu(void)
 #define ITEM(s, a) (items[n] = (s), acts[n++] = (a))
 	if (k >= 0) {
 		ITEM("Open the link", M_OPEN);
+		ITEM("Open it in a new tab", M_NEWTAB);
 		ITEM("Open it in a new window", M_NEWWIN);
 		ITEM("Save the link's file", M_SAVELINK);
 		ITEM("Copy the link's URL", M_COPYURL);
@@ -4814,12 +5143,16 @@ static void context_menu(void)
 		ITEM("Copy", M_COPY);
 	ITEM("Select all", M_SELALL);
 	ITEM("", 0);
-	if (g_hpos > 0)
+	if (T->hpos > 0)
 		ITEM("Back", M_BACK);
-	if (g_hpos + 1 < g_nhist)
+	if (T->hpos + 1 < T->nhist)
 		ITEM("Forward", M_FORWARD);
 	ITEM("Reload", M_RELOAD);
 	ITEM("Home", M_HOME);
+	ITEM("", 0);
+	ITEM("New tab", M_TABNEW);
+	if (g_ntabs > 1)
+		ITEM("Close this tab", M_TABCLOSE);
 	ITEM("", 0);
 	ITEM("Bookmark this page", M_BOOKMARK);
 	ITEM("View the source", M_SOURCE);
@@ -4842,6 +5175,15 @@ static void context_menu(void)
 		break;
 	case M_NEWWIN:
 		link_new_window(k);
+		break;
+	case M_NEWTAB:
+		tab_new_link(k);
+		break;
+	case M_TABNEW:
+		tab_new(NULL);
+		break;
+	case M_TABCLOSE:
+		tab_close_n(g_tab);
 		break;
 	case M_SAVELINK:
 		if (link_url(k, buf, sizeof buf) >= 0)
@@ -5494,7 +5836,10 @@ int main(int argc, char **argv)
 	fetch_early_requests = config_bool("early_requests", 1);
 	fetch_strip_tracking = config_bool("strip", 1);
 	g_reader = config_str("reader", NULL);
+#if !defined(_WIN32) && !defined(MANX_TOS)
 	g_print = config_str("print", "lpr");
+#endif
+	g_restore = config_bool("restore", 0);
 	{
 		const char *px = config_str("proxy", NULL);
 		const char *np = config_str("no_proxy", NULL);
@@ -5563,10 +5908,21 @@ int main(int argc, char **argv)
 		typed(start, go, sizeof go);
 		start = go;
 	}
-	visit(start);
+	/* (restore = on: the last run's tabs, when no URL was given) */
+	if (a < argc || !session_restore()) {
+		if ((g_tabs[0] = tab_alloc()) == NULL) {
+			scr_close();
+			fprintf(stderr, "manx: out of memory\n");
+			return 1;
+		}
+		g_ntabs = 1;
+		T = g_tabs[0];
+		visit(start);
+	}
 	while (!quit) {
 		int k;
 
+		session_note();
 		if (refresh_left() == 0) {
 			do_refresh();
 			continue;
@@ -5630,6 +5986,10 @@ int main(int argc, char **argv)
 			quit = 1;
 			break;
 		case K_MOUSE:
+			if (g_ntabs > 1 && scr_mouse_row == 0) {
+				tab_click(scr_mouse_col, 0);
+				break;
+			}
 			if (sel_any()) {
 				sel_clear();
 				draw(0);
@@ -5637,8 +5997,20 @@ int main(int argc, char **argv)
 			click(scr_mouse_row, scr_mouse_col);
 			break;
 		case K_MOUSE2:
+			if (g_ntabs > 1 && scr_mouse_row == 0) {
+				tab_click(scr_mouse_col, 1);
+				break;
+			}
 			click2();
 			break;
+		case K_MOUSETAB: {
+			long lk = scr_metrics() ? link_at_px(scr_mouse_x, scr_mouse_y, 0)
+				: link_at(scr_mouse_row, scr_mouse_col);
+
+			if (lk >= 0)
+				tab_new_link(lk);
+			break;
+		}
 		case K_DRAG:
 			drag_moved(0);
 			break;
@@ -5693,8 +6065,8 @@ int main(int argc, char **argv)
 			{
 				long t = g_top;
 
-				if (g_hpos >= 0 && g_hist[g_hpos].post_body)
-					reload_entry(&g_hist[g_hpos], L_RELOAD);
+				if (T->hpos >= 0 && T->hist[T->hpos].post_body)
+					reload_entry(&T->hist[T->hpos], L_RELOAD);
 				else
 					load(g_url, NULL, L_RELOAD, NULL);
 				scroll_to(t);
@@ -5728,6 +6100,24 @@ int main(int argc, char **argv)
 			} else
 				message(scr_metrics() ? "The text is at the end of its sizes."
 					: "Text sizes are xmanx's (^+, ^-).", NULL);
+			break;
+		case 't':
+			tab_new_link(link_visible(g_sel) && g_sel_shown ? g_sel : -1);
+			break;
+		case K_NEWTAB:
+			tab_new(NULL);
+			break;
+		case 'x': case K_CLOSETAB:
+			tab_close_n(g_tab);
+			break;
+		case '}': case K_NEXTTAB:
+			tab_step(1);
+			break;
+		case '{': case K_PREVTAB:
+			tab_step(-1);
+			break;
+		case 'T':
+			tab_menu();
 			break;
 		case 'R':
 			reader_view();
@@ -5777,9 +6167,12 @@ int main(int argc, char **argv)
 		case -1:
 			break;
 		default:
+			if (k >= K_TAB1 && k <= K_TAB9)
+				tab_switch(k - K_TAB1);
 			break;
 		}
 	}
+	session_save();
 	pagejs_end();			/* (its dump, if asked for) */
 	scr_close();
 	conn_close_all();

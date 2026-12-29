@@ -190,17 +190,30 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
   vero_*, wickedid, srsltid, _ga, _gl, rb_clickid, s_cid (net/url.c)
   taken out of every URL visited (the command line's too), redirected
   to and copied; `strip = off`. tests/test_url.c.
-- [ ] **4.3 Tabs, or windows.** The page state in src/manx.c is global;
+- [x] **4.3 Tabs, or windows.** The page state in src/manx.c is global;
   more than one page means the browser as a library with a session
   object, which is Step 1 of docs/frontends-plan.md §3. Do Step 1 here:
   it is also what every new front end, the Macs included, builds on. L.
   Done when xmanx opens a link in a second window with its own history.
+  Done as tabs that sleep, in manx and xmanx alike: a tab is a history
+  of its own; only the tab shown holds a page, and a tab switched to
+  gets its back as going back does (from the cache when it is there),
+  so a small machine pays for one page at a time. t, x, { }, T, the
+  title row names the tabs; xmanx: ^T, ^W, ^Tab, ^PgUp/^PgDn, Alt-1..9,
+  Ctrl and a click, clicks on the title row. Step 1 is *not* done: it
+  was not what tabs needed. The page's helpers (pictures, sheets, fonts,
+  frames, scripts) are singletons bound to the one page shown, so a
+  library with a session object would still leave the other tabs
+  asleep; live tabs want those made per page as well. The split belongs
+  with the Mac front ends (§Macs), the first work that needs it.
 - [x] **4.4 The reader route** (§9): `reader = URL` and a key that sends
   the page through FrogFind or the gateway's service. S. Done: `reader = URL` (FrogFind's `http://frogfind.com/read.php?a=`,
   or the gateway's; `%s` marks the place, else the page's URL goes on the
   end, percent-encoded); R, and "Reader view" in the menu, go there.
-- [ ] **4.5 Session restore.** The pages open at exit, reopened. S,
-  after 4.3.
+- [x] **4.5 Session restore.** The pages open at exit, reopened. S,
+  after 4.3. Done: `restore = on` keeps the tabs' pages in
+  ~/.manx/session as they change, and a run started without a URL opens
+  them again, the one that was shown loaded and the others asleep.
 - [x] **4.6 The certificate chain on a key.** Issuer, subject, dates,
   which root signed; the trust decision on a retro machine deserves a
   look. S. Done: tls/certinfo.c puts the chain in words (X.500 names, dates

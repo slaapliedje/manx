@@ -2679,6 +2679,8 @@ static const struct item m_view[] = {
 static const struct item m_go[] = {
 	{ "  Back           ^Left  ", K_BACK }, { "  Forward        ^Right ", K_FORWARD },
 	{ "  Home page           ~ ", K_HOMEPAGE }, { "-", 0 },
+	{ "  New tab            ^T ", K_NEWTAB }, { "  Close tab          ^W ", K_CLOSETAB },
+	{ "  Next tab         ^Tab ", K_NEXTTAB }, { "-", 0 },
 	{ "  Bookmark this page ^D ", K_BOOKMARK }, { "  Bookmarks           v ", 'v' },
 	{ "  History            ^H ", K_HISTORY }, { NULL, 0 } };
 static const struct { const char *title; const struct item *items; } menus[] = {
@@ -2973,9 +2975,16 @@ static void on_key(int kr, int ks)
 		push_key(k);
 		return;
 	}
+	if (alt && scan >= 0x02 && scan <= 0x0A) {	/* Alt-1 to Alt-9: a tab */
+		push_key(K_TAB1 + scan - 0x02);
+		return;
+	}
 	if (ctrl)
 		switch (scan) {
 		case 0x13: k = K_RELOAD; break;		/* R */
+		case 0x14: k = K_NEWTAB; break;		/* T */
+		case 0x11: k = K_CLOSETAB; break;	/* W */
+		case 0x0F: k = shift ? K_PREVTAB : K_NEXTTAB; break;	/* Tab */
 		case 0x26: k = K_URL; break;		/* L */
 		case 0x21: k = K_FIND; break;		/* F */
 		case 0x22: k = shift ? K_FINDPREV : K_FINDNEXT; break;	/* G */
@@ -3117,9 +3126,9 @@ static void events(long ms)
 		if (!down && mb) {
 			down = mb & 1 ? 1 : 2;
 			if (in && down == 1) {
-				if ((ks & (K_LSHIFT | K_RSHIFT)) && y >= gy) {
+				if ((ks & (K_LSHIFT | K_RSHIFT | K_CTRL)) && y >= gy) {
 					if (pane_point(x, y))
-						push_key(K_MOUSE2);
+						push_key(ks & K_CTRL ? K_MOUSETAB : K_MOUSE2);
 				} else
 					on_button(x, y);
 			} else if (in && pane_point(x, y))

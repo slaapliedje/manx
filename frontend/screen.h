@@ -47,9 +47,16 @@ enum {
 	K_DRAGEND,		/* ... and let go */
 	K_COPY,			/* Ctrl-C: the selection to the clipboard */
 	K_SELALL,		/* Ctrl-A: select the page */
-	K_MENU			/* button 3 on the pane at scr_mouse_x/y
+	K_MENU,			/* button 3 on the pane at scr_mouse_x/y
 				 * (row/col), or the Menu key or Shift-F10
 				 * with scr_mouse_x -1: the pop-up menu */
+	K_NEWTAB,		/* ^T: a new tab */
+	K_CLOSETAB,		/* ^W: close the tab */
+	K_NEXTTAB, K_PREVTAB,	/* ^Tab, ^PgDn; ^Shift-Tab, ^PgUp */
+	K_MOUSETAB,		/* Ctrl and button 1 on the pane: the link
+				 * there in a new tab */
+	K_TAB1, K_TAB2, K_TAB3, K_TAB4, K_TAB5, K_TAB6, K_TAB7, K_TAB8,
+	K_TAB9			/* Alt-1 to Alt-9: that tab */
 };
 
 /* cell attributes */

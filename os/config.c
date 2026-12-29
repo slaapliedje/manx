@@ -79,7 +79,10 @@ const char *config_str(const char *key, const char *def)
 	const char *e;
 	int i;
 
-	/* MANX_KEY in the environment first */
+	/* MANX_KEY in the environment first (the home page's is
+	 * MANX_HOMEPAGE: MANX_HOME is the directory the files are in) */
+	if (strcmp(key, "home") == 0)
+		key = "homepage";
 	if (strlen(key) + sizeof PREFIX < sizeof env) {
 		strcpy(env, PREFIX);
 		for (i = 0; key[i]; i++)
@@ -89,6 +92,8 @@ const char *config_str(const char *key, const char *def)
 		if ((e = getenv(env)) != NULL)
 			return e;
 	}
+	if (strcmp(key, "homepage") == 0)
+		key = "home";
 	for (i = 0; i < s_n; i++)
 		if (strcmp(s_kv[i].key, key) == 0)
 			return s_kv[i].value;

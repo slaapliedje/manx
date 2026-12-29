@@ -2102,10 +2102,18 @@ static int on_key(WPARAM vk, int alt)
 		case VK_RIGHT: k = K_FORWARD; break;
 		case VK_HOME: k = K_HOMEPAGE; break;
 		case 'D': k = K_URL; break;
+		default:
+			if (vk >= '1' && vk <= '9')
+				k = K_TAB1 + (int)(vk - '1');
 		}
 	} else if (ctrl) {
 		switch (vk) {
 		case 'R': k = K_RELOAD; break;
+		case 'T': k = K_NEWTAB; break;
+		case 'W': k = K_CLOSETAB; break;
+		case VK_TAB: k = shift ? K_PREVTAB : K_NEXTTAB; break;
+		case VK_PRIOR: k = K_PREVTAB; break;
+		case VK_NEXT: k = K_NEXTTAB; break;
 		case 'L': k = K_URL; break;
 		case 'F': k = K_FIND; break;
 		case 'G': k = shift ? K_FINDPREV : K_FINDNEXT; break;
@@ -2445,9 +2453,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		on_char((wchar_t)wp);
 		return 0;
 	case WM_LBUTTONDOWN:
-		if (GetKeyState(VK_SHIFT) < 0 && GET_Y_LPARAM(lp) >= gy) {
+		/* (Shift and a click: the link in a new window; Ctrl: a tab) */
+		if ((GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_CONTROL) < 0)
+			&& GET_Y_LPARAM(lp) >= gy) {
 			if (pane_point(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)))
-				push_key(K_MOUSE2);
+				push_key(GetKeyState(VK_CONTROL) < 0 ? K_MOUSETAB : K_MOUSE2);
 			return 0;
 		}
 		on_button(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
