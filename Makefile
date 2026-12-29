@@ -36,6 +36,13 @@ BRFLAGS := -O2 -g
 LDLIBS  :=
 TERMLIB := -ltinfo
 X11LIB  := -lX11
+# xmanx's text in TrueType through Xft (frontend/x11/xtext.c) where the
+# host has it; XFT=0 leaves it out (core fonts only)
+XFT     ?= $(shell pkg-config --exists xft 2>/dev/null && echo 1 || echo 0)
+ifeq ($(XFT),1)
+CFLAGS  += -DMANX_XFT=1 $(shell pkg-config --cflags xft fontconfig xrender)
+X11LIB  := $(shell pkg-config --libs xft fontconfig xrender) -lX11
+endif
 else ifeq ($(TARGET),sysv4)
 AMIX_SYSROOT ?= $(HOME)/dev/asv/amix/sysroot
 export AMIX_SYSROOT

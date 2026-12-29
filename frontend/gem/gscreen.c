@@ -81,6 +81,7 @@ int scr_mouse_row, scr_mouse_col;
 int scr_mouse_x, scr_mouse_y;
 int scr_drag_row, scr_drag_col, scr_drag_x, scr_drag_y;
 int scr_proportional = 1;
+int scr_xft = 1;			/* (X11's) */
 long scr_scroll_target;
 int scr_field_pos, scr_field_clicks;
 static char paste_buf[4096];		/* what a paste brought */

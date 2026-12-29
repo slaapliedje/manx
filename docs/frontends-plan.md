@@ -697,7 +697,8 @@ history, find, save, downloads, feeds, text zoom.
 - *Text on X11.* Core bitmap fonts: no TrueType, no anti-aliasing, no
   emoji, Unicode as far as the installed fonts go. Windows (GDI) and
   TOS/x86 (stb_truetype) draw TrueType. Xft or FreeType on Linux and
-  IRIX is part of the Motif and GTK chrome work (§7).
+  IRIX is part of the Motif and GTK chrome work (§7). *Done 2026-12-29
+  for Linux (gaps plan 5.1, 5.2): Xft in xscreen.c, behind MANX_XFT.*
 - *Pictures.* Animated GIF and WebP show their first frame; no AVIF
   (not advertised, so servers send JPEG or WebP; fine). SVG and canvas
   only on the fast targets, by design.

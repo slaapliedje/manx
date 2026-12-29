@@ -8,7 +8,10 @@
  * server), and no toolkit: OLIT is AMIX's only and XView too big.
  *
  * X core fonts are 8-bit, so the page comes in Latin-1 whatever the
- * locale says.
+ * locale says - unless the build has Xft (MANX_XFT, xtext.c) and the
+ * server RENDER: then the text is TrueType through fontconfig, in UTF-8,
+ * with real glyphs for every script, and web fonts (the setting xft off
+ * keeps the core fonts).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,12 +26,15 @@
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
 #include <X11/cursorfont.h>
+#include <locale.h>
 #include "os.h"
 #include "entropy.h"
 #include "style.h"
 #include "css.h"
 #include "screen.h"
 #include "pixels.h"
+#include "utf8.h"
+#include "xtext.h"
 
 int scr_rows = 25, scr_cols = 80;
 int scr_color = 1;
@@ -38,6 +44,7 @@ int scr_mouse_row, scr_mouse_col;
 int scr_mouse_x, scr_mouse_y;
 int scr_drag_row, scr_drag_col, scr_drag_x, scr_drag_y;
 int scr_proportional = 1;
+int scr_xft = 1;
 long scr_scroll_target;
 int scr_field_pos, scr_field_clicks;
 static char paste_buf[1024];		/* what a middle click brought */
@@ -50,8 +57,12 @@ const char *scr_needs = "an X display ($DISPLAY)";
 #define SBW	17			/* the scrollbar's width */
 #define CPAD	4			/* around the control area's buttons */
 
+/* a cell's ch: a byte (the core fonts: Latin-1), or in UTF-8 (Xft) a code
+ * point; CH_WIDE2 the right half of a wide one; 0 nothing (the pane) */
+#define CH_WIDE2	0x7FFFFFFFU
+
 struct cell {
-	unsigned char ch;
+	unsigned ch;
 	unsigned char a;
 	unsigned char fg;		/* the page's colour (scr_palette), 0: none */
 };
@@ -65,7 +76,15 @@ static int vdepth;
 static Colormap vcmap;
 static GC gc;
 static GC sgc;				/* scrolling: reports what it can't copy */
-static XFontStruct *font, *bold;	/* bold: NULL to overstrike */
+static struct pfont *font, *bold;	/* the cells' font and its bold (NULL:
+					 * overstrike) */
+static int xft_on;			/* the text through Xft (xtext.c): UTF-8 */
+#ifdef MANX_XFT
+static XIM xim;				/* typed text in UTF-8, composed */
+static XIC xic;
+#endif
+static unsigned char kq[16];		/* the rest of a typed multibyte character */
+static int kq_n, kq_i;
 static int cw, ch, ascent;		/* cell size, baseline */
 static Atom wm_delete;
 static Atom a_targets, a_utf8, a_paste;	/* for the PRIMARY selection */
@@ -87,11 +106,17 @@ static unsigned pane_gen;
 static int px_mode;			/* the page in fonts, in a pane */
 static struct lmetrics metrics;		/* ... measured with these */
 static XFontStruct *find_font(const char *family, int bold, int slant, int px);
-static const short *font_widths(XFontStruct *f);
-static XFontStruct *face_font(int attr, int face);
+static struct pfont *pf_core(XFontStruct *x);
+static int pf_width(struct pfont *f, const char *s, int n);
+static void pf_draw(Drawable d, struct pfont *f, int x, int y, const char *s,
+	int n, unsigned long fg, unsigned long bg, int image);
+static struct pfont *face_font(int attr, int face);
 static int m_width(void *ctx, int attr, int face, const char *s, int n);
 static int toggle_of(const char *t, int n);
-static int toggle_d(const XFontStruct *f);
+static int toggle_d(const struct pfont *f);
+static void webfonts_resize(void);
+static void webfonts_drop(int fam);
+static char *sel_convert(const char *t, int utf8);
 static int m_height(void *ctx, int attr, int face, int *ascent);
 static int cur_row = -1, cur_col = -1;	/* where scr_cursor asked */
 static int drawn_row = -1, drawn_col = -1;	/* where the cursor is drawn */
@@ -259,12 +284,12 @@ static void place_controls(void)
 
 	for (i = 0; i < NBUTTONS; i++) {
 		buttons[i].x = x;
-		buttons[i].w = XTextWidth(font, (char *)buttons[i].label,
+		buttons[i].w = pf_width(font, buttons[i].label,
 			(int)strlen(buttons[i].label)) + 2 * r + 8;
 		x += buttons[i].w + 8;
 	}
 	url_x = x + 8;
-	url_label_w = XTextWidth(font, "URL:", 4) + 6;
+	url_label_w = pf_width(font, "URL:", 4) + 6;
 	ctrl_h = bh + 2 * CPAD + 1;
 	gx = PAD;
 	gy = ctrl_h + PAD;
@@ -347,6 +372,27 @@ static void pick_visual(int scr)
 		}
 }
 
+#ifdef MANX_XFT
+/* typed text in UTF-8 through Xlib's input method (dead keys and the
+ * compose key included), when the locale allows one */
+static void im_open(void)
+{
+	if (setlocale(LC_CTYPE, "") == NULL || !XSupportsLocale())
+		return;
+	XSetLocaleModifiers("");
+	if ((xim = XOpenIM(dpy, NULL, NULL, NULL)) == NULL)
+		return;
+	xic = XCreateIC(xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+		XNClientWindow, win, XNFocusWindow, win, NULL);
+	if (xic == NULL) {
+		XCloseIM(xim);
+		xim = NULL;
+		return;
+	}
+	XSetICFocus(xic);
+}
+#endif
+
 int scr_open(const char *cs_env)
 {
 	XSetWindowAttributes wa;
@@ -367,14 +413,45 @@ int scr_open(const char *cs_env)
 	}
 	scr = DefaultScreen(dpy);
 	pick_visual(scr);
-	font = XLoadQueryFont(dpy, (char *)(scr_font && *scr_font ? scr_font : "fixed"));
-	if (font == NULL && (font = XLoadQueryFont(dpy, "fixed")) == NULL) {
-		XCloseDisplay(dpy);
-		dpy = NULL;
-		return -1;
+	font = bold = NULL;
+	xft_on = scr_xft && xt_init(dpy, scr, vis, vcmap);
+	if (xft_on) {
+		/* the cells in a TrueType monospace: scr_font as a fontconfig
+		 * pattern, or ("fixed", an XLFD) the default; its bold only when
+		 * that keeps the cell's size */
+		const char *spec = scr_font && *scr_font && *scr_font != '-'
+			&& strcmp(scr_font, "fixed") != 0 ? scr_font : "monospace:pixelsize=13";
+		int bw = 0;
+
+		font = xt_open_spec(spec, 0, &cw);
+		if (font && (bold = xt_open_spec(spec, 1, &bw)) != NULL
+			&& (bw != cw || bold->ascent + bold->descent
+				!= font->ascent + font->descent)) {
+			xt_close(bold);
+			bold = NULL;
+		}
+		if (font == NULL)
+			xft_on = 0;
 	}
-	bold = bold_of(font);
-	cw = font->max_bounds.width;
+	if (!xft_on) {
+		XFontStruct *xf = XLoadQueryFont(dpy, (char *)(scr_font && *scr_font
+			? scr_font : "fixed"));
+
+		if (xf == NULL && (xf = XLoadQueryFont(dpy, "fixed")) == NULL) {
+			XCloseDisplay(dpy);
+			dpy = NULL;
+			return -1;
+		}
+		if ((font = pf_core(xf)) == NULL) {
+			XCloseDisplay(dpy);
+			dpy = NULL;
+			return -1;
+		}
+		bold = pf_core(bold_of(xf));
+		cw = xf->max_bounds.width;
+	}
+	/* (the core fonts are 8-bit: Latin-1; Xft's have the world's glyphs) */
+	scr_cs = xft_on ? TCS_UTF8 : TCS_LATIN1;
 	ch = font->ascent + font->descent;
 	ascent = font->ascent;
 	bh = ch + 6;
@@ -398,13 +475,13 @@ int scr_open(const char *cs_env)
 	px_hi = color("white", px_bg, NULL);
 
 	/* the page in fonts, unless it's off or none is to be had */
-	px_mode = scr_proportional && find_font("helvetica", 0, 0, 12) != NULL;
+	px_mode = scr_proportional && (xft_on || find_font("helvetica", 0, 0, 12) != NULL);
 	if (scr_proportional && !px_mode)
 		px_mode = find_font("lucida", 0, 0, 12) != NULL;
 	metrics.width = m_width;
 	metrics.height = m_height;
 	metrics.ctx = NULL;
-	metrics.em = px_mode ? XTextWidth(face_font(0, 0), "0", 1) : 1;
+	metrics.em = px_mode ? pf_width(face_font(0, 0), "0", 1) : 1;
 
 	/* the size asked for: columns and rows of cells, as xterm takes it */
 	if (scr_geometry) {
@@ -476,9 +553,16 @@ int scr_open(const char *cs_env)
 	a_paste = XInternAtom(dpy, "MANX_PASTE", False);
 	a_clipboard = XInternAtom(dpy, "CLIPBOARD", False);
 	XSetWMProtocols(dpy, win, &wm_delete, 1);
+	if (xft_on) {
+		xt_window(win);
+#ifdef MANX_XFT
+		im_open();
+#endif
+	}
 
 	gc = XCreateGC(dpy, win, 0, NULL);
-	XSetFont(dpy, gc, font->fid);
+	if (font->core)
+		XSetFont(dpy, gc, font->core->fid);
 	/* copies with gc make no events; scrolling's (sgc) say what part of
 	 * the pane another window hid, which is then painted */
 	XSetGraphicsExposures(dpy, gc, False);
@@ -751,7 +835,7 @@ static void draw_button(const struct button *b, int down)
 {
 	int x = b->x, y = CPAD, w = b->w, r = bh / 2;
 	unsigned long top = down ? px_bg3 : px_hi, bot = down ? px_hi : px_bg3;
-	int tw = XTextWidth(font, (char *)b->label, (int)strlen(b->label));
+	int tw = pf_width(font, b->label, (int)strlen(b->label));
 
 	XSetForeground(dpy, gc, down ? px_bg2 : px_bg1);
 	XFillArc(dpy, win, gc, x, y, (unsigned)bh, (unsigned)bh, 90 * 64, 180 * 64);
@@ -774,11 +858,9 @@ static void draw_button(const struct button *b, int down)
 		XDrawLine(dpy, win, gc, x + r, y, x + w - r, y);
 		XDrawLine(dpy, win, gc, x + r, y + bh - 1, x + w - r, y + bh - 1);
 	}
-	XSetForeground(dpy, gc, b->on ? px_fg : px_bg3);
-	XSetFont(dpy, gc, font->fid);
 	/* no grey on a mono screen: a grey stipple for a button that can't
 	 * act */
-	if (!b->on && px_bg3 == px_fg) {
+	if (!b->on && px_bg3 == px_fg && font->core) {
 		static Pixmap grey;
 		static char bits[] = { 0x01, 0x02 };
 
@@ -787,8 +869,8 @@ static void draw_button(const struct button *b, int down)
 		XSetStipple(dpy, gc, grey);
 		XSetFillStyle(dpy, gc, FillStippled);
 	}
-	XDrawString(dpy, win, gc, x + (w - tw) / 2, y + 3 + ascent,
-		(char *)b->label, (int)strlen(b->label));
+	pf_draw(win, font, x + (w - tw) / 2, y + 3 + ascent, b->label,
+		(int)strlen(b->label), b->on ? px_fg : px_bg3, 0, 0);
 	XSetFillStyle(dpy, gc, FillSolid);
 }
 
@@ -805,9 +887,7 @@ static void draw_controls(void)
 		draw_button(&buttons[i], i == pressed);
 	if (!has_url)
 		return;
-	XSetFont(dpy, gc, font->fid);
-	XSetForeground(dpy, gc, px_fg);
-	XDrawString(dpy, win, gc, url_x, y, "URL:", 4);
+	pf_draw(win, font, url_x, y, "URL:", 4, px_fg, 0, 0);
 	if (fw > cw) {
 		const char *t = editing ? edit_text : url_text;
 		int fit = fw / cw - 1, start = 0;
@@ -819,7 +899,7 @@ static void draw_controls(void)
 		n = (int)strlen(t + start);
 		if (n > fit + 1)
 			n = fit + 1;
-		XDrawString(dpy, win, gc, fx, y, (char *)t + start, n);
+		pf_draw(win, font, fx, y, t + start, n, px_fg, 0, 0);
 		field_start = start;
 		/* a selection (a double click): reversed */
 		if (editing && sel_a < sel_b) {
@@ -827,11 +907,11 @@ static void draw_controls(void)
 			int b = sel_b < start + n ? sel_b : start + n;
 
 			if (a < b) {
+				XSetForeground(dpy, gc, px_fg);
 				XFillRectangle(dpy, win, gc, fx + (a - start) * cw,
 					y - ascent, (unsigned)((b - a) * cw), (unsigned)ch);
-				XSetForeground(dpy, gc, px_bg1);
-				XDrawString(dpy, win, gc, fx + (a - start) * cw, y,
-					edit_text + a, b - a);
+				pf_draw(win, font, fx + (a - start) * cw, y,
+					edit_text + a, b - a, px_bg1, 0, 0);
 			}
 		}
 		XSetForeground(dpy, gc, editing ? px_fg : px_bg3);
@@ -953,6 +1033,7 @@ struct run {
 	short x, y, a;			/* y: the line's top; a: its ascent */
 	unsigned char attr, face;
 	unsigned char fg;		/* the page's colour (scr_palette), 0: none */
+	unsigned char family;		/* a web font's (face's bits 8-15) */
 	unsigned off, n;		/* in rtext */
 };
 
@@ -1014,20 +1095,80 @@ static int shown_w, shown_h;		/* at this pane size */
 static int shown_over;			/* with cells over the pane */
 
 /* fonts by look: [bold][face, but LF_IMAGE] */
-static XFontStruct *faces[2][256];
+static struct pfont *faces[2][256];
 static unsigned char face_tried[2][256];
 
-/* a font's widths of the 256 bytes, as XTextWidth adds them up: the
- * layout measures every run of text, and on a slow machine a call into
- * Xlib for each was a cost in itself */
-struct wtab {
-	XFontStruct *f;
-	short w[256];
-};
-static struct wtab wtabs[48];
-static int nwtabs;
-static const short *facew[2][256];	/* each face's, with faces[][] (NULL:
-					 * measured by XTextWidth) */
+/* the core fonts in use, each once (one may serve several looks), with
+ * their widths of the 256 bytes as XTextWidth adds them up: the layout
+ * measures every run of text, and on a slow machine a call into Xlib
+ * for each was a cost in itself */
+static struct pfont **cores;
+static int ncores, cores_cap;
+
+static void core_widths(struct pfont *f);
+
+static struct pfont *pf_core(XFontStruct *x)
+{
+	struct pfont *f;
+	int i;
+
+	if (x == NULL)
+		return NULL;
+	for (i = 0; i < ncores; i++)
+		if (cores[i]->core == x)
+			return cores[i];
+	if (ncores == cores_cap) {
+		int c = cores_cap ? cores_cap * 2 : 16;
+		struct pfont **q = xrealloc(cores, (size_t)c * sizeof *q);
+
+		if (q == NULL)
+			return NULL;
+		cores = q;
+		cores_cap = c;
+	}
+	if ((f = xmalloc(sizeof *f)) == NULL)
+		return NULL;
+	memset(f, 0, sizeof *f);
+	f->core = x;
+	f->ascent = x->ascent;
+	f->descent = x->descent;
+	f->max_ascent = x->max_bounds.ascent > x->ascent ? x->max_bounds.ascent : x->ascent;
+	f->max_descent = x->max_bounds.descent > x->descent ? x->max_bounds.descent
+		: x->descent;
+	core_widths(f);
+	cores[ncores++] = f;
+	return f;
+}
+
+/* f (not the cells' own) goes, its font with it */
+static void pf_free(struct pfont *f)
+{
+	int i;
+
+	if (f == NULL || f == font || f == bold)
+		return;
+	if (f->core == NULL) {
+		xt_close(f);
+		return;
+	}
+	for (i = 0; i < ncores; i++)
+		if (cores[i] == f) {
+			cores[i] = cores[--ncores];
+			break;
+		}
+	XFreeFont(dpy, f->core);
+	xfree(f);
+}
+
+/* MANX_FONTLOG set: the fonts found and the web fonts' fate, on stderr */
+static int fontlog(void)
+{
+	static int on = -1;
+
+	if (on < 0)
+		on = getenv("MANX_FONTLOG") != NULL;
+	return on;
+}
 
 static int pane_x(void) { return gx; }
 static int pane_y(void) { return gy + ch; }
@@ -1138,37 +1279,163 @@ static XFontStruct *find_font(const char *family, int bold, int slant, int px)
 /* the page's text size, in percent of the look's own (scr_zoom_text) */
 static int zoom_pct = 100;
 
-static XFontStruct *face_font(int attr, int face)
+/* --- web fonts (@font-face): with Xft, from files ----------------------- */
+
+#define WEBF_MAX 32			/* families (CSS_MAX_FAMILIES) */
+static struct webf {
+	char path[256];			/* its file (xt_store_file); "": none */
+} webf[WEBF_MAX + 1][2][2];		/* [family][bold][italic] */
+static struct pfont *wfonts[64];	/* opened of them, at sizes */
+static int nwfonts;
+
+int scr_webfonts(void)
+{
+	return xft_on;
+}
+
+int scr_webfont(int family, int bold, int italic, unsigned char *data, size_t n)
+{
+	const char *path;
+	struct webf *w;
+
+	bold = bold != 0;
+	italic = italic != 0;
+	if (!xft_on || family < 1 || family > WEBF_MAX) {
+		xfree(data);
+		return 0;
+	}
+	w = &webf[family][bold][italic];
+	if (w->path[0]) {		/* (one is enough) */
+		xfree(data);
+		return 1;
+	}
+	path = xt_store_file(data, n);
+	xfree(data);
+	if (fontlog())
+		fprintf(stderr, "webfont %d%s%s: %lu bytes: %s\n", family,
+			bold ? " bold" : "", italic ? " italic" : "", (unsigned long)n,
+			path ? path : "not stored");
+	if (path == NULL || strlen(path) >= sizeof w->path) {
+		if (path)
+			xt_drop_file(path);
+		return 0;
+	}
+	strcpy(w->path, path);
+	/* (the family's fonts opened so far may be made of another of its
+	 * files, emboldened or slanted: found again from this one) */
+	webfonts_drop(family);
+	return 1;
+}
+
+/* the fonts opened of family fam's web fonts go (0: all of them: new
+ * sizes, or a new page) */
+static void webfonts_drop(int fam)
+{
+	int i, k = 0;
+
+	for (i = 0; i < nwfonts; i++)
+		if (fam && wfonts[i]->fam != fam)
+			wfonts[k++] = wfonts[i];
+		else
+			xt_close(wfonts[i]);
+	nwfonts = k;
+}
+
+static void webfonts_resize(void)
+{
+	webfonts_drop(0);
+}
+
+void scr_webfonts_clear(void)
+{
+	int f, b, i;
+
+	webfonts_resize();
+	for (f = 1; f <= WEBF_MAX; f++)
+		for (b = 0; b < 2; b++)
+			for (i = 0; i < 2; i++)
+				if (webf[f][b][i].path[0]) {
+					xt_drop_file(webf[f][b][i].path);
+					webf[f][b][i].path[0] = 0;
+				}
+}
+
+/* family fam's web font at px, bold and italic as asked, or the nearest
+ * style it has, emboldened or slanted to order; NULL: none */
+static struct pfont *web_font(int fam, int b, int i, int px)
+{
+	static const int order[4][2] = { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+	int k, j;
+
+	if (fam < 1 || fam > WEBF_MAX)
+		return NULL;
+	for (k = 0; k < 4; k++) {
+		int fb = b ^ order[k][0], fi = i ^ order[k][1];
+		const struct webf *w = &webf[fam][fb][fi];
+		struct pfont *f;
+
+		if (!w->path[0])
+			continue;
+		for (j = 0; j < nwfonts; j++)
+			if (wfonts[j]->fam == fam && wfonts[j]->px == px
+				&& wfonts[j]->bold == b && wfonts[j]->italic == i)
+				return wfonts[j];
+		if (nwfonts == (int)(sizeof wfonts / sizeof wfonts[0]))
+			webfonts_resize();
+		f = xt_open_file(w->path, b, i, px, b && !fb, i && !fi);
+		if (f == NULL)
+			continue;
+		f->fam = fam;
+		wfonts[nwfonts++] = f;
+		return f;
+	}
+	return NULL;
+}
+
+/* the font of a look: attr CA_*, face LF_* with a web font's family in
+ * bits 8-15 */
+static struct pfont *face_font(int attr, int face)
 {
 	int b = (attr & CA_BOLD) != 0, k = face & ~LF_IMAGE & 0xFF, h = face & LF_HMASK;
-	XFontStruct *f;
+	int fam = (face >> 8) & 0xFF;
+	/* headings: bigger and bold; 12 pixels otherwise; the page's size
+	 * (a class of LF_SIZE_PX) over both */
+	static const int sizes[4] = { 12, 18, 14, 12 };
+	static const int csize[8] = LF_SIZE_PX;
+	int slant = (face & LF_ITALIC) != 0;
+	int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
 
+	px = (px * zoom_pct + 50) / 100;	/* (^+, ^-) */
+	if (fam && xft_on) {
+		/* a web font (@font-face) of the family the page asked for */
+		struct pfont *f = web_font(fam, b, slant, px);
+
+		if (f)
+			return f;
+	}
 	if (faces[b][k])
 		return faces[b][k];
 	if (!face_tried[b][k]) {
-		/* headings: bigger and bold; 12 pixels otherwise; the page's
-		 * size (a class of LF_SIZE_PX) over both */
-		static const int sizes[4] = { 12, 18, 14, 12 };
-		static const int csize[8] = LF_SIZE_PX;
-		/* (a heading's bold is its style's, which the page's
-		 * font-weight: normal takes away) */
-		int bold = b, slant = (face & LF_ITALIC) != 0;
-		int px = face & LF_SMASK ? csize[(face & LF_SMASK) >> 5] : sizes[h];
-		const char *fam = (face & LF_MONO) ? "courier" : "helvetica";
-
-		px = (px * zoom_pct + 50) / 100;	/* (^+, ^-) */
 		face_tried[b][k] = 1;
-		f = find_font(fam, bold, slant, px);
-		if (f == NULL && slant)
-			f = find_font(fam, bold, 0, px);
-		if (f == NULL && !(face & LF_MONO))
-			f = find_font("lucida", bold, slant, px);
-		faces[b][k] = f;
+		if (xft_on)
+			faces[b][k] = xt_open(face & LF_MONO ? "monospace" : "sans-serif",
+				b, slant, px);
+		else {
+			/* (a heading's bold is its style's, which the page's
+			 * font-weight: normal takes away) */
+			const char *fam_x = (face & LF_MONO) ? "courier" : "helvetica";
+			XFontStruct *f = find_font(fam_x, b, slant, px);
+
+			if (f == NULL && slant)
+				f = find_font(fam_x, b, 0, px);
+			if (f == NULL && !(face & LF_MONO))
+				f = find_font("lucida", b, slant, px);
+			faces[b][k] = pf_core(f);
+		}
 	}
 	if (faces[b][k] == NULL)
 		/* no such font here: the cells' own */
 		faces[b][k] = b && bold ? bold : font;
-	facew[b][k] = font_widths(faces[b][k]);
 	return faces[b][k];
 }
 
@@ -1187,65 +1454,107 @@ static const char *x_text(const char *s, int n)
 	return buf;
 }
 
-/* f's widths of the 256 bytes, as XTextWidth adds them: a character
- * the font lacks takes its default character's width, or none, and a
- * no-break space a space's (x_text draws it as one); NULL for a font of
- * two-byte characters (the cells' own may be one), which is measured by
- * XTextWidth itself */
-static const short *font_widths(XFontStruct *f)
+/* a core font's widths of the 256 bytes, as XTextWidth adds them: a
+ * character the font lacks takes its default character's width, or
+ * none, and a no-break space a space's (x_text draws it as one); none
+ * (w_ok 0) for a font of two-byte characters (the cells' own may be
+ * one), which XTextWidth measures itself */
+static void core_widths(struct pfont *t)
 {
-	struct wtab *t;
+	const XFontStruct *f = t->core;
 	const XCharStruct *def = NULL;
 	unsigned lo = f->min_char_or_byte2, hi = f->max_char_or_byte2, c;
-	int i;
 
-	for (i = 0; i < nwtabs && wtabs[i].f != f; i++)
-		;
-	if (i == nwtabs) {
-		if (f->min_byte1 != 0 || f->max_byte1 != 0
-			|| nwtabs == (int)(sizeof wtabs / sizeof wtabs[0]))
-			return NULL;
-		t = &wtabs[nwtabs++];
-		t->f = f;
-		if (f->default_char >= lo && f->default_char <= hi) {
-			def = f->per_char ? &f->per_char[f->default_char - lo]
-				: &f->min_bounds;
-			if (def->width == 0 && (def->rbearing | def->lbearing
-					| def->ascent | def->descent) == 0)
-				def = NULL;	/* (an empty one: none) */
-		}
-		for (c = 0; c < 256; c++) {
-			const XCharStruct *cs = def;
-
-			if (c >= lo && c <= hi) {
-				cs = f->per_char ? &f->per_char[c - lo] : &f->min_bounds;
-				if (cs->width == 0 && (cs->rbearing | cs->lbearing
-						| cs->ascent | cs->descent) == 0)
-					cs = def;
-			}
-			t->w[c] = cs ? cs->width : 0;
-		}
-		t->w[0xA0] = t->w[' '];
+	t->w_ok = f->min_byte1 == 0 && f->max_byte1 == 0;
+	if (!t->w_ok)
+		return;
+	if (f->default_char >= lo && f->default_char <= hi) {
+		def = f->per_char ? &f->per_char[f->default_char - lo]
+			: &f->min_bounds;
+		if (def->width == 0 && (def->rbearing | def->lbearing
+				| def->ascent | def->descent) == 0)
+			def = NULL;	/* (an empty one: none) */
 	}
-	return wtabs[i].w;
+	for (c = 0; c < 256; c++) {
+		const XCharStruct *cs = def;
+
+		if (c >= lo && c <= hi) {
+			cs = f->per_char ? &f->per_char[c - lo] : &f->min_bounds;
+			if (cs->width == 0 && (cs->rbearing | cs->lbearing
+					| cs->ascent | cs->descent) == 0)
+				cs = def;
+		}
+		t->w[c] = cs ? cs->width : 0;
+	}
+	t->w[0xA0] = t->w[' '];
 }
 
-/* how wide n bytes of page text are in a look (attr CA_*, face LF_*):
- * what drawing them (through x_text) takes. (The layout asks for every
- * run, on some paths every character: the look's table is at hand once
- * its font is, with no call between.) */
+/* how wide n bytes of text (the screen's charset) are in f: what
+ * drawing them (through x_text) takes. (The layout asks for every run,
+ * on some paths every character: a core font's table is at hand once
+ * the font is, with no call between; Xft measures from its glyphs.) */
+static int pf_width(struct pfont *f, const char *s, int n)
+{
+	int i, x = 0;
+
+	if (f->core == NULL)
+		return xt_width(f, s, n);
+	if (!f->w_ok)
+		return XTextWidth(f->core, (char *)x_text(s, n), n);
+	for (i = 0; i < n; i++)
+		x += f->w[(unsigned char)s[i]];
+	return x;
+}
+
+/* n bytes of text in f at x, y (the baseline) on d, in fg; image: on bg
+ * first, as XDrawImageString does (else only the glyphs) */
+static void pf_draw(Drawable d, struct pfont *f, int x, int y, const char *s,
+	int n, unsigned long fg, unsigned long bg, int image)
+{
+	if (f->core) {
+		XSetForeground(dpy, gc, fg);
+		XSetFont(dpy, gc, f->core->fid);
+		if (image) {
+			XSetBackground(dpy, gc, bg);
+			XDrawImageString(dpy, d, gc, x, y, (char *)s, n);
+		} else
+			XDrawString(dpy, d, gc, x, y, (char *)s, n);
+		return;
+	}
+	if (image) {
+		XSetForeground(dpy, gc, bg);
+		XFillRectangle(dpy, d, gc, x, y - f->ascent, (unsigned)pf_width(f, s, n),
+			(unsigned)(f->ascent + f->descent));
+	}
+	xt_draw(d, f, x, y, s, n, fg);
+}
+
+/* n cells' characters (buf: as bytes; cps: as code points, 0 for none)
+ * at x, y (the baseline) in the cells' font f: fg on bg; over: bold by
+ * overstrike */
+static void cells_draw(Drawable d, struct pfont *f, int x, int y, const char *buf,
+	const unsigned *cps, int n, unsigned long fg, unsigned long bg, int over)
+{
+	if (f->core) {
+		XSetForeground(dpy, gc, fg);
+		XSetBackground(dpy, gc, bg);
+		XSetFont(dpy, gc, f->core->fid);
+		XDrawImageString(dpy, d, gc, x, y, (char *)buf, n);
+		if (over)
+			XDrawString(dpy, d, gc, x + 1, y, (char *)buf, n);
+		return;
+	}
+	XSetForeground(dpy, gc, bg);
+	XFillRectangle(dpy, d, gc, x, y - ascent, (unsigned)(n * cw), (unsigned)ch);
+	xt_draw_cells(d, f, x, y, cw, cps, n, fg);
+	if (over)
+		xt_draw_cells(d, f, x + 1, y, cw, cps, n, fg);
+}
+
+/* how wide n bytes of page text are in a look (attr CA_*, face LF_*) */
 static int look_width(int attr, int face, const char *s, int n)
 {
-	int b = (attr & CA_BOLD) != 0, k = face & ~LF_IMAGE & 0xFF, i, x = 0;
-	const short *w;
-
-	if (faces[b][k] == NULL)
-		face_font(attr, face);
-	if ((w = facew[b][k]) == NULL)
-		return XTextWidth(faces[b][k], (char *)x_text(s, n), n);
-	for (i = 0; i < n; i++)
-		x += w[(unsigned char)s[i]];
-	return x;
+	return pf_width(face_font(attr, face), s, n);
 }
 
 static int m_width(void *ctx, int attr, int face, const char *s, int n)
@@ -1260,7 +1569,7 @@ static int m_width(void *ctx, int attr, int face, const char *s, int n)
 
 static int m_height(void *ctx, int attr, int face, int *ascent)
 {
-	XFontStruct *f = face_font(attr & SA_BOLD ? CA_BOLD : 0, face);
+	struct pfont *f = face_font(attr & SA_BOLD ? CA_BOLD : 0, face);
 
 	(void)ctx;
 	*ascent = f->ascent + 1;
@@ -1292,7 +1601,7 @@ int scr_zoom_text(int dir)
 	 * address) */
 	for (b = 0; b < 2; b++)
 		for (k = 0; k < 256; k++) {
-			XFontStruct *f = faces[b][k];
+			struct pfont *f = faces[b][k];
 
 			if (f && f != font && f != bold) {
 				int b2, k2;
@@ -1302,14 +1611,13 @@ int scr_zoom_text(int dir)
 					for (k2 = 0; k2 < 256; k2++)
 						if (faces[b2][k2] == f && (b2 != b || k2 != k))
 							faces[b2][k2] = NULL;
-				XFreeFont(dpy, f);
+				pf_free(f);
 			}
 			faces[b][k] = NULL;
 			face_tried[b][k] = 0;
-			facew[b][k] = NULL;
 		}
-	nwtabs = 0;
-	metrics.em = XTextWidth(face_font(0, 0), "0", 1);
+	webfonts_resize();
+	metrics.em = pf_width(face_font(0, 0), "0", 1);
 	return 0;
 }
 
@@ -1416,6 +1724,7 @@ void scr_text(int x, int y, int ascent, const char *s, int n, int attr,
 	r->a = (short)ascent;
 	r->attr = (unsigned char)attr;
 	r->face = (unsigned char)face;
+	r->family = (unsigned char)(face >> 8);
 	r->fg = (unsigned char)CA_FG_OF(attr);
 	r->off = rtext_len;
 	r->n = (unsigned)n;
@@ -1463,10 +1772,10 @@ static unsigned long pane_checksum(void)
  * the underline */
 static void run_rows(const struct run *r, int *y0, int *y1)
 {
-	XFontStruct *f = face_font(r->attr, r->face);
+	struct pfont *f = face_font(r->attr, r->face | r->family << 8);
 	int base = r->y + r->a;
-	int up = f->max_bounds.ascent > f->ascent ? f->max_bounds.ascent : f->ascent;
-	int down = f->max_bounds.descent > f->descent ? f->max_bounds.descent : f->descent;
+	int up = f->max_ascent;
+	int down = f->max_descent;
 
 	*y0 = base - up;
 	if ((r->attr & CA_FIELD) && base - toggle_d(f) - 2 < *y0)
@@ -1484,7 +1793,7 @@ static int toggle_of(const char *t, int n)
 }
 
 /* its box's size in font f: as tall as a capital (odd: a disc is round) */
-static int toggle_d(const XFontStruct *f)
+static int toggle_d(const struct pfont *f)
 {
 	return f->ascent < 9 ? 9 : f->ascent | 1;
 }
@@ -1493,7 +1802,7 @@ static int toggle_d(const XFontStruct *f)
  * or disc, ticked or dotted, framed in hi when it is the selected link;
  * 0 when t is not one */
 static int paint_toggle(const struct run *r, const char *t, int x, int base,
-	XFontStruct *f, unsigned long hi)
+	struct pfont *f, unsigned long hi)
 {
 	int k = 0, kind, radio, on, d, y;
 
@@ -1506,7 +1815,7 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 	on = t[k + 1] == '*' || t[k + 1] == 'x';
 	/* on the baseline, in the middle of its place (m_width's) */
 	d = toggle_d(f);
-	x += look_width(r->attr, r->face, t, k) + 3;
+	x += look_width(r->attr, r->face | r->family << 8, t, k) + 3;
 	y = base - d;
 	XSetForeground(dpy, gc, px_bg);
 	if (radio)	/* (inside its outline: on a dark box none shows past) */
@@ -1549,10 +1858,11 @@ static int paint_toggle(const struct run *r, const char *t, int x, int base,
 /* one run (its text in text), onto the window */
 static void paint_run(const struct run *r, const char *text)
 {
-	XFontStruct *f = face_font(r->attr, r->face);
+	int look = r->face | r->family << 8;
+	struct pfont *f = face_font(r->attr, look);
 	int x = pane_x() + PANE_IN + r->x, base = pane_y() + r->y + r->a;
-	char *t = (char *)x_text(text + r->off, (int)r->n);
-	int w = look_width(r->attr, r->face, text + r->off, (int)r->n);
+	const char *t = f->core ? x_text(text + r->off, (int)r->n) : text + r->off;
+	int w = look_width(r->attr, look, text + r->off, (int)r->n);
 	unsigned long fg = px_fg, bg = px_bg;
 	int fill = 0;
 
@@ -1579,11 +1889,11 @@ static void paint_run(const struct run *r, const char *text)
 		XFillRectangle(dpy, win, gc, x - 1, base - f->ascent, (unsigned)(w + 2),
 			(unsigned)(f->ascent + f->descent));
 	}
-	XSetForeground(dpy, gc, fg);
-	XSetFont(dpy, gc, f->fid);
-	XDrawString(dpy, win, gc, x, base, t, (int)r->n);
-	if ((r->attr & CA_UNDER) || ((r->attr & CA_LINK) && !(r->attr & CA_MARK)))
+	pf_draw(win, f, x, base, t, (int)r->n, fg, 0, 0);
+	if ((r->attr & CA_UNDER) || ((r->attr & CA_LINK) && !(r->attr & CA_MARK))) {
+		XSetForeground(dpy, gc, fg);
 		XDrawLine(dpy, win, gc, x, base + 1, x + w - 1, base + 1);
+	}
 }
 
 /* --- images ----------------------------------------------------------------- */
@@ -2006,6 +2316,7 @@ static void clip_band(int b0, int b1)
 	band_clip.width = (unsigned short)(x1 - x0);
 	band_clip.height = (unsigned short)(y1 - y0);
 	XSetClipRectangles(dpy, gc, 0, 0, &band_clip, 1, Unsorted);
+	xt_clip(&band_clip);
 	band_on = 1;
 }
 
@@ -2041,6 +2352,7 @@ static void clip_none(void)
 {
 	XSetClipMask(dpy, gc, None);
 	XSetClipOrigin(dpy, gc, 0, 0);
+	xt_clip(NULL);
 	band_on = 0;
 }
 
@@ -2215,7 +2527,7 @@ static void paint_image(const struct idraw *d, int b0, int b1)
 
 /* a cell's colours and font */
 static void cell_look(const struct cell *cl, unsigned long *fg, unsigned long *bg,
-	XFontStruct **f)
+	struct pfont **f)
 {
 	*fg = px_fg;
 	*bg = px_bg;
@@ -2239,6 +2551,7 @@ static void cell_look(const struct cell *cl, unsigned long *fg, unsigned long *b
 static void paint_cells(const struct cell *g, int b0, int b1)
 {
 	char buf[400];			/* (scr_cols is at most 400) */
+	unsigned cps[400];
 	int r, c;
 
 	for (r = 1; r < scr_rows - 1; r++) {
@@ -2250,7 +2563,7 @@ static void paint_cells(const struct cell *g, int b0, int b1)
 		c = 0;
 		while (c < scr_cols) {
 			unsigned long fg, bg, fg2, bg2;
-			XFontStruct *f, *f2;
+			struct pfont *f, *f2;
 			int c0 = c, n = 0;
 
 			if (cl[c].ch == 0) {
@@ -2259,16 +2572,14 @@ static void paint_cells(const struct cell *g, int b0, int b1)
 			}
 			cell_look(&cl[c], &fg, &bg, &f);
 			do {
-				buf[n++] = (char)cl[c].ch;
+				buf[n] = (char)cl[c].ch;
+				cps[n++] = cl[c].ch == CH_WIDE2 ? 0 : cl[c].ch;
 				if (++c >= scr_cols || cl[c].ch == 0)
 					break;
 				cell_look(&cl[c], &fg2, &bg2, &f2);
 			} while (fg2 == fg && bg2 == bg && f2 == f);
-			XSetForeground(dpy, gc, fg);
-			XSetBackground(dpy, gc, bg);
-			XSetFont(dpy, gc, f->fid);
-			XDrawImageString(dpy, win, gc, pane_x() + c0 * cw,
-				pane_y() + y + ascent, buf, n);
+			cells_draw(win, f, pane_x() + c0 * cw, pane_y() + y + ascent,
+				buf, cps, n, fg, bg, 0);
 		}
 	}
 }
@@ -2928,6 +3239,40 @@ int scr_put(int row, int col, const char *s, int n, int attr)
 	line = nxt + (size_t)row * (size_t)scr_cols;
 	if (row > 0 && row < scr_rows - 1)
 		pane_gen++;	/* (over the pane) */
+	if (scr_cs == TCS_UTF8) {
+		/* a code point a cell, a wide one two (a combining mark: left
+		 * out of the cells) */
+		const char *e = s + n;
+
+		while (s < e && col < scr_cols) {
+			unsigned long cp;
+			int w = 1;
+
+			if ((unsigned char)*s < 0x80)
+				cp = (unsigned char)*s++;
+			else {
+				cp = utf8_get(&s);
+				w = ucs_width(cp);
+			}
+			if (w == 0)
+				continue;
+			if (w == 2 && col + 1 >= scr_cols) {
+				cp = ' ';
+				w = 1;
+			}
+			line[col].ch = (unsigned)cp;
+			line[col].a = (unsigned char)attr;
+			line[col].fg = (unsigned char)CA_FG_OF(attr);
+			col++;
+			if (w == 2) {
+				line[col].ch = CH_WIDE2;
+				line[col].a = (unsigned char)attr;
+				line[col].fg = (unsigned char)CA_FG_OF(attr);
+				col++;
+			}
+		}
+		return col - c0;
+	}
 	for (; n > 0 && col < scr_cols; n--, col++) {
 		line[col].ch = (unsigned char)*s++;
 		line[col].a = (unsigned char)attr;
@@ -2962,13 +3307,16 @@ void scr_cursor(int row, int col)
 static void draw_run(int row, int col, const struct cell *c, int n, int cursor)
 {
 	char buf[512];
+	unsigned cps[512];
 	int a = c->a, x = gx + col * cw, y = gy + row * ch + ascent, i;
 	unsigned long fg = px_fg, bg = px_bg;
 
 	if (n > (int)sizeof buf)
 		n = sizeof buf;
-	for (i = 0; i < n; i++)
+	for (i = 0; i < n; i++) {
 		buf[i] = (char)(c[i].ch ? c[i].ch : ' ');
+		cps[i] = c[i].ch == CH_WIDE2 ? 0 : c[i].ch;
+	}
 	if (c->fg && text_ok[c->fg])
 		fg = text_px[c->fg];
 	else if ((a & CA_LINK) && link_px_ok)
@@ -2984,15 +3332,13 @@ static void draw_run(int row, int col, const struct cell *c, int n, int cursor)
 		fg = px_fg;
 		bg = px_mark;
 	}
-	XSetForeground(dpy, gc, fg);
-	XSetBackground(dpy, gc, bg);
-	XSetFont(dpy, gc, (a & CA_BOLD) && bold ? bold->fid : font->fid);
-	XDrawImageString(dpy, win, gc, x, y, buf, n);
-	if ((a & CA_BOLD) && !bold)
-		XDrawString(dpy, win, gc, x + 1, y, buf, n);
+	cells_draw(win, (a & CA_BOLD) && bold ? bold : font, x, y, buf, cps, n, fg, bg,
+		(a & CA_BOLD) && !bold);
 	/* links are underlined too: colour alone may not be there */
-	if ((a & CA_UNDER) || ((a & CA_LINK) && !(a & CA_MARK)))
+	if ((a & CA_UNDER) || ((a & CA_LINK) && !(a & CA_MARK))) {
+		XSetForeground(dpy, gc, fg);
 		XDrawLine(dpy, win, gc, x, y + 1, x + n * cw - 1, y + 1);
+	}
 }
 
 /* draw the changed cells of row r (all of them when full) */
@@ -3101,6 +3447,7 @@ static void redraw_box(void)
 	XClearArea(dpy, win, ex_x0, ex_y0, (unsigned)(ex_x1 - ex_x0),
 		(unsigned)(ex_y1 - ex_y0), False);
 	XSetClipRectangles(dpy, gc, 0, 0, &ex_box, 1, Unsorted);
+	xt_clip(&ex_box);
 	if (ex_y0 < ctrl_h)
 		draw_controls();
 	if (ex_x1 > sb_x)
@@ -3206,9 +3553,26 @@ void scr_pointer(int hand)
 
 static int key_of(XKeyEvent *e)
 {
-	char b[8];
+	char b[16];
 	KeySym ks = NoSymbol;
-	int n = XLookupString(e, b, sizeof b, &ks, NULL);
+	int n;
+
+#ifdef MANX_XFT
+	if (xic) {
+		Status st;
+
+		n = Xutf8LookupString(xic, e, b, (int)sizeof b, &ks, &st);
+		if (st == XLookupNone)	/* (a dead key: the next completes it) */
+			return -1;
+		if (st != XLookupChars && st != XLookupBoth)
+			n = 0;
+	} else
+#endif
+	{
+		n = XLookupString(e, b, sizeof b, &ks, NULL);
+		if (n == 1 && scr_cs == TCS_UTF8 && (unsigned char)b[0] >= 0x80)
+			n = utf8_put(b, (unsigned char)b[0]);	/* (Latin-1 as UTF-8) */
+	}
 
 	/* a desktop browser's chords first (the field, being edited, gets
 	 * some back as its editing keys: manx.c): Alt-Left is not Left */
@@ -3304,8 +3668,23 @@ static int key_of(XKeyEvent *e)
 	case XK_F6: return K_URL;
 	case XK_F11: return 'Z';
 	}
+	if (n <= 0 && scr_cs == TCS_UTF8) {
+		/* no text from the input method (the locale's charset lacks the
+		 * character): the keysym's own, Latin-1 or Unicode */
+		if (ks >= 0x20 && ks <= 0xFF)
+			n = utf8_put(b, (unsigned long)ks);
+		else if ((ks & 0xFF000000UL) == 0x01000000UL)
+			n = utf8_put(b, (unsigned long)(ks & 0xFFFFFFUL));
+	}
 	if (n == 1)
 		return (unsigned char)b[0];
+	if (n > 1) {
+		/* a multibyte character: its first byte now, the rest queued */
+		memcpy(kq, b + 1, (size_t)(n - 1));
+		kq_n = n - 1;
+		kq_i = 0;
+		return (unsigned char)b[0];
+	}
 	return -1;			/* a modifier, or nothing we use */
 }
 
@@ -3404,7 +3783,6 @@ static void menu_paint(Window mw, const char *const *items, int n, int w, int h,
 {
 	int i, mono = px_bg1 == px_bg;
 
-	XSetFont(dpy, gc, font->fid);
 	XSetForeground(dpy, gc, px_bg1);
 	XFillRectangle(dpy, mw, gc, 0, 0, (unsigned)w, (unsigned)h);
 	for (i = 0; i < n; i++) {
@@ -3425,9 +3803,8 @@ static void menu_paint(Window mw, const char *const *items, int n, int w, int h,
 			XFillRectangle(dpy, mw, gc, 2, y, (unsigned)(w - 4),
 				(unsigned)menu_item_h());
 		}
-		XSetForeground(dpy, gc, mono && i == cur ? px_bg : px_fg);
-		XDrawString(dpy, mw, gc, MENU_PAD, y + 3 + font->ascent,
-			(char *)items[i], (int)strlen(items[i]));
+		pf_draw(mw, font, MENU_PAD, y + 3 + font->ascent, items[i],
+			(int)strlen(items[i]), mono && i == cur ? px_bg : px_fg, 0, 0);
 	}
 	/* the frame: lit above and left, in shadow below and right */
 	XSetForeground(dpy, gc, mono ? px_fg : px_hi);
@@ -3465,7 +3842,7 @@ int scr_menu(const char *const *items, int n)
 		return -1;
 	for (i = 0; i < n; i++)
 		if (items[i][0]) {
-			int tw = XTextWidth(font, (char *)items[i], (int)strlen(items[i]));
+			int tw = pf_width(font, items[i], (int)strlen(items[i]));
 
 			if (tw > w)
 				w = tw;
@@ -3602,8 +3979,13 @@ static void selection_request(XSelectionRequestEvent *rq)
 		const char *t = rq->selection == XA_PRIMARY ? sel_text : clip_text;
 
 		if (rq->target == XA_STRING || rq->target == a_utf8) {
+			/* (ours is Latin-1 or UTF-8: the other kind converted) */
+			char *conv = sel_convert(t, rq->target == a_utf8);
+			const char *give = conv ? conv : t;
+
 			XChangeProperty(dpy, rq->requestor, prop, rq->target, 8,
-				PropModeReplace, (unsigned char *)t, (int)strlen(t));
+				PropModeReplace, (unsigned char *)give, (int)strlen(give));
+			xfree(conv);
 			ne.property = prop;
 		} else if (rq->target == a_targets) {
 			Atom t[3];
@@ -3619,6 +4001,32 @@ static void selection_request(XSelectionRequestEvent *rq)
 	XSendEvent(dpy, rq->requestor, False, 0, (XEvent *)&ne);
 }
 
+static int paste_utf8;			/* the paste asked for UTF-8 (first) */
+
+/* t (the screen's charset) as UTF-8 (utf8) or as Latin-1, when that is
+ * not what it is: a new string, else NULL */
+static char *sel_convert(const char *t, int utf8)
+{
+	size_t n = strlen(t), i, o = 0;
+	char *out;
+
+	if ((scr_cs == TCS_UTF8) == (utf8 != 0))
+		return NULL;
+	if ((out = xmalloc(n * 4 + 1)) == NULL)
+		return NULL;
+	if (utf8)
+		for (i = 0; i < n; i++)
+			o += (size_t)utf8_put(out + o, (unsigned char)t[i]);
+	else {
+		const char *p = t, *e = t + n;
+
+		while (p < e)
+			o += (size_t)translit(utf8_get(&p), 1, out + o);
+	}
+	out[o] = '\0';
+	return out;
+}
+
 /* what a middle click asked for has come: K_PASTE, or -1 */
 static int selection_notify(XSelectionEvent *se)
 {
@@ -3628,15 +4036,29 @@ static int selection_notify(XSelectionEvent *se)
 	unsigned char *data = NULL;
 
 	paste_buf[0] = '\0';
+	if (se->property == None && paste_utf8) {
+		/* no UTF-8 from the owner: STRING, then */
+		paste_utf8 = 0;
+		XConvertSelection(dpy, XA_PRIMARY, XA_STRING, a_paste, win, se->time);
+		return -1;
+	}
+	paste_utf8 = 0;
 	if (se->property == None || XGetWindowProperty(dpy, win, se->property,
 		0, (long)(sizeof paste_buf / 4), True, AnyPropertyType, &type,
 		&fmt, &n, &after, &data) != Success || data == NULL)
 		return -1;
-	if (fmt == 8) {
+	if (fmt == 8 && (type == a_utf8 || scr_cs != TCS_UTF8)) {
 		if (n > sizeof paste_buf - 1)
 			n = sizeof paste_buf - 1;
 		memcpy(paste_buf, data, n);
 		paste_buf[n] = '\0';
+	} else if (fmt == 8) {
+		/* STRING (Latin-1) for a UTF-8 screen */
+		size_t i, o = 0;
+
+		for (i = 0; i < n && o + 4 < sizeof paste_buf; i++)
+			o += (size_t)utf8_put(paste_buf + o, data[i]);
+		paste_buf[o] = '\0';
 	}
 	XFree(data);
 	return paste_buf[0] ? K_PASTE : -1;
@@ -3649,6 +4071,10 @@ static int event(void)
 	int b, x, y;
 
 	XNextEvent(dpy, &ev);
+#ifdef MANX_XFT
+	if (xic && XFilterEvent(&ev, None))
+		return -1;
+#endif
 	if (xtrace_on)
 		fprintf(stderr, "xe type %d %d,%d %dx%d count %d\n", ev.type,
 			ev.xexpose.x, ev.xexpose.y, ev.xexpose.width,
@@ -3673,8 +4099,11 @@ static int event(void)
 		y = ev.xbutton.y;
 		if (ev.xbutton.button == Button2 && editing
 			&& y < ctrl_h && x >= url_x) {
-			XConvertSelection(dpy, XA_PRIMARY, XA_STRING, a_paste,
-				win, ev.xbutton.time);
+			/* (UTF-8 where the screen takes it; an owner with only
+			 * STRING is asked for that next) */
+			paste_utf8 = scr_cs == TCS_UTF8;
+			XConvertSelection(dpy, XA_PRIMARY, paste_utf8 ? a_utf8 : XA_STRING,
+				a_paste, win, ev.xbutton.time);
 			return -1;
 		}
 		/* the middle button, or Shift and the first, on the page: a
@@ -3846,6 +4275,8 @@ int scr_getkey(int timeout_ms)
 
 		if (closing)
 			return K_CLOSE;
+		if (kq_i < kq_n)
+			return kq[kq_i++];
 		if (pending >= 0) {
 			int k = pending;
 
@@ -3872,25 +4303,4 @@ int scr_getkey(int timeout_ms)
 		if (poll(&p, 1, (int)left) < 0 && errno != EINTR)
 			return -1;
 	}
-}
-
-/* --- web fonts: none on this screen ------------------------------------- */
-
-int scr_webfonts(void)
-{
-	return 0;
-}
-
-int scr_webfont(int family, int bold, int italic, unsigned char *data, size_t n)
-{
-	(void)family;
-	(void)bold;
-	(void)italic;
-	(void)n;
-	xfree(data);
-	return 0;
-}
-
-void scr_webfonts_clear(void)
-{
 }

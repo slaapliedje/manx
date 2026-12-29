@@ -1646,6 +1646,7 @@ static const char help_html[] =
 	"color = off            no colours\n"
 	"link_color = blue      links' colour (cyan; blue suits white)\n"
 	"proportional = off     xmanx: the page in a fixed font\n"
+	"xft = off              xmanx: the server's bitmap fonts, not TrueType\n"
 	"cookies = off          no cookies\n"
 	"cookies = all          cookies for other sites' pictures and sheets too\n"
 	"                       (on: only the page's own site gets and sets them)\n"
@@ -5801,6 +5802,7 @@ int main(int argc, char **argv)
 	scr_font = config_str("font", NULL);
 	scr_geometry = geometry ? geometry : config_str("geometry", NULL);
 	scr_proportional = config_bool("proportional", 1);
+	scr_xft = config_bool("xft", 1);
 	g_images = config_bool("images", 1);
 	g_downloads = config_str("downloads", NULL);
 	/* (what a long page's pictures may take in the X server; a 16 MB

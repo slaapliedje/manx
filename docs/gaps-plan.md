@@ -230,11 +230,34 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
 
 ## Round 5: text on X11
 
-- [ ] **5.1 Xft.** frontend/x11/xscreen.c: TrueType through Xft and
+- [x] **5.1 Xft.** frontend/x11/xscreen.c: TrueType through Xft and
   fontconfig, anti-aliased, with fallback fonts for Unicode; the core
   fonts stay for servers without the RENDER extension (IRIX gets
   FreeType from nekoware). M. With the Motif chrome of §7.
-- [ ] **5.2 @font-face on X11** once 5.1 is in. S.
+  *Done 2026-12-29, without the Motif chrome (that is a front end of
+  its own in the frontends plan, not a text change): `frontend/x11/xtext.c`
+  behind `MANX_XFT`, which the host build sets where pkg-config finds
+  xft (`XFT=0` leaves it out); a font is a `struct pfont` of either
+  kind. With Xft the screen is UTF-8: the cells hold code points (CJK
+  two cells wide), typed text comes through Xlib's input method, the
+  selection goes out as UTF8_STRING or as Latin-1 STRING, and a paste
+  asks for UTF-8 first. Each font's fallbacks are fontconfig's sorted
+  list for its look, opened as a glyph needs one (up to eight), so a
+  page in Greek, Cyrillic, CJK or with symbols shows in whatever fonts
+  the machine has; colour emoji fonts are passed over (one bitmap
+  size). The cells' font is `monospace:pixelsize=13`, or the `font`
+  setting as a fontconfig pattern. `xft = off` keeps the core fonts.
+  Not done: IRIX (the sysroot has no Xft, fontconfig or FreeType, and
+  Xsgi has no RENDER: nekoware's Xft would draw through the core
+  protocol, slowly); the URL field still places its caret by bytes, so
+  a non-ASCII URL being typed shows its cursor off by a cell per
+  multibyte character.*
+- [x] **5.2 @font-face on X11** once 5.1 is in. S. *Done 2026-12-29:
+  a font file goes to a temporary file (`$TMPDIR`, else /tmp), opened
+  through a fontconfig FC_FILE pattern at each size; the nearest style
+  the family has, emboldened (FC_EMBOLDEN) or slanted (FC_MATRIX) to
+  order; a file that arrives after its family was first drawn replaces
+  the synthesized one. The files go with the page.*
 
 ## The Macs (after the rounds, on the library of 4.3)
 

@@ -79,6 +79,8 @@ extern int scr_mouse_x, scr_mouse_y;	/* ... in the page's pane, in units */
 extern int scr_drag_row, scr_drag_col;	/* where a K_DRAG's button went down */
 extern int scr_drag_x, scr_drag_y;
 extern int scr_proportional;		/* X11: draw the page in fonts (1) */
+extern int scr_xft;			/* X11: TrueType through Xft, where built
+					 * in and the server has RENDER (1) */
 extern long scr_scroll_target;		/* where K_SCROLL goes */
 extern int scr_field_pos, scr_field_clicks;	/* where K_FIELD was */
 extern const char *scr_paste;		/* what K_PASTE inserts */

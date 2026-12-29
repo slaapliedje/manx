@@ -49,7 +49,8 @@ Aztec C built a good share of the Amiga's and the Atari ST's software.
   Cyrillic, Thai), by the header, the meta tag or the `default_charset`
   setting; forms go back in the page's set. Not the East Asian sets, and
   no right-to-left text. A screen with Latin-1 fonts (a terminal, X11's
-  bitmap fonts) gets Cyrillic, Greek and Vietnamese transliterated.
+  bitmap fonts) gets Cyrillic, Greek and Vietnamese transliterated;
+  `xmanx` with Xft (below) shows them.
 - What style sheets hide (`display:none`, `visibility:hidden`,
   `list-style:none`), and how they want text to look: colours (names,
   `#hex`, `rgb()`, `hsl()`, `var()` from `:root`), bold, italics,
@@ -290,8 +291,14 @@ with nothing selected the link's URL or the page's, Ctrl-A selects the
 whole page and Esc lets a selection go. The right button opens a menu
 of what can be done with the link under it, the selection and the
 page. The page is set
-in the server's Helvetica and Courier (the 75 dpi fonts of X11R5 and
-R6.3), headings bigger, italics italic.
+in TrueType through Xft and fontconfig where `xmanx` was built with them
+and the server has the RENDER extension (Linux and the BSDs): anti-aliased,
+in the system's sans-serif and monospace fonts, with the other installed
+fonts standing in for the characters those lack (Greek, Cyrillic, CJK,
+symbols), and the fonts pages bring (`@font-face`) as Windows and TOS/x86
+draw them. Elsewhere, and with `xft = off`, it is set in the server's
+Helvetica and Courier (the 75 dpi fonts of X11R5 and R6.3), in Latin-1,
+headings bigger, italics italic.
 
 A link to something that isn't a page (a PDF, an archive, a program)
 saves it in your Downloads directory when followed, as does `d` on any
@@ -322,7 +329,8 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `charset` | the terminal's: `utf-8`, `latin1`, `ascii` (otherwise the terminal is asked) |
 | `default_charset` | what a page that says nothing and isn't UTF-8 is read as (`windows-1252`; `koi8-r`, `windows-1251`, `iso-8859-7`, ...) |
 | `color`, `link_color` | `off` for none; the links' colour (cyan on a terminal, blue in a window) |
-| `font` | `xmanx`'s font for its title and status lines, a fixed-width X font (`fixed`) |
+| `font` | `xmanx`'s font for its title and status lines: with Xft a fontconfig pattern (`DejaVu Sans Mono:pixelsize=14`; `monospace:pixelsize=13`), else a fixed-width X font (`fixed`) |
+| `xft` | `off`: `xmanx` draws with the server's bitmap fonts, in Latin-1, where it was built with Xft |
 | `proportional` | `off`: `xmanx` shows the page in that font too, as on a terminal |
 | `geometry` | `xmanx`'s window in columns and rows, `120x40` or `120x40+0+0` (also `xmanx -geometry 120x40 URL`); `Z` makes it fill the screen, and back |
 | `cookies` | `off` for none; `all` for other sites' pictures and sheets too (`on`: only the page's own site gets and sets them) |
@@ -331,7 +339,7 @@ Settings go in `~/.manx/config`, one `key = value` a line, or as
 | `gpc` | `off`: don't send `Sec-GPC: 1`, Global Privacy Control's do-not-sell-or-share signal |
 | `strip` | `off`: keep `utm_*`, `fbclid`, `gclid` and the other tracking parameters in the URLs followed, copied and redirected to |
 | `hide` | `off`: show the cookie-consent bars and advertising boxes the hide list takes out (see below) |
-| `webfonts` | `off`: don't fetch the fonts pages bring (`@font-face`); Windows and TOS/x86 draw them |
+| `webfonts` | `off`: don't fetch the fonts pages bring (`@font-face`); Windows, TOS/x86 and `xmanx` with Xft draw them |
 | `frames` | `off`: don't fetch what an `<iframe>` shows; its source as a link instead |
 | `image_kb` | how much of a page's pictures `xmanx` keeps decoded in the X server at once (8192; 0 for all of them): past it, those farthest from the lines shown are dropped and decoded again when scrolled back to |
 | `cache_kb` | the disk cache's size (2048, on Windows and TOS/x86 65536; 0 for none) |
