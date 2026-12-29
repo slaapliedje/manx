@@ -15,7 +15,7 @@
 #include "pageimg.h"
 
 int pagejs_on;
-long pagejs_max_kb = 1024;
+long pagejs_max_kb = 8192;		/* (bundles run to a few MB now) */
 
 #define RUN_MS		15000		/* no script goes on longer than this */
 #define ANSWER_MAX	(2UL * 1024 * 1024)

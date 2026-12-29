@@ -1572,7 +1572,7 @@ static const char help_html[] =
 	"                       farthest off the screen go first (0: all)\n"
 	"stylesheets = off      ignore pages' &lt;style&gt; (what they hide shows)\n"
 	"javascript = on        run pages' scripts (new: many pages, not all)\n"
-	"javascript_max_kb = N  no script larger than N KB (1024)\n"
+	"javascript_max_kb = N  no script larger than N KB (8192)\n"
 	"javascript_log = FILE  what they say and what goes wrong in them\n"
 	"cache_kb = " CACHE_KB_TEXT "       the disk cache's size (0: none)\n"
 	"cafile = FILE          the PEM bundle of trusted roots\n"
@@ -5154,7 +5154,7 @@ int main(int argc, char **argv)
 	html_stylesheets = config_bool("stylesheets", 1);
 	pagejs_on = config_bool("javascript", 0);
 	if (config_str("javascript_max_kb", NULL))
-		pagejs_max_kb = atol(config_str("javascript_max_kb", "1024"));
+		pagejs_max_kb = atol(config_str("javascript_max_kb", "8192"));
 	if (config_str("javascript_log", NULL))
 		g_js_log = fopen(config_str("javascript_log", ""), "w");
 	{

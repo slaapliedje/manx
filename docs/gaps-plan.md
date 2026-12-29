@@ -75,11 +75,13 @@ harmless; `@container {}` and `@scope {}` blocks are dropped whole;
 
 ## Round 2: scripts (fast targets)
 
-- [ ] **2.1 The script size cap.** src/pagejs.c: `javascript_max_kb`
+- [x] **2.1 The script size cap.** src/pagejs.c: `javascript_max_kb`
   is 1024 and a page's scripts together may be ten times that. Modern
   bundles are 1-5 MB. Default to 8192 on the fast targets (the setting
   still lowers it), keep the page total at ten times. S. Done when a
   known 2-3 MB bundle loads and runs.
+  Done 2026-12-28: mermaid 11's 3.5 MB bundle loads and runs on the
+  host build (its inline successor ran 202 ms after navigation).
 - [ ] **2.2 The DOM measured on a dozen sites.** §9's item (2). A table
   in docs/js-sites.md: site, loads, renders, works, what fails. The
   dozen: Hacker News (vote and comment), old and new Reddit, Stack
