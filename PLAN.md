@@ -173,7 +173,8 @@ Mac, GEM on the Atari ST/TT/Falcon, the Amiga, and picture-capable
 terminals, each over the two rendering contracts the engine already has
 (cells, and the pane of `struct lmetrics`). The retro constraints of §1
 hold throughout. Plan and the reading of the code it rests on:
-`docs/frontends-plan.md`. Not started (2026-11-22).
+`docs/frontends-plan.md`. Step 1, the library (`browser/`), is done
+(2026-12-30); the front ends are not started.
 
 ## 6. Risks
 

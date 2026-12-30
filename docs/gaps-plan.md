@@ -308,5 +308,6 @@ cross-built with osxcross for x86_64 and arm64, tried on the MacBook Pro
 5,2 under 10.11 and on the modern Mac at milestones only; (2) the 68k
 classic build with Retro68, iterated entirely in an emulator on Linux;
 (3) PowerPC classic, the same way; (4) OS X PowerPC, built in QEMU or on
-the machine. Before any of them: 4.3's library split, and the install of
-osxcross and Retro68 here.
+the machine. Before any of them: 4.3's library split (done 2026-12-30:
+`browser/`, frontends plan Step 1), and the install of osxcross and
+Retro68 here.

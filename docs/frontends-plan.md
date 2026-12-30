@@ -99,6 +99,31 @@ today, so a new front end writes primitives and chrome only.
 `browser/manx.h`; the terminal program becomes `src/manx.c` over it, as
 `src/manxmail.c` is over the mail library).
 
+Done (2026-12-30). As built: `browser/manx.h` is the face; `browser/load.c`
+(fetching, the cache, files saved, the pages Manx makes), `nav.c` (history,
+tabs, the session, links, refreshes, bookmarks), `view.c` (the layout for
+the screen's shape, the lines in view, links under the pointer, selection,
+finds, the status text), `forms.c`, `work.c` (pictures, sheets, fonts,
+frames and scripts between keys) and `state.c` (the state, the callbacks,
+the public functions) over `internal.h`. One browser a process, so there is
+no handle: the page helpers (pictures, sheets, fonts, frames, scripts) are
+process-wide singletons. The front end reads what to show through
+`browser_state()` (page, title, URL, message, top line, selected and
+hovered link, selection, find, loading, tabs, back/forward) and a few
+helpers (`browser_status`, `browser_tab_label`, `browser_link_under`,
+`browser_run_w`...), gives the screen's shape with `browser_view`, and
+issues commands as `browser_*` functions. Its duties are the
+`struct browser_cb`: `redraw`, `poll` (its turn while the library works,
+told what is going on: a page loading, a picture, a script; -1 stops),
+`prompt`, `confirm`, `menu`, `status`, `seed`, `edit` (a textarea in an
+editor), `run` (print), `copy`, `pointer`, `bell`, and its help page's
+HTML. Checked: the terminal program's screens over the 54-page corpus plus
+two test pages were identical before and after (`tools/uidrive.py`, 56
+captures of 6 screens each), as were xmanx's 32 screenshots of 8 pages on
+Xvfb; `make check` passes; peak RSS on six pages unchanged within noise;
+the sysv4 binaries grew 8.1 KB each (manx 807,104, xmanx 999,977 bytes:
+the wrappers and the state snapshot). Windows, IRIX and TOS/x86 build.
+
 - Commands: open a URL, back, forward, reload, stop, follow link *n* or
   the link at a line and column (cells) or x and y (pane), scroll to a
   line, find forward and back, add and list bookmarks, begin and commit a
